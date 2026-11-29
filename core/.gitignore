@@ -18,3 +18,5 @@ database/*.bin
 .idea/
 .DS_Store
 Thumbs.db
+
+tools/mcp/specter_data
