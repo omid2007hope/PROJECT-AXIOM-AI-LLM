@@ -85,8 +85,6 @@ extern "C"
 	// GPU-side mirror of the AI weights and biases.
 	struct GpuWeights
 	{
-		void* d_layer_input = nullptr; // device ptr to ? ' '
-
 		void* d_weights = nullptr; // device ptr to __nv_bfloat16 (read by the Tensor Cores)
 		void* d_bias = nullptr;    // device ptr to __nv_bfloat16
 

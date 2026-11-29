@@ -93,8 +93,22 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 	}
 
 	gpu_embeddings.active_vocab_size = active_vocab_size;
-	if (enable_transformer && gpu_weights.d_query_weights != nullptr &&
-	    gpu_portion.d_context_window[0] != nullptr) {
+	if (enable_transformer && !layer_weights.empty() &&
+	    layer_weights[0].d_query_weights != nullptr) {
+		if (gpu_portion.d_context_window[0] == nullptr ||
+		    gpu_portion.context_elements != input_elements_x_total) {
+			if (gpu_portion.d_context_window[0]) {
+				free_vram(gpu_portion.d_context_window[0], gpu_portion.stream[0]);
+			}
+			gpu_portion.d_context_window[0] = allocate_vram(
+				input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[0]);
+			if (!gpu_portion.d_context_window[0]) {
+				std::cerr << "[AI Brain] Failed to allocate context window buffer in VRAM.\n";
+				return false;
+			}
+			gpu_portion.context_elements = input_elements_x_total;
+		}
+
 		const size_t model_dim = (embedding_dim > 0) ? embedding_dim : ((target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM);
 		const size_t sequence_length = context_ids.size();
 		size_t heads = (num_heads > 0 && model_dim % num_heads == 0) ? num_heads : axiom::NUM_HEADS;
@@ -102,8 +116,8 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 			heads = model_dim / axiom::MAX_HEAD_DIM;
 		}
 		const size_t feedforward_network_dimension =
-			(ffn_dimension > 0 && gpu_weights.transformer_dim == model_dim) ? ffn_dimension
-																			: axiom::FFN_DIM;
+			(ffn_dimension > 0 && layer_weights[0].transformer_dim == model_dim) ? ffn_dimension
+																				 : axiom::FFN_DIM;
 
 		launch_gather_embeddings_batched(
 			static_cast<const uint32_t*>(gpu_portion.d_token_ids[0]), gpu_embeddings.d_table,
@@ -111,16 +125,19 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 			static_cast<uint32_t>(model_dim), static_cast<uint32_t>(vocab_size),
 			gpu_portion.stream[0]);
 
-		if (!transformer_forward_block(gpu_portion.d_context_window[0], &gpu_weights,
-									   &gpu_activations, sequence_length, model_dim, heads,
-									   feedforward_network_dimension, gpu_portion.stream[0])) {
-			std::cerr << "[AI Brain] Transformer forward block failed during prediction.\n";
-			return false;
+		for (size_t l = 0; l < layer_weights.size(); ++l) {
+			if (!transformer_forward_block(gpu_portion.d_context_window[0], &layer_weights[l],
+										   &layer_activations[l], sequence_length, model_dim, heads,
+										   feedforward_network_dimension, gpu_portion.stream[0])) {
+				std::cerr << "[AI Brain] Transformer forward block failed during prediction at layer "
+						  << l << ".\n";
+				return false;
+			}
 		}
 
 		gpu_portion.token_ids_active[0] = false;
 		const bool fwd_ok = forward_pass_with_embeddings(
-			&gpu_portion, &gpu_embeddings, &gpu_weights, &gpu_activations,
+			&gpu_portion, &gpu_embeddings, &layer_weights[0], &gpu_activations,
 			input_elements_x_total, target_elements_y_total, 0);
 		gpu_portion.token_ids_active[0] = true;
 		if (!fwd_ok) {

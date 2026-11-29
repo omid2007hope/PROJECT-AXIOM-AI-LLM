@@ -465,6 +465,14 @@ extern "C" CUDA_API bool download_device_buffer_async(void* dst, const void* src
 									  static_cast<cudaStream_t>(stream)));
 }
 
+extern "C" CUDA_API bool copy_device_buffer(void* dst, const void* src, size_t bytes,
+											void* stream) {
+	if (!dst || !src || bytes == 0)
+		return false;
+	return CUDA_CHECK(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToDevice,
+									  static_cast<cudaStream_t>(stream)));
+}
+
 static bool init_weight_matrix(void** d_w, void** d_master, void** d_m, void** d_v, size_t elements,
 							   std::mt19937& gen, std::uniform_real_distribution<float>& dis) {
 	if (*d_w) {

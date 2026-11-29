@@ -49,6 +49,9 @@ private:
 	// Copies the last forward pass output and the GPU-argmax token to the host
 	bool read_prediction(std::vector<float>& output_prediction);
 
+	// Ensures per-layer input snapshots match the active sequence buffer byte size
+	bool ensure_layer_inputs(size_t bytes);
+
 public:
 	AI(const AI&) = delete;
 
@@ -84,6 +87,7 @@ public:
 
 	// Transformer Memory Allocation
 	std::vector<void*> layer_inputs;
+	size_t layer_input_bytes = 0;
 
 	// ***********************
 

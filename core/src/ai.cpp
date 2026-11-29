@@ -143,15 +143,25 @@ void AI::reset_weights(Elements& elements, bool verbose)
 		}
 	}
 
-	if (enable_transformer && gpu_weights.d_query_weights != nullptr)
+	if (enable_transformer && !layer_weights.empty())
 	{
-		if (!allocate_transformer_weights(&gpu_weights,
-		                                  gpu_weights.transformer_dim,
-		                                  gpu_weights.transformer_ffn,
-		                                  config::default_transformer_layer_count,
-		                                  config::default_transformer_randomizer_seed))
+		const size_t layer_count = layer_weights.size();
+		for (size_t l = 0; l < layer_count; ++l)
 		{
-			std::cerr << "[AI Brain] Warning: failed to reset transformer weights.\n";
+			if (layer_weights[l].d_query_weights != nullptr)
+			{
+				if (!allocate_transformer_weights(
+				        &layer_weights[l],
+				        layer_weights[l].transformer_dim,
+				        layer_weights[l].transformer_ffn,
+				        layer_count,
+				        config::default_transformer_randomizer_seed + static_cast<uint32_t>(l)))
+				{
+					std::cerr << "[AI Brain] Warning: failed to reset transformer layer " << l
+					          << " weights.\n";
+				}
+				layer_weights[l].step_count = 0;
+			}
 		}
 		gpu_weights.step_count = 0;
 	}
@@ -163,6 +173,61 @@ void AI::reset_weights(Elements& elements, bool verbose)
 	}
 }
 
+void AI::free_training_layers()
+{
+	for (auto& w : layer_weights)
+	{
+		free_gpu_weights(&w);
+	}
+	for (auto& a : layer_activations)
+	{
+		free_gpu_activations(&a);
+	}
+	for (void* ptr : layer_inputs)
+	{
+		if (ptr)
+		{
+			free_device_memory(ptr);
+		}
+	}
+	layer_weights.clear();
+	layer_activations.clear();
+	layer_inputs.clear();
+	layer_input_bytes = 0;
+}
+
+bool AI::ensure_layer_inputs(size_t bytes)
+{
+	if (bytes == 0 || layer_weights.empty())
+	{
+		return false;
+	}
+	if (layer_inputs.size() != layer_weights.size() || layer_input_bytes != bytes)
+	{
+		for (void* ptr : layer_inputs)
+		{
+			if (ptr)
+			{
+				free_device_memory(ptr);
+			}
+		}
+		layer_inputs.assign(layer_weights.size(), nullptr);
+		layer_input_bytes = bytes;
+	}
+	for (size_t l = 0; l < layer_inputs.size(); ++l)
+	{
+		if (!layer_inputs[l])
+		{
+			layer_inputs[l] = allocate_device_memory(bytes);
+			if (!layer_inputs[l])
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 AI::~AI()
 {
 	free_training_graph_resources();
@@ -171,6 +236,7 @@ AI::~AI()
 	free_gpu_weights(&gpu_weights);
 	free_gpu_activations(&gpu_activations);
 	free_gpu_embeddings(&gpu_embeddings);
+	free_training_layers();
 
 	if (d_weights_arena_)
 	{
@@ -451,19 +517,38 @@ bool AI::load_weights(const std::string& path)
 
 	// Read and validate optional transformer payload before mutating live weights
 	bool has_xform_payload = false;
+	uint64_t xform_layers = 0;
 	uint64_t xform_dim = 0;
 	uint64_t xform_ffn = 0;
-	std::vector<float> loaded_q, loaded_k, loaded_v, loaded_o;
-	std::vector<float> loaded_gate, loaded_up, loaded_down;
+	struct LayerPayload
+	{
+		std::vector<float> q, k, v, o;
+		std::vector<float> gate, up, down;
+	};
+	std::vector<LayerPayload> loaded_layers;
 
 	uint64_t xform_magic = 0;
 	if (in.read(reinterpret_cast<char*>(&xform_magic), sizeof(xform_magic)))
 	{
-		if (xform_magic != config::xform_magic)
+		if (xform_magic == config::xform_magic)
+		{
+			xform_layers = 1;
+		}
+		else if (xform_magic == config::xform_v2_magic)
+		{
+			if (!in.read(reinterpret_cast<char*>(&xform_layers), sizeof(xform_layers)) ||
+			    xform_layers == 0 || xform_layers > 256)
+			{
+				std::cerr << "[AI Brain] Corrupt transformer v2 layer count in " << path << "\n";
+				return false;
+			}
+		}
+		else
 		{
 			std::cerr << "[AI Brain] Invalid transformer section magic in " << path << "\n";
 			return false;
 		}
+
 		if (!in.read(reinterpret_cast<char*>(&xform_dim), sizeof(xform_dim)) ||
 		    !in.read(reinterpret_cast<char*>(&xform_ffn), sizeof(xform_ffn)) || xform_dim == 0 ||
 		    xform_ffn == 0)
@@ -474,13 +559,6 @@ bool AI::load_weights(const std::string& path)
 
 		const size_t dd_elements = xform_dim * xform_dim;
 		const size_t df_elements = xform_dim * xform_ffn;
-		loaded_q.resize(dd_elements);
-		loaded_k.resize(dd_elements);
-		loaded_v.resize(dd_elements);
-		loaded_o.resize(dd_elements);
-		loaded_gate.resize(df_elements);
-		loaded_up.resize(df_elements);
-		loaded_down.resize(df_elements);
 
 		auto read_vec = [&](std::vector<float>& vec) -> bool
 		{
@@ -489,20 +567,33 @@ bool AI::load_weights(const std::string& path)
 			return in.gcount() == bytes;
 		};
 
-		if (!read_vec(loaded_q) || !read_vec(loaded_k) || !read_vec(loaded_v) ||
-		    !read_vec(loaded_o) || !read_vec(loaded_gate) || !read_vec(loaded_up) ||
-		    !read_vec(loaded_down))
+		loaded_layers.resize(static_cast<size_t>(xform_layers));
+		for (size_t l = 0; l < static_cast<size_t>(xform_layers); ++l)
 		{
-			std::cerr << "[AI Brain] Incomplete transformer payload in " << path << "\n";
-			return false;
-		}
-		if (!check_finite(loaded_q) || !check_finite(loaded_k) || !check_finite(loaded_v) ||
-		    !check_finite(loaded_o) || !check_finite(loaded_gate) || !check_finite(loaded_up) ||
-		    !check_finite(loaded_down))
-		{
-			std::cerr << "[AI Brain] Corrupt transformer weights in " << path
-			          << ": contains NaN or Inf. Rejecting load.\n";
-			return false;
+			auto& lp = loaded_layers[l];
+			lp.q.resize(dd_elements);
+			lp.k.resize(dd_elements);
+			lp.v.resize(dd_elements);
+			lp.o.resize(dd_elements);
+			lp.gate.resize(df_elements);
+			lp.up.resize(df_elements);
+			lp.down.resize(df_elements);
+
+			if (!read_vec(lp.q) || !read_vec(lp.k) || !read_vec(lp.v) || !read_vec(lp.o) ||
+			    !read_vec(lp.gate) || !read_vec(lp.up) || !read_vec(lp.down))
+			{
+				std::cerr << "[AI Brain] Incomplete transformer payload (layer " << l << ") in "
+				          << path << "\n";
+				return false;
+			}
+			if (!check_finite(lp.q) || !check_finite(lp.k) || !check_finite(lp.v) ||
+			    !check_finite(lp.o) || !check_finite(lp.gate) || !check_finite(lp.up) ||
+			    !check_finite(lp.down))
+			{
+				std::cerr << "[AI Brain] Corrupt transformer weights (layer " << l << ") in "
+				          << path << ": contains NaN or Inf. Rejecting load.\n";
+				return false;
+			}
 		}
 		has_xform_payload = true;
 	}
@@ -550,36 +641,48 @@ bool AI::load_weights(const std::string& path)
 
 	if (has_xform_payload)
 	{
-		if (gpu_weights.d_query_weights == nullptr || gpu_weights.transformer_dim != xform_dim ||
-		    gpu_weights.transformer_ffn != xform_ffn)
+		const size_t layer_count = static_cast<size_t>(xform_layers);
+		if (layer_weights.size() != layer_count || layer_weights[0].d_query_weights == nullptr ||
+		    layer_weights[0].transformer_dim != xform_dim ||
+		    layer_weights[0].transformer_ffn != xform_ffn)
 		{
 			if (!build_transformer_block(xform_dim,
 			                             num_heads,
 			                             xform_ffn,
-			                             config::default_transformer_layer_count,
+			                             layer_count,
 			                             config::default_transformer_randomizer_seed))
 			{
 				std::cerr << "[AI Brain] Failed to allocate transformer block for checkpoint.\n";
-
 				return false;
 			}
 		}
-
-		if (!upload_transformer_weights(&gpu_weights,
-		                                loaded_q.data(),
-		                                loaded_k.data(),
-		                                loaded_v.data(),
-		                                loaded_o.data(),
-		                                loaded_gate.data(),
-		                                loaded_up.data(),
-		                                loaded_down.data(),
-		                                xform_dim,
-		                                xform_ffn))
+		else
 		{
-			std::cerr << "[AI Brain] Failed to upload transformer weights from checkpoint.\n";
-			return false;
+			enable_transformer = true;
+			training_layers = layer_count;
 		}
-		std::cout << "[AI Brain] Loaded transformer attention & SwiGLU weights from checkpoint.\n";
+
+		for (size_t l = 0; l < layer_count; ++l)
+		{
+			const auto& lp = loaded_layers[l];
+			if (!upload_transformer_weights(&layer_weights[l],
+			                                lp.q.data(),
+			                                lp.k.data(),
+			                                lp.v.data(),
+			                                lp.o.data(),
+			                                lp.gate.data(),
+			                                lp.up.data(),
+			                                lp.down.data(),
+			                                xform_dim,
+			                                xform_ffn))
+			{
+				std::cerr << "[AI Brain] Failed to upload transformer layer " << l
+				          << " weights from checkpoint.\n";
+				return false;
+			}
+		}
+		std::cout << "[AI Brain] Loaded " << layer_count
+		          << "-layer transformer attention & SwiGLU weights from checkpoint.\n";
 	}
 
 	std::cout << "[AI Brain] Successfully loaded weights and embeddings from " << path
@@ -587,8 +690,6 @@ bool AI::load_weights(const std::string& path)
 	          << std::flush;
 	return true;
 }
-
-void AI::free_training_layers(w& layer_weights, a& layer_activations) {};
 
 bool AI::build_transformer_block(size_t hidden_dim,
                                  size_t heads,
@@ -600,37 +701,69 @@ bool AI::build_transformer_block(size_t hidden_dim,
 	    transformer_layer_count == 0 || transformer_randomizer_seed == 0)
 		return false;
 
+	free_training_layers();
+
 	this->num_heads = heads;
 	this->ffn_dimension = feedforward_network_dimension;
+	this->training_layers = transformer_layer_count;
 	this->enable_transformer = true;
 
-	return allocate_transformer_weights(&gpu_weights,
-	                                    hidden_dim,
-	                                    feedforward_network_dimension,
-	                                    transformer_layer_count,
-	                                    transformer_randomizer_seed);
+	layer_weights.resize(transformer_layer_count);
+	layer_activations.resize(transformer_layer_count);
+	layer_inputs.assign(transformer_layer_count, nullptr);
+	layer_input_bytes = 0;
+
+	for (size_t l = 0; l < transformer_layer_count; ++l)
+	{
+		if (!allocate_transformer_weights(
+		        &layer_weights[l],
+		        hidden_dim,
+		        feedforward_network_dimension,
+		        transformer_layer_count,
+		        transformer_randomizer_seed + static_cast<uint32_t>(l)))
+		{
+			free_training_layers();
+			return false;
+		}
+		layer_weights[l].step_count = 0;
+	}
+
+	return true;
 }
 
 bool AI::forward_transformer(std::vector<std::bfloat16_t>& hidden_states, size_t sequence_length)
 {
-	if (hidden_states.empty() || sequence_length == 0 || gpu_weights.d_query_weights == nullptr)
+	if (hidden_states.empty() || sequence_length == 0 || layer_weights.empty() ||
+	    layer_weights[0].d_query_weights == nullptr)
 		return false;
 	size_t hidden_dim = hidden_states.size() / sequence_length;
 
 	size_t bytes = hidden_states.size() * sizeof(std::bfloat16_t);
+	if (!ensure_layer_inputs(bytes))
+		return false;
+
 	void* d_temp = allocate_device_memory(bytes);
 	if (!d_temp)
 		return false;
 	upload_device_buffer(d_temp, hidden_states.data(), bytes);
 
-	bool ok = transformer_forward_block(d_temp,
-	                                    &gpu_weights,
-	                                    &gpu_activations,
-	                                    sequence_length,
-	                                    hidden_dim,
-	                                    num_heads,
-	                                    ffn_dimension,
-	                                    0);
+	bool ok = true;
+	for (size_t l = 0; l < layer_weights.size(); ++l)
+	{
+		if (!copy_device_buffer(layer_inputs[l], d_temp, bytes, 0) ||
+		    !transformer_forward_block(d_temp,
+		                               &layer_weights[l],
+		                               &layer_activations[l],
+		                               sequence_length,
+		                               hidden_dim,
+		                               num_heads,
+		                               ffn_dimension,
+		                               0))
+		{
+			ok = false;
+			break;
+		}
+	}
 	if (ok)
 	{
 		download_device_buffer(hidden_states.data(), d_temp, bytes);
@@ -647,7 +780,8 @@ bool AI::backward_transformer(const std::vector<float>& grad_output,
                               size_t sequence_length,
                               float learning_rate)
 {
-	if (grad_output.empty() || sequence_length == 0 || gpu_weights.d_query_weights == nullptr)
+	if (grad_output.empty() || sequence_length == 0 || layer_weights.empty() ||
+	    layer_weights[0].d_query_weights == nullptr)
 		return false;
 	size_t hidden_dim = grad_output.size() / sequence_length;
 	grad_input.resize(grad_output.size());
@@ -656,15 +790,12 @@ bool AI::backward_transformer(const std::vector<float>& grad_output,
 	size_t bf_bytes = hidden_states.size() * sizeof(std::bfloat16_t);
 
 	void* d_grad_out = allocate_device_memory(f_bytes);
-	void* d_grad_in = allocate_device_memory(f_bytes);
 	void* d_hidden = allocate_device_memory(bf_bytes);
 
-	if (!d_grad_out || !d_grad_in || !d_hidden)
+	if (!d_grad_out || !d_hidden)
 	{
 		if (d_grad_out)
 			free_device_memory(d_grad_out);
-		if (d_grad_in)
-			free_device_memory(d_grad_in);
 		if (d_hidden)
 			free_device_memory(d_hidden);
 		return false;
@@ -673,23 +804,35 @@ bool AI::backward_transformer(const std::vector<float>& grad_output,
 	upload_device_buffer(d_grad_out, grad_output.data(), f_bytes);
 	upload_device_buffer(d_hidden, hidden_states.data(), bf_bytes);
 
-	bool ok = transformer_backward_block(d_grad_out,
-	                                     d_grad_in,
-	                                     d_hidden,
-	                                     &gpu_weights,
-	                                     &gpu_activations,
-	                                     sequence_length,
-	                                     hidden_dim,
-	                                     num_heads,
-	                                     ffn_dimension,
-	                                     learning_rate,
-	                                     0);
+	bool ok = true;
+	for (size_t idx = layer_weights.size(); idx-- > 0;)
+	{
+		const void* layer_in =
+		    (idx < layer_inputs.size() && layer_inputs[idx] != nullptr &&
+		     layer_input_bytes == bf_bytes)
+		        ? layer_inputs[idx]
+		        : d_hidden;
+		if (!transformer_backward_block(d_grad_out,
+		                                d_grad_out,
+		                                layer_in,
+		                                &layer_weights[idx],
+		                                &layer_activations[idx],
+		                                sequence_length,
+		                                hidden_dim,
+		                                num_heads,
+		                                ffn_dimension,
+		                                learning_rate,
+		                                0))
+		{
+			ok = false;
+			break;
+		}
+	}
 	if (ok)
 	{
-		download_device_buffer(grad_input.data(), d_grad_in, f_bytes);
+		download_device_buffer(grad_input.data(), d_grad_out, f_bytes);
 	}
 	free_device_memory(d_grad_out);
-	free_device_memory(d_grad_in);
 	free_device_memory(d_hidden);
 	return ok;
 }
@@ -761,7 +904,7 @@ bool AI::verify_routing_balance(const std::vector<int>& routing_histogram,
 	if (min_tokens <= 0)
 		return false;
 
-	// Maximum load imbalance ratio must be within reasonable bound (< 3.0x average)
+	// Maximum load imbalance r\atio must be within reasonable bound (< 3.0x average)
 	float avg_load = static_cast<float>(sum_tokens) / static_cast<float>(num_experts);
 	float max_ratio = static_cast<float>(max_tokens) / avg_load;
 
