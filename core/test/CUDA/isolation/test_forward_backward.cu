@@ -626,9 +626,13 @@ const uint32_t* const test_d_token_ids =
 const void* const test_d_table = test_gpu_embeddings.d_table;
 void* const test_d_output = test_gpu_portion.d_context_window[test_buffer_index];
 const void* const test_d_x =
-	call_launch_cutlass_gemm_bf16 ? test_alloc_bf16_uniform(test_M * test_K, 0.05f, 5008u) : nullptr;
+	call_launch_cutlass_gemm_bf16
+		? test_alloc_bf16_uniform(static_cast<size_t>(test_M) * static_cast<size_t>(test_K), 0.05f, 5008u)
+		: nullptr;
 const void* const test_d_w =
-	call_launch_cutlass_gemm_bf16 ? test_alloc_bf16_uniform(test_N * test_K, 0.05f, 5009u) : nullptr;
+	call_launch_cutlass_gemm_bf16
+		? test_alloc_bf16_uniform(static_cast<size_t>(test_N) * static_cast<size_t>(test_K), 0.05f, 5009u)
+		: nullptr;
 const void* const test_d_b =
 	call_launch_cutlass_gemm_bf16 ? test_alloc_zero(test_N * sizeof(__nv_bfloat16)) : nullptr;
 void* const test_d_y =

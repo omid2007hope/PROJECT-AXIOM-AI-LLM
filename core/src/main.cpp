@@ -909,7 +909,7 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input) {
 		if (!bench_ready) {
 			std::cerr << "[!] Failed to allocate benchmark transformer block in VRAM.\n";
 		} else {
-			constexpr size_t bench_seq = 64;
+			constexpr size_t bench_seq = 1;
 			const size_t bench_bytes = bench_seq * bench_dim * sizeof(std::bfloat16_t);
 			const std::vector<std::bfloat16_t> init_states(
 				bench_seq * bench_dim, static_cast<std::bfloat16_t>(0.05f));
@@ -943,15 +943,11 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input) {
 					if (i == 0) {
 						sync_cuda_stream(0);
 						telemetry.record_first_token();
-						for (size_t t = 1; t < bench_seq; ++t) {
-							telemetry.record_token();
-						}
 					} else {
-						for (size_t t = 0; t < bench_seq; ++t) {
-							telemetry.record_token();
-						}
+						telemetry.record_token();
 					}
 				}
+				sync_cuda_stream(0);
 				const size_t active_params =
 					ai.layer_weights.size() * (4 * bench_dim * bench_dim + 3 * bench_dim * bench_ffn);
 				telemetry.end_inference(active_params, "INFERENCE DISPATCH LATENCY");
@@ -1100,6 +1096,9 @@ bool run_training_loop(AI& ai, Optimizer& optimizer, Portion& portion, Elements&
 	std::optional<double> first_loss;
 	double rolling_loss = 0.0;
 	bool has_rolling_loss = false;
+	double last_validation_loss = 0.0;
+	bool has_last_validation = false;
+	double validation_seconds = 0.0;
 	auto session_start_time = std::chrono::steady_clock::now();
 	bool checkpoint_saved = false;
 
@@ -1118,6 +1117,9 @@ bool run_training_loop(AI& ai, Optimizer& optimizer, Portion& portion, Elements&
 		first_loss.reset();
 		has_rolling_loss = false;
 		rolling_loss = 0.0;
+		last_validation_loss = 0.0;
+		has_last_validation = false;
+		validation_seconds = 0.0;
 		session_start_time = std::chrono::steady_clock::now();
 		return true;
 	};
@@ -1231,11 +1233,26 @@ bool run_training_loop(AI& ai, Optimizer& optimizer, Portion& portion, Elements&
 						rolling_loss = 0.95 * rolling_loss + 0.05 * current_loss;
 					}
 
-					double validation_loss = 0.0;
-					const bool has_validation =
+					const size_t validation_interval =
+						std::max<size_t>(report_interval * 5U, 100U);
+					const bool run_validation =
 						!portion.validation_token_ids.empty() &&
-						ai.evaluate_validation(portion.validation_token_ids,
-											   portion.context_window_size, validation_loss);
+						(step == 1 || step % validation_interval == 0 || step >= target_steps);
+					if (run_validation) {
+						const auto val_start = std::chrono::steady_clock::now();
+						double measured_validation = 0.0;
+						if (ai.evaluate_validation(portion.validation_token_ids,
+												   portion.context_window_size,
+												   measured_validation)) {
+							last_validation_loss = measured_validation;
+							has_last_validation = true;
+						}
+						const auto val_end = std::chrono::steady_clock::now();
+						validation_seconds +=
+							std::chrono::duration<double>(val_end - val_start).count();
+					}
+					const bool has_validation = has_last_validation;
+					const double validation_loss = last_validation_loss;
 
 					// Divergence guard during training: check non-finite or loss exceeding 16.0 after initial steps
 					if (!std::isfinite(current_loss) ||
@@ -1269,13 +1286,14 @@ bool run_training_loop(AI& ai, Optimizer& optimizer, Portion& portion, Elements&
 					}
 					bar += "]";
 
-					// Calculate throughput and time until finish
+					// Calculate throughput and time until finish (exclude held-out validation pauses)
 					const auto current_time = std::chrono::steady_clock::now();
 					const double elapsed_seconds =
 						std::chrono::duration<double>(current_time - session_start_time).count();
+					const double training_seconds =
+						std::max(1e-6, elapsed_seconds - validation_seconds);
 					const double steps_per_second =
-						(elapsed_seconds > 0.0) ? (static_cast<double>(step) / elapsed_seconds)
-												: 0.0;
+						static_cast<double>(step) / training_seconds;
 					const double tokens_per_second =
 						steps_per_second * static_cast<double>(window_stride);
 					const size_t remaining_steps =

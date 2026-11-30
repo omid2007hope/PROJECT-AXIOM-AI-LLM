@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
+#include <mma.h>
 
 #include "../util/caching_allocator.cuh"
 #include "../util/cuda_utils.cuh"
@@ -208,13 +209,13 @@ __device__ static float compute_softmax_stats(const __nv_bfloat16* row,
 		float scaled = raw_val * inv_temp;
 		if (scaled > local_max) {
 			if (local_sum > 0.0f) {
-				local_sum = local_sum * expf(fmaxf(-50.0f, local_max - scaled)) + 1.0f;
+				local_sum = local_sum * __expf(fmaxf(-50.0f, local_max - scaled)) + 1.0f;
 			} else {
 				local_sum = 1.0f;
 			}
 			local_max = scaled;
 		} else {
-			local_sum += expf(fmaxf(-50.0f, scaled - local_max));
+			local_sum += __expf(fmaxf(-50.0f, scaled - local_max));
 		}
 	};
 
@@ -352,12 +353,11 @@ __global__ static void compute_cross_entropy_and_dz_kernel(
 	float inv_sum = 1.0f;
 	float scaled_max = compute_softmax_stats(row, vocab_size, inv_temp, &inv_sum);
 
-	for (size_t v = threadIdx.x; v < vocab_size; v += blockDim.x) {
-		float val = __bfloat162float(row[v]);
-		float exp_val = expf(fmaxf(-50.0f, fminf(50.0f, val * inv_temp - scaled_max)));
+	auto compute_logit_gradient = [&](size_t vocab_idx, float val) -> float {
+		float exp_val = __expf(fmaxf(-50.0f, fminf(50.0f, val * inv_temp - scaled_max)));
 		float prob = exp_val * inv_sum;
 
-		if (v == target_tok_id && loss) {
+		if (vocab_idx == target_tok_id && loss) {
 			float ce_loss = -logf(fmaxf(prob, 1e-35f));
 			if (isfinite(ce_loss)) {
 				atomicAdd(&loss[telemetry_loss], ce_loss * seq_scale);
@@ -366,7 +366,7 @@ __global__ static void compute_cross_entropy_and_dz_kernel(
 			}
 		}
 
-		float target_indicator = (v == target_tok_id) ? 1.0f : 0.0f;
+		float target_indicator = (vocab_idx == target_tok_id) ? 1.0f : 0.0f;
 		float dz = seq_scale * inv_temp * (prob - target_indicator);
 		if (!isfinite(dz)) {
 			if (loss) {
@@ -374,8 +374,38 @@ __global__ static void compute_cross_entropy_and_dz_kernel(
 			}
 			dz = 0.0f;
 		}
-		dz = fmaxf(-10.0f, fminf(10.0f, dz));
-		row[v] = __float2bfloat16(dz);
+		return fmaxf(-10.0f, fminf(10.0f, dz));
+	};
+
+	const bool aligned_16 = ((reinterpret_cast<uintptr_t>(row) & 15U) == 0U);
+	const size_t vec_count = aligned_16 ? (vocab_size >> 3) : 0U;
+	uint4* vec_row = reinterpret_cast<uint4*>(row);
+	for (size_t idx = threadIdx.x; idx < vec_count; idx += blockDim.x) {
+		const size_t v_base = idx << 3;
+		uint4 chunk = vec_row[idx];
+		float2 p0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&chunk.x));
+		float2 p1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&chunk.y));
+		float2 p2 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&chunk.z));
+		float2 p3 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&chunk.w));
+
+		float2 g0 = make_float2(compute_logit_gradient(v_base + 0U, p0.x),
+					compute_logit_gradient(v_base + 1U, p0.y));
+		float2 g1 = make_float2(compute_logit_gradient(v_base + 2U, p1.x),
+					compute_logit_gradient(v_base + 3U, p1.y));
+		float2 g2 = make_float2(compute_logit_gradient(v_base + 4U, p2.x),
+					compute_logit_gradient(v_base + 5U, p2.y));
+		float2 g3 = make_float2(compute_logit_gradient(v_base + 6U, p3.x),
+					compute_logit_gradient(v_base + 7U, p3.y));
+
+		uint4 out_chunk;
+		*reinterpret_cast<__nv_bfloat162*>(&out_chunk.x) = __float22bfloat162_rn(g0);
+		*reinterpret_cast<__nv_bfloat162*>(&out_chunk.y) = __float22bfloat162_rn(g1);
+		*reinterpret_cast<__nv_bfloat162*>(&out_chunk.z) = __float22bfloat162_rn(g2);
+		*reinterpret_cast<__nv_bfloat162*>(&out_chunk.w) = __float22bfloat162_rn(g3);
+		vec_row[idx] = out_chunk;
+	}
+	for (size_t v = (vec_count << 3) + threadIdx.x; v < vocab_size; v += blockDim.x) {
+		row[v] = __float2bfloat16(compute_logit_gradient(v, __bfloat162float(row[v])));
 	}
 }
 
@@ -1814,6 +1844,484 @@ __global__ static void attention_backward_keys(
 	}
 }
 
+__device__ __forceinline__ void load_head_tile(const __nv_bfloat16* __restrict__ source,
+					       __nv_bfloat16 destination[][72],
+					       size_t row_start,
+					       size_t row_count,
+					       size_t sequence_length,
+					       size_t embedding_dim,
+					       size_t head_offset) {
+	const size_t total_chunks = row_count * 8U;
+	for (size_t chunk = threadIdx.x; chunk < total_chunks; chunk += blockDim.x) {
+		const size_t local_row = chunk >> 3;
+		const size_t col = (chunk & 7U) << 3;
+		const size_t global_row = row_start + local_row;
+		uint4 value = make_uint4(0U, 0U, 0U, 0U);
+		if (global_row < sequence_length) {
+			value = *reinterpret_cast<const uint4*>(
+				source + global_row * embedding_dim + head_offset + col);
+		}
+		*reinterpret_cast<uint4*>(&destination[local_row][col]) = value;
+	}
+}
+
+__global__ static void tensor_backward_query(const __nv_bfloat16* __restrict__ grad_output,
+					     const __nv_bfloat16* __restrict__ query,
+					     const __nv_bfloat16* __restrict__ key,
+					     const __nv_bfloat16* __restrict__ value,
+					     float* __restrict__ grad_query,
+					     float* __restrict__ log_sum_exp,
+					     float* __restrict__ delta_buffer,
+					     size_t sequence_length,
+					     size_t embedding_dim,
+					     float scale) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+	using namespace nvcuda::wmma;
+	constexpr size_t query_tile = 64;
+	constexpr size_t key_tile = 32;
+
+	__shared__ __nv_bfloat16 shared_k[key_tile][72];
+	__shared__ __nv_bfloat16 shared_v[key_tile][72];
+	union WarpScratch {
+		float scores[16][36];
+		__nv_bfloat16 ds[16][40];
+	};
+	__shared__ union {
+		__nv_bfloat16 q_init[query_tile][72];
+		WarpScratch warps[4];
+	} shared_a;
+	__shared__ union {
+		__nv_bfloat16 do_init[query_tile][72];
+		float dp[4][16][36];
+	} shared_b;
+
+	const int warp_id = threadIdx.x >> 5;
+	const int lane = threadIdx.x & 31;
+	const size_t warp_row = static_cast<size_t>(warp_id) * 16U;
+	const size_t head_index = blockIdx.y;
+	const size_t head_offset = head_index * 64U;
+	const size_t block_q_start = static_cast<size_t>(blockIdx.x) * query_tile;
+
+	load_head_tile(query, shared_a.q_init, block_q_start, query_tile, sequence_length,
+		       embedding_dim, head_offset);
+	load_head_tile(grad_output, shared_b.do_init, block_q_start, query_tile, sequence_length,
+		       embedding_dim, head_offset);
+	__syncthreads();
+
+	fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> q_frag[4];
+	fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> do_frag[4];
+#pragma unroll
+	for (int k_sub = 0; k_sub < 4; ++k_sub) {
+		load_matrix_sync(q_frag[k_sub], &shared_a.q_init[warp_row][k_sub * 16], 72);
+		load_matrix_sync(do_frag[k_sub], &shared_b.do_init[warp_row][k_sub * 16], 72);
+	}
+	__syncthreads();
+
+	float max_score[16];
+	float sum_exp[16];
+	float weighted_dp[16];
+#pragma unroll
+	for (int r = 0; r < 16; ++r) {
+		max_score[r] = -1e30f;
+		sum_exp[r] = 0.0f;
+		weighted_dp[r] = 0.0f;
+	}
+
+	const size_t max_q_in_block =
+		(block_q_start + query_tile - 1 < sequence_length)
+			? (block_q_start + query_tile - 1)
+			: (sequence_length - 1);
+
+	for (size_t kv_start = 0; kv_start <= max_q_in_block; kv_start += key_tile) {
+		load_head_tile(key, shared_k, kv_start, key_tile, sequence_length, embedding_dim,
+			       head_offset);
+		load_head_tile(value, shared_v, kv_start, key_tile, sequence_length, embedding_dim,
+			       head_offset);
+		__syncthreads();
+
+#pragma unroll
+		for (int n_sub = 0; n_sub < 2; ++n_sub) {
+			fragment<accumulator, 16, 16, 16, float> s_acc;
+			fragment<accumulator, 16, 16, 16, float> dp_acc;
+			fill_fragment(s_acc, 0.0f);
+			fill_fragment(dp_acc, 0.0f);
+#pragma unroll
+			for (int k_sub = 0; k_sub < 4; ++k_sub) {
+				fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> k_frag;
+				fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> v_frag;
+				load_matrix_sync(k_frag, &shared_k[n_sub * 16][k_sub * 16], 72);
+				load_matrix_sync(v_frag, &shared_v[n_sub * 16][k_sub * 16], 72);
+				mma_sync(s_acc, q_frag[k_sub], k_frag, s_acc);
+				mma_sync(dp_acc, do_frag[k_sub], v_frag, dp_acc);
+			}
+			store_matrix_sync(&shared_a.warps[warp_id].scores[0][n_sub * 16], s_acc, 36,
+					  mem_row_major);
+			store_matrix_sync(&shared_b.dp[warp_id][0][n_sub * 16], dp_acc, 36,
+					  mem_row_major);
+		}
+		__syncwarp();
+
+		const size_t kv_col = kv_start + static_cast<size_t>(lane);
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			const size_t q_row = block_q_start + warp_row + static_cast<size_t>(r);
+			if (q_row >= sequence_length || q_row < kv_start) {
+				continue;
+			}
+			const bool valid = (kv_col <= q_row);
+			const float val = valid ? (shared_a.warps[warp_id].scores[r][lane] * scale)
+						: -1e30f;
+			const float dp_val = valid ? shared_b.dp[warp_id][r][lane] : 0.0f;
+			float tile_max = val;
+#pragma unroll
+			for (int offset = 16; offset > 0; offset >>= 1) {
+				tile_max = fmaxf(tile_max,
+						 __shfl_xor_sync(0xffffffff, tile_max, offset));
+			}
+			const float new_max = fmaxf(max_score[r], tile_max);
+			const float exp_prev =
+				(sum_exp[r] > 0.0f) ? __expf(max_score[r] - new_max) : 0.0f;
+			const float prob = valid ? __expf(val - new_max) : 0.0f;
+			float tile_sum = prob;
+			float tile_wdp = prob * dp_val;
+#pragma unroll
+			for (int offset = 16; offset > 0; offset >>= 1) {
+				tile_sum += __shfl_xor_sync(0xffffffff, tile_sum, offset);
+				tile_wdp += __shfl_xor_sync(0xffffffff, tile_wdp, offset);
+			}
+			sum_exp[r] = sum_exp[r] * exp_prev + tile_sum;
+			weighted_dp[r] = weighted_dp[r] * exp_prev + tile_wdp;
+			max_score[r] = new_max;
+		}
+		__syncthreads();
+	}
+
+	float lse[16];
+	float delta[16];
+#pragma unroll
+	for (int r = 0; r < 16; ++r) {
+		const float safe_sum = (sum_exp[r] > 1e-12f) ? sum_exp[r] : 1.0f;
+		lse[r] = max_score[r] + logf(safe_sum);
+		delta[r] = weighted_dp[r] / safe_sum;
+		const size_t q_row = block_q_start + warp_row + static_cast<size_t>(r);
+		if (lane == 0 && q_row < sequence_length) {
+			log_sum_exp[head_index * sequence_length + q_row] = lse[r];
+			delta_buffer[head_index * sequence_length + q_row] = delta[r];
+		}
+	}
+
+	fragment<accumulator, 16, 16, 16, float> dq_acc[4];
+#pragma unroll
+	for (int d_sub = 0; d_sub < 4; ++d_sub) {
+		fill_fragment(dq_acc[d_sub], 0.0f);
+	}
+
+	for (size_t kv_start = 0; kv_start <= max_q_in_block; kv_start += key_tile) {
+		load_head_tile(key, shared_k, kv_start, key_tile, sequence_length, embedding_dim,
+			       head_offset);
+		load_head_tile(value, shared_v, kv_start, key_tile, sequence_length, embedding_dim,
+			       head_offset);
+		__syncthreads();
+
+#pragma unroll
+		for (int n_sub = 0; n_sub < 2; ++n_sub) {
+			fragment<accumulator, 16, 16, 16, float> s_acc;
+			fragment<accumulator, 16, 16, 16, float> dp_acc;
+			fill_fragment(s_acc, 0.0f);
+			fill_fragment(dp_acc, 0.0f);
+#pragma unroll
+			for (int k_sub = 0; k_sub < 4; ++k_sub) {
+				fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> k_frag;
+				fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> v_frag;
+				load_matrix_sync(k_frag, &shared_k[n_sub * 16][k_sub * 16], 72);
+				load_matrix_sync(v_frag, &shared_v[n_sub * 16][k_sub * 16], 72);
+				mma_sync(s_acc, q_frag[k_sub], k_frag, s_acc);
+				mma_sync(dp_acc, do_frag[k_sub], v_frag, dp_acc);
+			}
+			store_matrix_sync(&shared_a.warps[warp_id].scores[0][n_sub * 16], s_acc, 36,
+					  mem_row_major);
+			store_matrix_sync(&shared_b.dp[warp_id][0][n_sub * 16], dp_acc, 36,
+					  mem_row_major);
+		}
+		__syncwarp();
+
+		float ds_reg[16];
+		const size_t kv_col = kv_start + static_cast<size_t>(lane);
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			const size_t q_row = block_q_start + warp_row + static_cast<size_t>(r);
+			if (q_row < sequence_length && kv_col <= q_row) {
+				const float prob = __expf(
+					shared_a.warps[warp_id].scores[r][lane] * scale - lse[r]);
+				ds_reg[r] = prob * (shared_b.dp[warp_id][r][lane] - delta[r]) *
+					    scale;
+			} else {
+				ds_reg[r] = 0.0f;
+			}
+		}
+		__syncwarp();
+
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			shared_a.warps[warp_id].ds[r][lane] = __float2bfloat16(ds_reg[r]);
+		}
+		__syncwarp();
+
+		fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> ds_frag[2];
+		load_matrix_sync(ds_frag[0], &shared_a.warps[warp_id].ds[0][0], 40);
+		load_matrix_sync(ds_frag[1], &shared_a.warps[warp_id].ds[0][16], 40);
+
+#pragma unroll
+		for (int d_sub = 0; d_sub < 4; ++d_sub) {
+			fragment<matrix_b, 16, 16, 16, __nv_bfloat16, row_major> k_row_frag;
+			load_matrix_sync(k_row_frag, &shared_k[0][d_sub * 16], 72);
+			mma_sync(dq_acc[d_sub], ds_frag[0], k_row_frag, dq_acc[d_sub]);
+			load_matrix_sync(k_row_frag, &shared_k[16][d_sub * 16], 72);
+			mma_sync(dq_acc[d_sub], ds_frag[1], k_row_frag, dq_acc[d_sub]);
+		}
+		__syncthreads();
+	}
+
+	const size_t warp_q_start = block_q_start + warp_row;
+	if (warp_q_start + 16U <= sequence_length) {
+		float* dq_base = grad_query + warp_q_start * embedding_dim + head_offset;
+#pragma unroll
+		for (int d_sub = 0; d_sub < 4; ++d_sub) {
+			store_matrix_sync(dq_base + d_sub * 16, dq_acc[d_sub],
+					  static_cast<unsigned int>(embedding_dim), mem_row_major);
+		}
+	} else if (warp_q_start < sequence_length) {
+		store_matrix_sync(&shared_a.warps[warp_id].scores[0][0], dq_acc[0], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_a.warps[warp_id].scores[0][16], dq_acc[1], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_b.dp[warp_id][0][0], dq_acc[2], 36, mem_row_major);
+		store_matrix_sync(&shared_b.dp[warp_id][0][16], dq_acc[3], 36, mem_row_major);
+		__syncwarp();
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			const size_t q_row = warp_q_start + static_cast<size_t>(r);
+			if (q_row < sequence_length) {
+				float* dq_vec = grad_query + q_row * embedding_dim + head_offset;
+				dq_vec[lane] = shared_a.warps[warp_id].scores[r][lane];
+				dq_vec[lane + 32] = shared_b.dp[warp_id][r][lane];
+			}
+		}
+	}
+#endif
+}
+
+__global__ static void tensor_backward_keys(const __nv_bfloat16* __restrict__ grad_output,
+					    const __nv_bfloat16* __restrict__ query,
+					    const __nv_bfloat16* __restrict__ key,
+					    const __nv_bfloat16* __restrict__ value,
+					    const float* __restrict__ log_sum_exp,
+					    const float* __restrict__ delta_buffer,
+					    float* __restrict__ grad_key,
+					    float* __restrict__ grad_value,
+					    size_t sequence_length,
+					    size_t embedding_dim,
+					    float scale) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+	using namespace nvcuda::wmma;
+	constexpr size_t key_tile = 64;
+	constexpr size_t query_tile = 32;
+
+	__shared__ __nv_bfloat16 shared_q[query_tile][72];
+	__shared__ __nv_bfloat16 shared_do[query_tile][72];
+	__shared__ float shared_lse[query_tile];
+	__shared__ float shared_delta[query_tile];
+	union WarpKeyScratch {
+		float vals[16][36];
+		__nv_bfloat16 bf16[16][40];
+	};
+	__shared__ union {
+		__nv_bfloat16 k_init[key_tile][72];
+		WarpKeyScratch warps[4];
+	} shared_a;
+	__shared__ union {
+		__nv_bfloat16 v_init[key_tile][72];
+		WarpKeyScratch warps[4];
+	} shared_b;
+
+	const int warp_id = threadIdx.x >> 5;
+	const int lane = threadIdx.x & 31;
+	const size_t warp_row = static_cast<size_t>(warp_id) * 16U;
+	const size_t head_index = blockIdx.y;
+	const size_t head_offset = head_index * 64U;
+	const size_t block_kv_start = static_cast<size_t>(blockIdx.x) * key_tile;
+
+	load_head_tile(key, shared_a.k_init, block_kv_start, key_tile, sequence_length,
+		       embedding_dim, head_offset);
+	load_head_tile(value, shared_b.v_init, block_kv_start, key_tile, sequence_length,
+		       embedding_dim, head_offset);
+	__syncthreads();
+
+	fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> k_frag[4];
+	fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> v_frag[4];
+#pragma unroll
+	for (int k_sub = 0; k_sub < 4; ++k_sub) {
+		load_matrix_sync(k_frag[k_sub], &shared_a.k_init[warp_row][k_sub * 16], 72);
+		load_matrix_sync(v_frag[k_sub], &shared_b.v_init[warp_row][k_sub * 16], 72);
+	}
+	__syncthreads();
+
+	fragment<accumulator, 16, 16, 16, float> dk_acc[4];
+	fragment<accumulator, 16, 16, 16, float> dv_acc[4];
+#pragma unroll
+	for (int d_sub = 0; d_sub < 4; ++d_sub) {
+		fill_fragment(dk_acc[d_sub], 0.0f);
+		fill_fragment(dv_acc[d_sub], 0.0f);
+	}
+
+	for (size_t q_start = block_kv_start; q_start < sequence_length; q_start += query_tile) {
+		load_head_tile(query, shared_q, q_start, query_tile, sequence_length, embedding_dim,
+			       head_offset);
+		load_head_tile(grad_output, shared_do, q_start, query_tile, sequence_length,
+			       embedding_dim, head_offset);
+		if (threadIdx.x < static_cast<int>(query_tile)) {
+			const size_t q_idx = q_start + static_cast<size_t>(threadIdx.x);
+			if (q_idx < sequence_length) {
+				const size_t stat_idx = head_index * sequence_length + q_idx;
+				shared_lse[threadIdx.x] = log_sum_exp[stat_idx];
+				shared_delta[threadIdx.x] = delta_buffer[stat_idx];
+			} else {
+				shared_lse[threadIdx.x] = 0.0f;
+				shared_delta[threadIdx.x] = 0.0f;
+			}
+		}
+		__syncthreads();
+
+#pragma unroll
+		for (int n_sub = 0; n_sub < 2; ++n_sub) {
+			fragment<accumulator, 16, 16, 16, float> st_acc;
+			fragment<accumulator, 16, 16, 16, float> dpt_acc;
+			fill_fragment(st_acc, 0.0f);
+			fill_fragment(dpt_acc, 0.0f);
+#pragma unroll
+			for (int k_sub = 0; k_sub < 4; ++k_sub) {
+				fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> q_col_frag;
+				fragment<matrix_b, 16, 16, 16, __nv_bfloat16, col_major> do_col_frag;
+				load_matrix_sync(q_col_frag, &shared_q[n_sub * 16][k_sub * 16], 72);
+				load_matrix_sync(do_col_frag, &shared_do[n_sub * 16][k_sub * 16],
+						 72);
+				mma_sync(st_acc, k_frag[k_sub], q_col_frag, st_acc);
+				mma_sync(dpt_acc, v_frag[k_sub], do_col_frag, dpt_acc);
+			}
+			store_matrix_sync(&shared_a.warps[warp_id].vals[0][n_sub * 16], st_acc, 36,
+					  mem_row_major);
+			store_matrix_sync(&shared_b.warps[warp_id].vals[0][n_sub * 16], dpt_acc, 36,
+					  mem_row_major);
+		}
+		__syncwarp();
+
+		float p_reg[16];
+		float ds_reg[16];
+		const size_t q_pos = q_start + static_cast<size_t>(lane);
+		const float lse_val = shared_lse[lane];
+		const float delta_val = shared_delta[lane];
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			const size_t kv_row = block_kv_start + warp_row + static_cast<size_t>(r);
+			if (kv_row < sequence_length && q_pos < sequence_length &&
+			    kv_row <= q_pos) {
+				const float prob = __expf(
+					shared_a.warps[warp_id].vals[r][lane] * scale - lse_val);
+				p_reg[r] = prob;
+				ds_reg[r] = prob *
+					    (shared_b.warps[warp_id].vals[r][lane] - delta_val) *
+					    scale;
+			} else {
+				p_reg[r] = 0.0f;
+				ds_reg[r] = 0.0f;
+			}
+		}
+		__syncwarp();
+
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			shared_a.warps[warp_id].bf16[r][lane] = __float2bfloat16(p_reg[r]);
+			shared_b.warps[warp_id].bf16[r][lane] = __float2bfloat16(ds_reg[r]);
+		}
+		__syncwarp();
+
+		fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> pt_frag[2];
+		fragment<matrix_a, 16, 16, 16, __nv_bfloat16, row_major> dst_frag[2];
+		load_matrix_sync(pt_frag[0], &shared_a.warps[warp_id].bf16[0][0], 40);
+		load_matrix_sync(pt_frag[1], &shared_a.warps[warp_id].bf16[0][16], 40);
+		load_matrix_sync(dst_frag[0], &shared_b.warps[warp_id].bf16[0][0], 40);
+		load_matrix_sync(dst_frag[1], &shared_b.warps[warp_id].bf16[0][16], 40);
+
+#pragma unroll
+		for (int d_sub = 0; d_sub < 4; ++d_sub) {
+			fragment<matrix_b, 16, 16, 16, __nv_bfloat16, row_major> do_row_frag;
+			load_matrix_sync(do_row_frag, &shared_do[0][d_sub * 16], 72);
+			mma_sync(dv_acc[d_sub], pt_frag[0], do_row_frag, dv_acc[d_sub]);
+			load_matrix_sync(do_row_frag, &shared_do[16][d_sub * 16], 72);
+			mma_sync(dv_acc[d_sub], pt_frag[1], do_row_frag, dv_acc[d_sub]);
+
+			fragment<matrix_b, 16, 16, 16, __nv_bfloat16, row_major> q_row_frag;
+			load_matrix_sync(q_row_frag, &shared_q[0][d_sub * 16], 72);
+			mma_sync(dk_acc[d_sub], dst_frag[0], q_row_frag, dk_acc[d_sub]);
+			load_matrix_sync(q_row_frag, &shared_q[16][d_sub * 16], 72);
+			mma_sync(dk_acc[d_sub], dst_frag[1], q_row_frag, dk_acc[d_sub]);
+		}
+		__syncthreads();
+	}
+
+	const size_t warp_kv_start = block_kv_start + warp_row;
+	if (warp_kv_start + 16U <= sequence_length) {
+		float* dk_base = grad_key + warp_kv_start * embedding_dim + head_offset;
+		float* dv_base = grad_value + warp_kv_start * embedding_dim + head_offset;
+#pragma unroll
+		for (int d_sub = 0; d_sub < 4; ++d_sub) {
+			store_matrix_sync(dk_base + d_sub * 16, dk_acc[d_sub],
+					  static_cast<unsigned int>(embedding_dim), mem_row_major);
+			store_matrix_sync(dv_base + d_sub * 16, dv_acc[d_sub],
+					  static_cast<unsigned int>(embedding_dim), mem_row_major);
+		}
+	} else if (warp_kv_start < sequence_length) {
+		store_matrix_sync(&shared_a.warps[warp_id].vals[0][0], dk_acc[0], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_a.warps[warp_id].vals[0][16], dk_acc[1], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_b.warps[warp_id].vals[0][0], dk_acc[2], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_b.warps[warp_id].vals[0][16], dk_acc[3], 36,
+				  mem_row_major);
+		__syncwarp();
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			const size_t kv_row = warp_kv_start + static_cast<size_t>(r);
+			if (kv_row < sequence_length) {
+				float* dk_vec = grad_key + kv_row * embedding_dim + head_offset;
+				dk_vec[lane] = shared_a.warps[warp_id].vals[r][lane];
+				dk_vec[lane + 32] = shared_b.warps[warp_id].vals[r][lane];
+			}
+		}
+		__syncwarp();
+		store_matrix_sync(&shared_a.warps[warp_id].vals[0][0], dv_acc[0], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_a.warps[warp_id].vals[0][16], dv_acc[1], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_b.warps[warp_id].vals[0][0], dv_acc[2], 36,
+				  mem_row_major);
+		store_matrix_sync(&shared_b.warps[warp_id].vals[0][16], dv_acc[3], 36,
+				  mem_row_major);
+		__syncwarp();
+#pragma unroll
+		for (int r = 0; r < 16; ++r) {
+			const size_t kv_row = warp_kv_start + static_cast<size_t>(r);
+			if (kv_row < sequence_length) {
+				float* dv_vec = grad_value + kv_row * embedding_dim + head_offset;
+				dv_vec[lane] = shared_a.warps[warp_id].vals[r][lane];
+				dv_vec[lane + 32] = shared_b.warps[warp_id].vals[r][lane];
+			}
+		}
+	}
+#endif
+}
+
 extern "C" CUDA_API bool fused_causal_backward(const void* grad_output, const void* query,
 											   const void* key, const void* value, void* grad_query,
 											   void* grad_key, void* grad_value,
@@ -1840,6 +2348,47 @@ extern "C" CUDA_API bool fused_causal_backward(const void* grad_output, const vo
 	float* d_delta = d_stats + stats_elements;
 
 	const float scale = 1.0f / sqrtf(static_cast<float>(head_dim));
+	const bool aligned_16 =
+		(((reinterpret_cast<uintptr_t>(grad_output) | reinterpret_cast<uintptr_t>(query) |
+		   reinterpret_cast<uintptr_t>(key) | reinterpret_cast<uintptr_t>(value) |
+		   reinterpret_cast<uintptr_t>(grad_query) | reinterpret_cast<uintptr_t>(grad_key) |
+		   reinterpret_cast<uintptr_t>(grad_value)) &
+		  15U) == 0U);
+
+	if (head_dim == 64 && aligned_16) {
+		dim3 grid(static_cast<unsigned int>((sequence_length + 63U) / 64U),
+			  static_cast<unsigned int>(num_heads));
+		dim3 block(128);
+
+		tensor_backward_query<<<grid, block, 0, s>>>(
+			static_cast<const __nv_bfloat16*>(grad_output),
+			static_cast<const __nv_bfloat16*>(query),
+			static_cast<const __nv_bfloat16*>(key),
+			static_cast<const __nv_bfloat16*>(value),
+			static_cast<float*>(grad_query),
+			d_lse,
+			d_delta,
+			sequence_length,
+			embedding_dim,
+			scale);
+
+		tensor_backward_keys<<<grid, block, 0, s>>>(
+			static_cast<const __nv_bfloat16*>(grad_output),
+			static_cast<const __nv_bfloat16*>(query),
+			static_cast<const __nv_bfloat16*>(key),
+			static_cast<const __nv_bfloat16*>(value),
+			d_lse,
+			d_delta,
+			static_cast<float*>(grad_key),
+			static_cast<float*>(grad_value),
+			sequence_length,
+			embedding_dim,
+			scale);
+
+		free_vram(d_stats, s);
+		return CUDA_CHECK(cudaGetLastError());
+	}
+
 	dim3 grid(static_cast<unsigned int>((sequence_length + 3) / 4),
 			  static_cast<unsigned int>(num_heads));
 	dim3 block(128);
