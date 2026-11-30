@@ -72,20 +72,22 @@ enum class AppMode
 
 struct Config
 {
-	static constexpr size_t ram_buffer_size = 4194304;
+	// Host RAM constraints: 16 GB DDR5 total -> keep host streaming buffers compact
+	static constexpr size_t ram_buffer_size = 4194304; // 4M tokens (~16 MB)
 	static constexpr size_t token_dim = axiom::TOKEN_DIM;
 	static constexpr size_t context_window_size = axiom::CONTEXT_WINDOW;
-	static constexpr float learning_rate = 0.0006f;
+	static constexpr float learning_rate = 0.0003f; // Cosine peak LR for ~1.5B scale
 	static constexpr size_t loss_report_interval = 1000;
 
-	static constexpr float weight_min = -0.0033854167f;
-	static constexpr float weight_max = 0.0033854167f;
+	// Uniform [-sqrt(3/K), +sqrt(3/K)] for K = 1024 * 2048 = 2,097,152 -> sqrt(1.5)/1024 = 0.0011960399f
+	static constexpr float weight_min = -0.0011960399f;
+	static constexpr float weight_max = 0.0011960399f;
 	static constexpr uint32_t random_seed = 1337U;
 
 	// Training & CLI defaults
 	static constexpr size_t default_training_epochs = 4;
 	static constexpr uint32_t default_min_frequency = 3;
-	static constexpr double default_target_stop_loss = 2.8;
+	static constexpr double default_target_stop_loss = 2.2;
 
 	// Optimization for test
 	static constexpr size_t CHUNK_TOKENS = 65536;
@@ -100,21 +102,24 @@ struct Config
 	static constexpr uint64_t progress_step_bytes = 2ULL * 1024ULL * 1024ULL;
 	static constexpr int progress_bar_width = 24;
 
-	// Transformer, MoE, PagedAttention & Generation defaults
+	// Transformer, MoE, PagedAttention & Generation defaults (RTX 4080 Laptop 12 GB profile)
+	// 4 layers fits full FP32 AdamW (16 B/param, tied embeddings) in ~9.5 GB VRAM;
+	// raise to 8-12 only with BF16/8-bit optimizer states or LoRA.
 	static constexpr size_t default_training_layers = 4;
 	static constexpr uint32_t axiom_model_magic = 0x4D4F4958U; // "XIOM"
 	static constexpr uint32_t axiom_model_version = 2U;
 	static constexpr size_t axiom_model_header_bytes = 64;
 	static constexpr uint64_t xform_magic = 0x5458464DU; // "TXFM"
 	static constexpr uint64_t xform_v2_magic = 0x54584632U; // "TXF2"
-	static constexpr uint32_t num_layers = 28U;
+	static constexpr uint32_t num_layers = static_cast<uint32_t>(axiom::TRANSFORMER_LAYER_COUNT); // 24
 	static constexpr float rms_norm_eps = 1e-6f;
 	static constexpr float rope_theta = AXIOM_ROPE_THETA;
-	static constexpr uint32_t max_seq_len_cap = 16384U;
-	static constexpr size_t mmap_chunk_bytes = 256ULL * 1024ULL * 1024ULL;
+	static constexpr uint32_t max_seq_len_cap =
+	    static_cast<uint32_t>(axiom::PAGED_TOTAL_BLOCKS * axiom::PAGED_BLOCK_SIZE); // 32768U
+	static constexpr size_t mmap_chunk_bytes = 128ULL * 1024ULL * 1024ULL; // 128 MB for 16 GB DDR5 safety
 	static constexpr size_t paged_total_blocks = axiom::PAGED_TOTAL_BLOCKS;
 	static constexpr size_t paged_block_size = axiom::PAGED_BLOCK_SIZE;
-	static constexpr size_t default_max_new_tokens = 128;
+	static constexpr size_t default_max_new_tokens = 512;
 	static constexpr float default_temperature = 0.7f;
 	static constexpr int default_top_k = 40;
 	static constexpr float default_top_p = 0.9f;
@@ -145,31 +150,23 @@ namespace config
 {
 
 // Hyperparameters
-constexpr size_t ram_buffer_size = Config::ram_buffer_size; // 4M tokens (~16.7 MB in RAM)
-constexpr size_t token_dim = Config::token_dim;             // GPT-2 scale (Must be multiple of 64)
-constexpr size_t context_window_size =
-    Config::context_window_size; // Doubled to capture paragraph-level context
+constexpr size_t ram_buffer_size = Config::ram_buffer_size;
+constexpr size_t token_dim = Config::token_dim;
+constexpr size_t context_window_size = Config::context_window_size;
 
 static_assert(ram_buffer_size % context_window_size == 0,
               "ram_buffer_size must be an exact multiple of context_window_size");
 
 // AdamW Optimizer Settings
-constexpr float learning_rate = Config::learning_rate; // Base AdamW rate (direct step size)
+constexpr float learning_rate = Config::learning_rate;
+constexpr size_t loss_report_interval = Config::loss_report_interval;
 
-// How many training steps pass between two loss reports
-constexpr size_t loss_report_interval =
-    Config::loss_report_interval; // Increased to prevent CPU/GPU synchronization stalls
-
-// Initial weights are drawn uniformly from [-sqrt(3/K), +sqrt(3/K)], K = fan-in =
-// context_window_size * token_dim = 262144. That gives std 1/sqrt(K) = 1/512, so the
-// RMS-normalized input produces unit-variance outputs. (1/sqrt(token_dim) ignores the
-// 256x fan-in and explodes the logits.) sqrt(3)/512 = 0.0033854167f.
+// Initial weights drawn uniformly from [-sqrt(3/K), +sqrt(3/K)], K = 1024 * 2048 = 2,097,152
 constexpr float weight_min = Config::weight_min;
 constexpr float weight_max = Config::weight_max;
 constexpr uint32_t random_seed = Config::random_seed;
 
 // Training & CLI defaults
-// Temporary for testing (original: Config::num_layers = 28)
 constexpr size_t default_training_layers = Config::default_training_layers;
 constexpr size_t default_training_epochs = Config::default_training_epochs;
 constexpr uint32_t default_min_frequency = Config::default_min_frequency;
@@ -226,7 +223,7 @@ constexpr const char* llm_vocab_file = Config::llm_vocab_file;
 
 namespace vocab
 {
-constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE;
+constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,936
 
 // Slots [0 .. 3]: Special reserved tokens
 constexpr uint32_t PAD = 0;
@@ -234,26 +231,35 @@ constexpr uint32_t UNK = 1;
 constexpr uint32_t BOS = 2;
 constexpr uint32_t EOS = 3;
 
-// Slots [4 .. 64,511]: Text words, subwords, numbers, and mathematical symbols
+// Slots [4 .. 150,527]: Text words, subwords, code tokens, numbers, and math symbols
 constexpr uint32_t TEXT_START_ID = 4;
-constexpr uint32_t TEXT_MAX_ID = 64511;
+constexpr uint32_t TEXT_MAX_ID = 150527;
 
-// Slots [64,512 .. 64,767]: Discrete visual bytes (256 slots for 0x00..0xFF)
-constexpr uint32_t VISUAL_START_ID = 64512;
-constexpr uint32_t VISUAL_END_ID = 64767;
+// Slots [150,528 .. 150,783]: Discrete visual bytes (256 slots for 0x00..0xFF)
+constexpr uint32_t VISUAL_START_ID = 150528;
+constexpr uint32_t VISUAL_END_ID = 150783;
 
-// Slots [64,768 .. 65,023]: Discrete acoustic bytes (256 slots for 0x00..0xFF)
-constexpr uint32_t ACOUSTIC_START_ID = 64768;
-constexpr uint32_t ACOUSTIC_END_ID = 65023;
+// Slots [150,784 .. 151,039]: Discrete acoustic bytes (256 slots for 0x00..0xFF)
+constexpr uint32_t ACOUSTIC_START_ID = 150784;
+constexpr uint32_t ACOUSTIC_END_ID = 151039;
 
-// Slots [65,024 .. 65,535]: Reserved expansion slots for future modality codebooks
-constexpr uint32_t EXPANSION_START_ID = 65024;
-constexpr uint32_t EXPANSION_MAX_ID = 65535;
+// Slots [151,040 .. 151,551]: Reserved expansion slots (512 slots for future modality codebooks)
+constexpr uint32_t EXPANSION_START_ID = 151040;
+constexpr uint32_t EXPANSION_MAX_ID = 151551;
 
-// External BPE chat template / EOS token IDs
+// External BPE chat template / EOS token IDs (Qwen3-compatible, strictly inside VOCAB_SIZE)
 constexpr uint32_t ENDOFTEXT_TOKEN_ID = 151643;
 constexpr uint32_t IM_START_TOKEN_ID = 151644;
 constexpr uint32_t IM_END_TOKEN_ID = 151645;
+
+static_assert(TEXT_MAX_ID + 1 == VISUAL_START_ID, "TEXT and VISUAL vocab ranges must be contiguous");
+static_assert(VISUAL_END_ID - VISUAL_START_ID + 1 == 256, "VISUAL codebook must have 256 byte slots");
+static_assert(VISUAL_END_ID + 1 == ACOUSTIC_START_ID, "VISUAL and ACOUSTIC ranges must be contiguous");
+static_assert(ACOUSTIC_END_ID - ACOUSTIC_START_ID + 1 == 256, "ACOUSTIC codebook must have 256 byte slots");
+static_assert(ACOUSTIC_END_ID + 1 == EXPANSION_START_ID, "ACOUSTIC and EXPANSION ranges must be contiguous");
+static_assert(EXPANSION_MAX_ID - EXPANSION_START_ID + 1 == 512, "EXPANSION range must preserve 512 slots");
+static_assert(EXPANSION_MAX_ID < ENDOFTEXT_TOKEN_ID, "EXPANSION slots must not collide with chat tokens");
+static_assert(IM_END_TOKEN_ID < VOCAB_SIZE, "Chat template token IDs must fit within VOCAB_SIZE");
 } // namespace vocab
 
 struct Elements
@@ -295,14 +301,17 @@ struct AxiomModelConfig
 	uint32_t num_layers = Config::num_layers;
 	uint32_t hidden_dim = static_cast<uint32_t>(axiom::TOKEN_DIM);
 	uint32_t num_q_heads = static_cast<uint32_t>(axiom::NUM_HEADS);
-	uint32_t num_kv_heads = static_cast<uint32_t>(axiom::NUM_HEADS);
+	uint32_t num_kv_heads = static_cast<uint32_t>(axiom::NUM_KV_HEADS);
 	uint32_t head_dim = static_cast<uint32_t>(axiom::HEAD_DIM);
 	uint32_t feedforward_network_dimension = static_cast<uint32_t>(axiom::FFN_DIM);
 	uint32_t vocab_size = axiom::VOCAB_SIZE;
-	uint32_t max_seq_len = static_cast<uint32_t>(axiom::CONTEXT_WINDOW);
+	uint32_t max_seq_len = Config::max_seq_len_cap;
 	float rms_norm_eps = Config::rms_norm_eps;
 	float rope_theta = Config::rope_theta;
 };
+
+static_assert(sizeof(AxiomModelConfig) <= Config::axiom_model_header_bytes,
+              "AxiomModelConfig must fit inside axiom_model_header_bytes (64)");
 
 struct TransformerLayerWeights
 {
