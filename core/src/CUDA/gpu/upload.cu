@@ -202,11 +202,15 @@ extern "C" CUDA_API bool upload_ai_weights(const float* h_weights,
 				return false;
 			gpu->d_weights_master = nullptr;
 		}
+		gpu->weight_elements = 0;
 		if (!CUDA_CHECK(
 			    cudaMalloc(&gpu->d_weights, weight_elements * sizeof(__nv_bfloat16))))
 			return false;
-		if (!CUDA_CHECK(cudaMalloc(&gpu->d_weights_master, weight_elements * sizeof(float))))
+		if (!CUDA_CHECK(cudaMalloc(&gpu->d_weights_master, weight_elements * sizeof(float)))) {
+			cudaFree(gpu->d_weights);
+			gpu->d_weights = nullptr;
 			return false;
+		}
 		gpu->weight_elements = weight_elements;
 	}
 
@@ -237,10 +241,14 @@ extern "C" CUDA_API bool upload_ai_weights(const float* h_weights,
 				return false;
 			gpu->d_bias_master = nullptr;
 		}
+		gpu->bias_elements = 0;
 		if (!CUDA_CHECK(cudaMalloc(&gpu->d_bias, bias_elements * sizeof(__nv_bfloat16))))
 			return false;
-		if (!CUDA_CHECK(cudaMalloc(&gpu->d_bias_master, bias_elements * sizeof(float))))
+		if (!CUDA_CHECK(cudaMalloc(&gpu->d_bias_master, bias_elements * sizeof(float)))) {
+			cudaFree(gpu->d_bias);
+			gpu->d_bias = nullptr;
 			return false;
+		}
 		gpu->bias_elements = bias_elements;
 	}
 

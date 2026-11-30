@@ -59,15 +59,13 @@ AI::AI(size_t input_elements_x_total,
        float weight_min,
        float weight_max,
        Elements& elements,
-       bool allocate_legacy_flat)
+       bool allocate_legacy_flat,
+       bool allocate_embeddings)
     : input_elements_x_total(input_elements_x_total),
       target_elements_y_total(target_elements_y_total),
       weight_min(weight_min),
       weight_max(weight_max)
 {
-	// input_elements_x_total = token * dim = 262144
-	// target_elements_y_total = target * dim = 1024
-
 	if (allocate_legacy_flat)
 	{
 		elements.weight_elements = input_elements_x_total * target_elements_y_total;
@@ -88,13 +86,13 @@ AI::AI(size_t input_elements_x_total,
 	num_heads = axiom::NUM_HEADS;
 	ffn_dimension = axiom::FFN_DIM;
 
-	host_embeddings.resize(vocab_size * embedding_dim);
-
 	reset_weights(elements);
-	if (!allocate_gpu_embeddings(&gpu_embeddings, vocab_size, embedding_dim) ||
-	    !upload_embeddings(host_embeddings.data(), &gpu_embeddings))
+	if (allocate_embeddings)
 	{
-		std::cerr << "[AI Brain] Warning: failed to initialize or upload GPU embeddings.\n";
+		if (!ensure_training_embeddings())
+		{
+			std::cerr << "[AI Brain] Warning: failed to initialize or upload GPU embeddings.\n";
+		}
 	}
 	compute_stream_ = create_cuda_stream();
 }
@@ -237,99 +235,8 @@ AI::~AI()
 	free_gpu_activations(&gpu_activations);
 	free_gpu_embeddings(&gpu_embeddings);
 	free_training_layers();
+	release_inference_model();
 
-	if (d_weights_arena_)
-	{
-		free_device_memory(d_weights_arena_);
-		d_weights_arena_ = nullptr;
-	}
-	if (d_curr_token_)
-	{
-		free_device_memory(d_curr_token_);
-		d_curr_token_ = nullptr;
-	}
-	if (d_curr_pos_)
-	{
-		free_device_memory(d_curr_pos_);
-		d_curr_pos_ = nullptr;
-	}
-	if (d_residual_stream_)
-	{
-		free_device_memory(d_residual_stream_);
-		d_residual_stream_ = nullptr;
-	}
-	if (d_normed_x_)
-	{
-		free_device_memory(d_normed_x_);
-		d_normed_x_ = nullptr;
-	}
-	if (d_q_)
-	{
-		free_device_memory(d_q_);
-		d_q_ = nullptr;
-	}
-	if (d_k_)
-	{
-		free_device_memory(d_k_);
-		d_k_ = nullptr;
-	}
-	if (d_v_)
-	{
-		free_device_memory(d_v_);
-		d_v_ = nullptr;
-	}
-	if (d_attn_out_)
-	{
-		free_device_memory(d_attn_out_);
-		d_attn_out_ = nullptr;
-	}
-	if (d_proj_tmp_)
-	{
-		free_device_memory(d_proj_tmp_);
-		d_proj_tmp_ = nullptr;
-	}
-	if (d_gate_buf_)
-	{
-		free_device_memory(d_gate_buf_);
-		d_gate_buf_ = nullptr;
-	}
-	if (d_up_buf_)
-	{
-		free_device_memory(d_up_buf_);
-		d_up_buf_ = nullptr;
-	}
-	if (d_act_buf_)
-	{
-		free_device_memory(d_act_buf_);
-		d_act_buf_ = nullptr;
-	}
-	if (d_pred_id_)
-	{
-		free_device_memory(d_pred_id_);
-		d_pred_id_ = nullptr;
-	}
-	if (d_logits_)
-	{
-		free_device_memory(d_logits_);
-		d_logits_ = nullptr;
-	}
-	if (d_block_table_)
-	{
-		free_device_memory(d_block_table_);
-		d_block_table_ = nullptr;
-	}
-	for (void* ptr : d_k_cache_)
-	{
-		if (ptr)
-			free_device_memory(ptr);
-	}
-	for (void* ptr : d_v_cache_)
-	{
-		if (ptr)
-			free_device_memory(ptr);
-	}
-	d_k_cache_.clear();
-	d_v_cache_.clear();
 	if (compute_stream_)
 	{
 		destroy_cuda_stream(compute_stream_);
@@ -389,6 +296,84 @@ void AI::release_legacy_weights()
 	std::vector<float>().swap(host_weights);
 	std::vector<float>().swap(host_bias);
 	free_legacy_gpu_weights(&gpu_weights);
+}
+
+bool AI::ensure_training_embeddings()
+{
+	if (vocab_size == 0)
+		vocab_size = axiom::VOCAB_SIZE;
+	if (embedding_dim == 0)
+		embedding_dim = (target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM;
+
+	const size_t total_elements = vocab_size * embedding_dim;
+	if (gpu_embeddings.d_table != nullptr && gpu_embeddings.d_table_master != nullptr &&
+	    gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim &&
+	    host_embeddings.size() == total_elements)
+	{
+		return true;
+	}
+
+	if (host_embeddings.size() != total_elements)
+	{
+		host_embeddings.resize(total_elements);
+		std::mt19937 gen(random_seed++);
+		const float bound = 1.0f / sqrtf(static_cast<float>(embedding_dim));
+		std::uniform_real_distribution<float> dis_emb(-bound, bound);
+		for (float& val : host_embeddings)
+		{
+			val = dis_emb(gen);
+		}
+		std::fill(host_embeddings.begin(),
+		          host_embeddings.begin() + std::min(embedding_dim, host_embeddings.size()),
+		          0.0f); // PAD row
+	}
+
+	if (!allocate_gpu_embeddings(&gpu_embeddings, vocab_size, embedding_dim) ||
+	    !upload_embeddings(host_embeddings.data(), &gpu_embeddings))
+	{
+		release_training_embeddings();
+		return false;
+	}
+	return true;
+}
+
+void AI::release_training_embeddings()
+{
+	std::vector<float>().swap(host_embeddings);
+	free_gpu_embeddings(&gpu_embeddings);
+}
+
+void AI::release_inference_model()
+{
+	void** device_buffers[] = {&d_weights_arena_, &d_curr_token_, &d_curr_pos_,
+	                           &d_residual_stream_, &d_normed_x_, &d_q_, &d_k_, &d_v_,
+	                           &d_attn_out_, &d_proj_tmp_, &d_gate_buf_, &d_up_buf_, &d_act_buf_,
+	                           &d_pred_id_, &d_logits_, &d_block_table_};
+	for (void** ptr : device_buffers)
+	{
+		if (*ptr)
+		{
+			free_device_memory(*ptr);
+			*ptr = nullptr;
+		}
+	}
+	for (void* ptr : d_k_cache_)
+	{
+		if (ptr)
+			free_device_memory(ptr);
+	}
+	for (void* ptr : d_v_cache_)
+	{
+		if (ptr)
+			free_device_memory(ptr);
+	}
+	d_k_cache_.clear();
+	d_v_cache_.clear();
+	d_embed_tokens_ = nullptr;
+	d_final_norm_weight_ = nullptr;
+	d_lm_head_weight_ = nullptr;
+	layers_.clear();
+	cached_tokens_.clear();
 }
 
 bool AI::load_weights(const std::string& path)
@@ -822,7 +807,9 @@ bool AI::backward_transformer(const std::vector<float>& grad_output,
 		                                num_heads,
 		                                ffn_dimension,
 		                                learning_rate,
-		                                0))
+		                                0,
+		                                true,
+		                                &layer_activations[0]))
 		{
 			ok = false;
 			break;
@@ -1038,6 +1025,12 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 		CloseHandle(hFile);
 		return false;
 	}
+
+	// Free unused training / legacy VRAM before allocating the mmap inference arena
+	release_legacy_weights();
+	release_training_embeddings();
+	free_training_layers();
+	free_gpu_activations(&gpu_activations);
 
 	if (d_weights_arena_)
 	{

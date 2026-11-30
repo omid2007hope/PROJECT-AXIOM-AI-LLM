@@ -1701,7 +1701,8 @@ static float calc_l1_norm(const float* d_data, size_t n, cudaStream_t s) {
 extern "C" CUDA_API bool transformer_backward_block(
 	const void* grad_output, void* grad_input, const void* hidden_states, GpuWeights* gpu_weights,
 	const GpuActivations* gpu_activations, size_t sequence_length, size_t embedding_dim,
-	size_t num_heads, size_t ffn_dim, float learning_rate, void* stream, bool advance_step) {
+	size_t num_heads, size_t ffn_dim, float learning_rate, void* stream, bool advance_step,
+	GpuActivations* scratch_owner) {
 	if (!grad_output || !gpu_weights || !gpu_activations || sequence_length == 0 ||
 		embedding_dim == 0 || num_heads == 0 || ffn_dim == 0 ||
 		(embedding_dim % num_heads) != 0) {
@@ -1727,13 +1728,14 @@ extern "C" CUDA_API bool transformer_backward_block(
 	size_t total_scratch_bytes =
 		3U * bytes_df + 4U * bytes_dd + 3U * bytes_sf + 10U * bytes_sd + bytes_bf16;
 
-	GpuActivations* non_const_act = const_cast<GpuActivations*>(gpu_activations);
-	if (!ensure_device_buffer(&non_const_act->d_bwd_scratch, &non_const_act->bwd_scratch_bytes,
+	GpuActivations* scratch_act =
+		scratch_owner ? scratch_owner : const_cast<GpuActivations*>(gpu_activations);
+	if (!ensure_device_buffer(&scratch_act->d_bwd_scratch, &scratch_act->bwd_scratch_bytes,
 							  total_scratch_bytes, 1U)) {
 		return false;
 	}
 
-	uint8_t* cursor = static_cast<uint8_t*>(non_const_act->d_bwd_scratch);
+	uint8_t* cursor = static_cast<uint8_t*>(scratch_act->d_bwd_scratch);
 	auto take_float = [&](size_t aligned_bytes) -> float* {
 		float* ptr = reinterpret_cast<float*>(cursor);
 		cursor += aligned_bytes;

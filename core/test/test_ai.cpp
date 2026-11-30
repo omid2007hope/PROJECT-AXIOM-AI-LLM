@@ -32,7 +32,9 @@ bool test_ai() {
 
 	Config c;
 
-	const size_t in_dim = c.token_dim * c.context_window_size;
+	// Cap legacy flat test window so (S * D) * D fits comfortably inside 12 GB VRAM
+	const size_t test_context_window = std::min<size_t>(c.context_window_size, size_t {16});
+	const size_t in_dim = c.token_dim * test_context_window;
 	const size_t out_dim = c.token_dim * 1;
 	const float w_min = c.weight_min;
 	const float w_max = c.weight_max;
@@ -96,7 +98,7 @@ bool test_ai() {
 
 	// â”€â”€ [5] Training Loop Step & Loss Reading â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	std::cout << "\n[5] Training Step Execution\n";
-	const size_t CONTEXT_WINDOW = c.context_window_size;
+	const size_t CONTEXT_WINDOW = test_context_window;
 	const size_t TOKEN_DIM = c.token_dim;
 	const size_t RAM_BUFFER = (CONTEXT_WINDOW + 10) * TOKEN_DIM;
 	Portion portion(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
@@ -292,8 +294,7 @@ bool test_ai() {
 		const size_t test_heads = axiom::NUM_HEADS;
 		const size_t test_ffn = axiom::FFN_DIM;
 
-		test_check(ai.build_transformer_block(test_dim, test_heads, test_ffn,
-											  config::default_transformer_layer_count,
+		test_check(ai.build_transformer_block(test_dim, test_heads, test_ffn, 1,
 											  config::default_transformer_randomizer_seed),
 				   "build_transformer_block allocates GPU attention & FFN weights", s_pass, s_fail);
 		test_check(ai.save_weights(xform_path),
@@ -393,7 +394,7 @@ bool test_ai() {
 				  "New word 'jumps' assigned token ID #5", s_pass, s_fail);
 
 	std::vector<std::bfloat16_t> prompt_context =
-		test_parser.build_context_window(parser_input, prompt_tokens, c.context_window_size);
+		test_parser.build_context_window(parser_input, prompt_tokens, test_context_window);
 	test_check_eq(prompt_context.size(), in_dim,
 				  "build_context_window generates exact elements matching in_dim", s_pass, s_fail);
 
@@ -625,8 +626,13 @@ bool test_ai() {
 		free_device_memory(d_B);
 		free_device_memory(d_C);
 
+		// Release primary AI's temporary transformer layer and embeddings so xform_ai fits in 12 GB VRAM
+		ai.free_training_layers();
+		ai.enable_transformer = false;
+		ai.release_training_embeddings();
+
 		// 11.4 Full Transformer Block Convergence (Gate 3 Verification)
-		AI xform_ai(in_dim, out_dim, w_min, w_max, e);
+		AI xform_ai(in_dim, out_dim, w_min, w_max, e, false /* allocate_legacy_flat */);
 		test_check(xform_ai.build_transformer_block(out_dim, axiom::NUM_HEADS, 16, 4, 42),
 				   "build_transformer_block initializes projection weights in VRAM", s_pass,
 				   s_fail);
@@ -706,6 +712,11 @@ bool test_ai() {
 
 		xform_portion.free_pinned();
 	}
+
+	// Restore embeddings for CUDA graph capture test
+	test_check(ai.ensure_training_embeddings(),
+			   "ensure_training_embeddings restores GPU embeddings for CUDA graph test", s_pass,
+			   s_fail);
 
 	// ── [12] Zero-Overhead CUDA Graphs, ATen Dispatcher & Autograd Parity ─────
 	std::cout << "\n[12] Zero-Overhead CUDA Graphs, ATen Dispatcher & Autograd Parity\n";

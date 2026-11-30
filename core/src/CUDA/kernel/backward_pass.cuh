@@ -92,7 +92,8 @@ CUDA_API bool transformer_backward_block(const void* grad_output,
 					 size_t feedforward_network_dimension,
 					 float learning_rate,
 					 void* stream,
-					 bool advance_step = true);
+					 bool advance_step = true,
+					 GpuActivations* scratch_owner = nullptr);
 
 #ifdef __cplusplus
 }

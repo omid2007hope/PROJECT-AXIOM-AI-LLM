@@ -46,7 +46,8 @@ bool test_inference() {
 	std::cout << "\n=== Platinum Inference & System Resilience Test Suite ===\n";
 	int s_pass = 0, s_fail = 0;
 
-	const size_t ctx_tokens = config::context_window_size;
+	// Cap legacy flat test window so (S * D) * D fits comfortably inside 12 GB VRAM
+	const size_t ctx_tokens = std::min<size_t>(config::context_window_size, size_t {16});
 	const size_t out_dim = config::token_dim;
 	const size_t in_dim = ctx_tokens * out_dim;
 	const float w_min = config::weight_min;
@@ -242,10 +243,11 @@ bool test_inference() {
 		      s_pass,
 		      s_fail);
 
-	// 3.6 Unknown / Out-of-bounds Modality (>= 65,536)
-	test_check_eq(parser.token_to_string(input, 70000U),
-		      std::string("[Unknown #70000]"),
-		      "Token ID >= 65,536 decodes to '[Unknown #70000]'",
+	// 3.6 Unknown / Out-of-bounds Modality (>= VOCAB_SIZE)
+	constexpr uint32_t oob_token_id = vocab::VOCAB_SIZE + 100U;
+	test_check_eq(parser.token_to_string(input, oob_token_id),
+		      std::string("[Unknown #") + std::to_string(oob_token_id) + "]",
+		      "Token ID >= VOCAB_SIZE decodes to '[Unknown #<id>]'",
 		      s_pass,
 		      s_fail);
 

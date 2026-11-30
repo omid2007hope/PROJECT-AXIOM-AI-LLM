@@ -110,7 +110,8 @@ public:
 	   float weight_min,
 	   float weight_max,
 	   Elements& elements,
-	   bool allocate_legacy_flat = true);
+	   bool allocate_legacy_flat = true,
+	   bool allocate_embeddings = true);
 
 	~AI();
 
@@ -122,6 +123,13 @@ public:
 
 	// Free unused legacy flat input->output weights when using transformer readout
 	void release_legacy_weights();
+
+	// Allocate or release training embedding table on demand
+	bool ensure_training_embeddings();
+	void release_training_embeddings();
+
+	// Free mmap GQA inference arena, activation buffers, and KV cache
+	void release_inference_model();
 
 	// Method to reset all parameters/weights back to chaotic state
 	void reset_weights(Elements& elements);

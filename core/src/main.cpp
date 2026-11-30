@@ -842,26 +842,71 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input) {
 			  << "[STAGE 1/3] Micro-Dispatch Latency & Decode Throughput Profile\n"
 			  << "[..] Warming up Tensor Cores (10 forward passes)...\n";
 
-	std::vector<std::bfloat16_t> dummy_ctx(config::context_window_size * config::token_dim,
-										   static_cast<std::bfloat16_t>(0.05f));
-	std::vector<float> pred;
-	for (int i = 0; i < 10; ++i) {
-		ai.predict(dummy_ctx, pred);
-	}
-
 	constexpr int bench_passes = 100;
-	std::cout << "[..] Executing " << bench_passes << " Hardware-Timed Tensor Core Inferences...\n";
+	if (!ai.host_weights.empty() && ai.gpu_weights.d_weights != nullptr) {
+		std::vector<std::bfloat16_t> dummy_ctx(config::context_window_size * config::token_dim,
+											   static_cast<std::bfloat16_t>(0.05f));
+		std::vector<float> pred;
+		for (int i = 0; i < 10; ++i) {
+			ai.predict(dummy_ctx, pred);
+		}
 
-	telemetry.begin_inference();
-	for (int i = 0; i < bench_passes; ++i) {
-		ai.predict(dummy_ctx, pred);
-		if (i == 0) {
-			telemetry.record_first_token();
+		std::cout << "[..] Executing " << bench_passes
+				  << " Hardware-Timed Tensor Core Inferences...\n";
+
+		telemetry.begin_inference();
+		for (int i = 0; i < bench_passes; ++i) {
+			ai.predict(dummy_ctx, pred);
+			if (i == 0) {
+				telemetry.record_first_token();
+			} else {
+				telemetry.record_token();
+			}
+		}
+		telemetry.end_inference(ai.host_weights.size(), "INFERENCE DISPATCH LATENCY");
+	} else {
+		const bool created_bench_layer = ai.layer_weights.empty();
+		const size_t bench_dim = config::token_dim;
+		const size_t bench_ffn = axiom::FFN_DIM;
+		bool bench_ready = !created_bench_layer ||
+						   ai.build_transformer_block(bench_dim, axiom::NUM_HEADS, bench_ffn, 1,
+													  config::default_transformer_randomizer_seed);
+		if (!bench_ready) {
+			std::cerr << "[!] Failed to allocate benchmark transformer block in VRAM.\n";
 		} else {
-			telemetry.record_token();
+			constexpr size_t bench_seq = 64;
+			const std::vector<std::bfloat16_t> init_states(
+				bench_seq * bench_dim, static_cast<std::bfloat16_t>(0.05f));
+			std::vector<std::bfloat16_t> bench_states = init_states;
+
+			for (int i = 0; i < 10; ++i) {
+				bench_states = init_states;
+				ai.forward_transformer(bench_states, bench_seq);
+			}
+
+			std::cout << "[..] Executing " << bench_passes
+					  << " Hardware-Timed Tensor Core Inferences (Transformer Block)...\n";
+
+			telemetry.begin_inference();
+			for (int i = 0; i < bench_passes; ++i) {
+				bench_states = init_states;
+				ai.forward_transformer(bench_states, bench_seq);
+				if (i == 0) {
+					telemetry.record_first_token();
+				} else {
+					telemetry.record_token();
+				}
+			}
+			const size_t active_params =
+				ai.layer_weights.size() * (4 * bench_dim * bench_dim + 3 * bench_dim * bench_ffn);
+			telemetry.end_inference(active_params, "INFERENCE DISPATCH LATENCY");
+
+			if (created_bench_layer) {
+				ai.free_training_layers();
+				ai.enable_transformer = false;
+			}
 		}
 	}
-	telemetry.end_inference(ai.host_weights.size(), "INFERENCE DISPATCH LATENCY");
 
 	// Stage 2: High-Capacity VRAM Allocation & Memory Bus Saturation Stress
 	std::cout << "--------------------------------------------------------\n"
@@ -1411,6 +1456,7 @@ bool execute_training_session(
 	bool developer_mode, size_t max_steps, bool is_interactive, bool auto_archive, bool auto_purge,
 	uint32_t min_frequency = 3, double target_stop_loss = 2.8, size_t epochs = 4) {
 	parser.developer_mode = developer_mode;
+	ai.release_inference_model();
 	ai.enable_transformer = true;
 	ai.release_legacy_weights();
 
@@ -1575,6 +1621,12 @@ bool execute_training_session(
 			ai.reset_weights(ai_elements);
 			ai.upload_weights();
 		}
+	}
+
+	if (!ai.ensure_training_embeddings()) {
+		std::cerr << "[!] Failed to allocate training embeddings in VRAM.\n";
+		portion.free_pinned();
+		return false;
 	}
 
 	// Only activate 4-slot prefetch ring when the Ocean exceeds 1 Pool (> ram_buffer_size)
@@ -2064,11 +2116,12 @@ int main(int argc, char* argv[]) {
 	portion.seed_shuffle(random_seed);
 	Optimizer optimizer(embedded_path, learning_rate);
 	Elements ai_elements;
-	const bool allocate_legacy_flat =
-		is_interactive ||
-		(mode != AppMode::Chat && mode != AppMode::BulkTrain);
+	// Defer legacy flat weights (24 GiB at S=1024, D=2048) and training embeddings (4.06 GiB)
+	// until a mode explicitly requires them.
+	constexpr bool allocate_legacy_flat = false;
+	constexpr bool allocate_embeddings = false;
 	AI ai(portion.all_elements, portion.target_elements, config::weight_min, config::weight_max,
-		  ai_elements, allocate_legacy_flat);
+		  ai_elements, allocate_legacy_flat, allocate_embeddings);
 	if (custom_seed_set) {
 		ai.random_seed = random_seed;
 		ai.reset_weights(ai_elements);
@@ -2125,6 +2178,10 @@ int main(int argc, char* argv[]) {
 		}
 
 		if (selected_mode == AppMode::Test) {
+			ai.release_inference_model();
+			ai.free_training_layers();
+			ai.release_training_embeddings();
+			ai.release_legacy_weights();
 			run_tests(embedded_path);
 			restore_brain(ai, ai_elements, training_weights_path);
 			pause_menu();

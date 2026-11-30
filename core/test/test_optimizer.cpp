@@ -210,6 +210,7 @@ bool test_optimizer() {
 	{
 		const std::filesystem::path ocean_path =
 			test_core_dir() / config::database_folder / "test_token_ocean.bin";
+		constexpr size_t stream_window = 256;
 		constexpr size_t ocean_tokens = 1500;
 		constexpr size_t pool_tokens = 600;
 		std::vector<uint32_t> source_tokens(ocean_tokens);
@@ -225,7 +226,7 @@ bool test_optimizer() {
 			 static_cast<uintmax_t>(ocean_tokens * sizeof(uint32_t)),
 			 "token ocean file size is exactly 4 bytes per token");
 
-		Portion token_portion(pool_tokens, TOKEN_DIM, CONTEXT_WINDOW);
+		Portion token_portion(pool_tokens, TOKEN_DIM, stream_window);
 		check(token_portion.allocate_pinned(), "token portion pinned allocation succeeded");
 
 		Optimizer token_opt(ocean_path, c.learning_rate);
@@ -247,7 +248,7 @@ bool test_optimizer() {
 			const uint32_t* ctx = token_portion.context_token_ids[token_portion.buffer_index];
 			const uint32_t target_id =
 				*reinterpret_cast<const uint32_t*>(token_portion.target_tokens[token_portion.buffer_index]);
-			if (!token_portion.has_token_ids || ctx[CONTEXT_WINDOW - 1] + 1U != target_id) {
+			if (!token_portion.has_token_ids || ctx[stream_window - 1] + 1U != target_id) {
 				alignment_valid = false;
 			}
 		}
@@ -261,7 +262,7 @@ bool test_optimizer() {
 			 "Pool 2 filled to pool_tokens with seam carry");
 		check_eq(token_portion.ram_buffer_token_ids[0], uint32_t {1344},
 			 "Pool 2 starts with 256-token seam carry");
-		check_eq(token_portion.ram_buffer_token_ids[CONTEXT_WINDOW], uint32_t {1600},
+		check_eq(token_portion.ram_buffer_token_ids[stream_window], uint32_t {1600},
 			 "Pool 2 continues seamlessly at token 600");
 
 		// Pool 3: 256 seam [1688..1943] + 344 new [1944..2287]
@@ -320,7 +321,7 @@ bool test_optimizer() {
 		Optimizer tiny_opt(tiny_ocean_path, c.learning_rate);
 		tiny_opt.set_token_mode(true);
 		tiny_opt.disk_to_ram(token_portion);
-		check(token_portion.ram_buffer_token_ids.size() >= CONTEXT_WINDOW + 1,
+		check(token_portion.ram_buffer_token_ids.size() >= stream_window + 1,
 		      "Tiny ocean expanded to >= 1 full context window");
 		check(token_portion.pool_at_epoch_end, "Tiny ocean flagged pool_at_epoch_end == true");
 		bool has_eos_sep = false;

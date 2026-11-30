@@ -180,7 +180,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 						gpu_portion.d_dx[buffer_index], gpu_portion.d_dx[buffer_index],
 						layer_inputs[idx], &layer_weights[idx], &layer_activations[idx],
 						sequence_length, model_dim, heads, feedforward_network_dimension,
-						learning_rate, stream, false /* advance_step */)) {
+						learning_rate, stream, false /* advance_step */, &layer_activations[0])) {
 					std::cerr << "[AI Brain] Transformer backward block failed at layer " << idx
 							  << ".\n";
 					return TrainStatus::Failed;
