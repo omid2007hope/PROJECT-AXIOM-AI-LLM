@@ -202,6 +202,14 @@ extern "C" CUDA_API bool upload_ai_weights(const float* h_weights,
 				return false;
 			gpu->d_weights_master = nullptr;
 		}
+		if (gpu->d_weights_m) {
+			free_vram(gpu->d_weights_m, 0);
+			gpu->d_weights_m = nullptr;
+		}
+		if (gpu->d_weights_v) {
+			free_vram(gpu->d_weights_v, 0);
+			gpu->d_weights_v = nullptr;
+		}
 		gpu->weight_elements = 0;
 		if (!CUDA_CHECK(
 			    cudaMalloc(&gpu->d_weights, weight_elements * sizeof(__nv_bfloat16))))
@@ -240,6 +248,14 @@ extern "C" CUDA_API bool upload_ai_weights(const float* h_weights,
 			if (!CUDA_CHECK(cudaFree(gpu->d_bias_master)))
 				return false;
 			gpu->d_bias_master = nullptr;
+		}
+		if (gpu->d_bias_m) {
+			free_vram(gpu->d_bias_m, 0);
+			gpu->d_bias_m = nullptr;
+		}
+		if (gpu->d_bias_v) {
+			free_vram(gpu->d_bias_v, 0);
+			gpu->d_bias_v = nullptr;
 		}
 		gpu->bias_elements = 0;
 		if (!CUDA_CHECK(cudaMalloc(&gpu->d_bias, bias_elements * sizeof(__nv_bfloat16))))
@@ -343,6 +359,30 @@ extern "C" CUDA_API void synchronize_stream(GpuPortion* gpu, int buffer_index) {
 	if (gpu && buffer_index >= 0 && buffer_index < 2 && gpu->stream[buffer_index]) {
 		CUDA_CHECK(cudaStreamSynchronize((cudaStream_t)gpu->stream[buffer_index]));
 	}
+}
+
+extern "C" CUDA_API bool wait_previous_step(const GpuPortion* gpu, int buffer_index) {
+	if (!gpu || buffer_index < 0 || buffer_index >= 2) {
+		return false;
+	}
+	cudaStream_t stream = static_cast<cudaStream_t>(gpu->stream[buffer_index]);
+	if (!stream) {
+		return true;
+	}
+	cudaStreamCaptureStatus capture_status = cudaStreamCaptureStatusNone;
+	if (cudaStreamIsCapturing(stream, &capture_status) != cudaSuccess) {
+		cudaGetLastError();
+		capture_status = cudaStreamCaptureStatusNone;
+	}
+	if (capture_status != cudaStreamCaptureStatusNone) {
+		return true;
+	}
+	const int previous_index = 1 - buffer_index;
+	cudaEvent_t previous_done = static_cast<cudaEvent_t>(gpu->compute_done[previous_index]);
+	if (previous_done && gpu->compute_done_recorded[previous_index]) {
+		return CUDA_CHECK(cudaStreamWaitEvent(stream, previous_done, 0));
+	}
+	return true;
 }
 
 extern "C" CUDA_API bool init_gpu_portion(GpuPortion* gpu, size_t max_batch_tokens, size_t hidden_dim) {

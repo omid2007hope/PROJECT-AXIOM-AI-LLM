@@ -71,12 +71,44 @@ struct Input {
 	std::vector<std::string> user_video_paths = {};
 	std::vector<std::string> user_voice_paths = {};
 
-	// Global ID Counters (Dense contiguous modality blocks within [0, 65535])
-	uint32_t next_text_id = vocab::TEXT_START_ID;	   // 4 to 64,511
-	uint32_t next_image_id = vocab::VISUAL_START_ID;   // 64,512 to 64,767
-	uint32_t next_video_id = vocab::VISUAL_START_ID;   // 64,512 to 64,767
-	uint32_t next_voice_id = vocab::ACOUSTIC_START_ID; // 64,768 to 65,023
+	// Global ID Counters (Dense contiguous modality blocks within [0, 151935])
+	uint32_t next_text_id = vocab::TEXT_START_ID;
+	uint32_t next_image_id = vocab::VISUAL_START_ID;
+	uint32_t next_video_id = vocab::VISUAL_START_ID;
+	uint32_t next_voice_id = vocab::ACOUSTIC_START_ID;
 };
+
+// Computes Tensor Core 8-aligned active vocabulary upper bound across all loaded modalities
+inline size_t compute_active_vocabulary(const Input& input, size_t max_vocabulary) {
+	size_t highest_token = 0;
+	if (input.next_text_id > vocab::TEXT_START_ID) {
+		highest_token = static_cast<size_t>(input.next_text_id);
+	}
+	for (const auto& entry : input.main_dictionary) {
+		const size_t candidate = static_cast<size_t>(entry.second) + 1ULL;
+		if (candidate > highest_token) {
+			highest_token = candidate;
+		}
+	}
+	if (!input.image_dictionary.empty() || !input.video_dictionary.empty()) {
+		const size_t visual_bound = static_cast<size_t>(vocab::VISUAL_END_ID) + 1ULL;
+		if (visual_bound > highest_token) {
+			highest_token = visual_bound;
+		}
+	}
+	if (!input.voice_dictionary.empty()) {
+		const size_t acoustic_bound = static_cast<size_t>(vocab::ACOUSTIC_END_ID) + 1ULL;
+		if (acoustic_bound > highest_token) {
+			highest_token = acoustic_bound;
+		}
+	}
+	if (highest_token == 0) {
+		return 0;
+	}
+	const size_t aligned_vocabulary = (highest_token + 7ULL) & ~7ULL;
+	return (max_vocabulary > 0 && aligned_vocabulary > max_vocabulary) ? max_vocabulary
+																	   : aligned_vocabulary;
+}
 
 // ***********
 // File size formatter

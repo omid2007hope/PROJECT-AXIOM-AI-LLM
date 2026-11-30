@@ -109,15 +109,21 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 			gpu_portion.context_elements = input_elements_x_total;
 		}
 
-		const size_t model_dim = (embedding_dim > 0) ? embedding_dim : ((target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM);
+		const TransformerLayout layout = resolve_transformer_layout();
+		const size_t model_dim = layout.model_dimension;
 		const size_t sequence_length = context_ids.size();
-		size_t heads = (num_heads > 0 && model_dim % num_heads == 0) ? num_heads : axiom::NUM_HEADS;
-		if (model_dim / heads > axiom::MAX_HEAD_DIM && model_dim % axiom::MAX_HEAD_DIM == 0) {
-			heads = model_dim / axiom::MAX_HEAD_DIM;
+		const size_t heads = layout.head_count;
+		const size_t feedforward_network_dimension = layout.feedforward_dimension;
+
+		for (size_t l = 0; l < layer_weights.size(); ++l) {
+			if (layer_weights[l].d_query_weights == nullptr ||
+			    layer_weights[l].transformer_dim != model_dim ||
+			    layer_weights[l].transformer_ffn != feedforward_network_dimension) {
+				std::cerr << "[AI Brain] Transformer dimension mismatch at layer " << l
+					  << " during prediction.\n";
+				return false;
+			}
 		}
-		const size_t feedforward_network_dimension =
-			(ffn_dimension > 0 && layer_weights[0].transformer_dim == model_dim) ? ffn_dimension
-																				 : axiom::FFN_DIM;
 
 		launch_gather_embeddings_batched(
 			static_cast<const uint32_t*>(gpu_portion.d_token_ids[0]), gpu_embeddings.d_table,
@@ -189,6 +195,11 @@ bool AI::generate(const std::string& prompt,
 		  size_t max_new_tokens,
 		  const SamplingConfig& config,
 		  std::function<void(const std::string&)> token_callback) {
+	struct TemperatureGuard {
+		float& target;
+		float saved;
+		~TemperatureGuard() { target = saved; }
+	} temperature_guard {gpu_embeddings.temperature, gpu_embeddings.temperature};
 	gpu_embeddings.temperature = config.temperature;
 
 	if (prompt.empty()) {
@@ -200,8 +211,9 @@ bool AI::generate(const std::string& prompt,
 		return false;
 	}
 
-	if (input.next_text_id > 4) {
-		active_vocab_size = input.next_text_id;
+	const size_t active_bound = compute_active_vocabulary(input, vocab_size);
+	if (active_bound > 0) {
+		active_vocab_size = active_bound;
 	}
 
 	const size_t context_token_count = input_elements_x_total / embedding_dim;

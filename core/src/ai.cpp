@@ -44,8 +44,8 @@
 AI::AI()
     : input_elements_x_total(axiom::FAN_IN_DIM),
       target_elements_y_total(axiom::TOKEN_DIM),
-      weight_min(-0.1f),
-      weight_max(0.1f)
+      weight_min(config::weight_min),
+      weight_max(config::weight_max)
 {
 	vocab_size = axiom::VOCAB_SIZE;
 	embedding_dim = axiom::TOKEN_DIM;
@@ -120,7 +120,26 @@ void AI::reset_weights(Elements& elements, bool verbose)
 
 	std::fill(host_bias.begin(), host_bias.end(), 0.0f);
 
-	if (!host_embeddings.empty() && embedding_dim > 0)
+	if (gpu_embeddings.d_table_master != nullptr && gpu_embeddings.d_table != nullptr)
+	{
+		if (!randomize_embedding_table(&gpu_embeddings, random_seed++))
+		{
+			std::cerr << "[AI Brain] Warning: failed to randomize GPU embeddings.\n";
+		}
+		else if (!host_embeddings.empty())
+		{
+			const size_t total_elements = gpu_embeddings.vocab_size * gpu_embeddings.embedding_dim;
+			if (host_embeddings.size() != total_elements)
+			{
+				host_embeddings.resize(total_elements);
+			}
+			if (!download_embeddings(host_embeddings.data(), &gpu_embeddings))
+			{
+				std::cerr << "[AI Brain] Warning: failed to sync reset embeddings to host.\n";
+			}
+		}
+	}
+	else if (!host_embeddings.empty() && embedding_dim > 0)
 	{
 		float bound = 1.0f / sqrtf(static_cast<float>(embedding_dim));
 		std::uniform_real_distribution<float> dis_emb(-bound, bound);
@@ -133,27 +152,24 @@ void AI::reset_weights(Elements& elements, bool verbose)
 		          0.0f); // PAD row
 	}
 
-	if (gpu_embeddings.d_table_master != nullptr && !host_embeddings.empty())
-	{
-		if (!upload_embeddings(host_embeddings.data(), &gpu_embeddings))
-		{
-			std::cerr << "[AI Brain] Warning: failed to upload reset embeddings to GPU.\n";
-		}
-	}
-
 	if (enable_transformer && !layer_weights.empty())
 	{
 		const size_t layer_count = layer_weights.size();
+		const uint32_t seed_base = config::default_transformer_randomizer_seed +
+		                           (random_seed++ * 257U);
 		for (size_t l = 0; l < layer_count; ++l)
 		{
 			if (layer_weights[l].d_query_weights != nullptr)
 			{
+				uint32_t layer_seed = seed_base + static_cast<uint32_t>(l);
+				if (layer_seed == 0U)
+					layer_seed = 1U;
 				if (!allocate_transformer_weights(
 				        &layer_weights[l],
 				        layer_weights[l].transformer_dim,
 				        layer_weights[l].transformer_ffn,
 				        layer_count,
-				        config::default_transformer_randomizer_seed + static_cast<uint32_t>(l)))
+				        layer_seed))
 				{
 					std::cerr << "[AI Brain] Warning: failed to reset transformer layer " << l
 					          << " weights.\n";
@@ -181,49 +197,81 @@ void AI::free_training_layers()
 	{
 		free_gpu_activations(&a);
 	}
-	for (void* ptr : layer_inputs)
-	{
-		if (ptr)
-		{
-			free_device_memory(ptr);
-		}
-	}
 	layer_weights.clear();
 	layer_activations.clear();
-	layer_inputs.clear();
-	layer_input_bytes = 0;
 }
 
-bool AI::ensure_layer_inputs(size_t bytes)
+TransformerLayout AI::resolve_transformer_layout() const noexcept
 {
-	if (bytes == 0 || layer_weights.empty())
+	TransformerLayout layout {};
+	layout.model_dimension = (embedding_dim > 0)
+	                             ? embedding_dim
+	                             : ((target_elements_y_total > 0) ? target_elements_y_total
+	                                                              : axiom::TOKEN_DIM);
+
+	const size_t dim = layout.model_dimension;
+	auto valid_head_count = [dim](size_t candidate) -> bool
 	{
-		return false;
+		return candidate > 0 && (dim % candidate) == 0 &&
+		       (dim / candidate) <= axiom::MAX_HEAD_DIM;
+	};
+
+	if (valid_head_count(num_heads))
+	{
+		layout.head_count = num_heads;
 	}
-	if (layer_inputs.size() != layer_weights.size() || layer_input_bytes != bytes)
+	else if (valid_head_count(axiom::NUM_HEADS))
 	{
-		for (void* ptr : layer_inputs)
+		layout.head_count = axiom::NUM_HEADS;
+	}
+	else if (dim % axiom::MAX_HEAD_DIM == 0 && dim >= axiom::MAX_HEAD_DIM)
+	{
+		layout.head_count = dim / axiom::MAX_HEAD_DIM;
+	}
+	else
+	{
+		layout.head_count = 1;
+		const size_t min_heads = (dim + axiom::MAX_HEAD_DIM - 1) / axiom::MAX_HEAD_DIM;
+		for (size_t candidate = min_heads; candidate <= dim; ++candidate)
 		{
-			if (ptr)
+			if (dim % candidate == 0)
 			{
-				free_device_memory(ptr);
+				layout.head_count = candidate;
+				break;
 			}
 		}
-		layer_inputs.assign(layer_weights.size(), nullptr);
-		layer_input_bytes = bytes;
 	}
-	for (size_t l = 0; l < layer_inputs.size(); ++l)
+
+	const bool has_live_layers =
+	    !layer_weights.empty() && layer_weights[0].d_query_weights != nullptr;
+	if (has_live_layers && layer_weights[0].transformer_dim == dim &&
+	    layer_weights[0].transformer_ffn > 0)
 	{
-		if (!layer_inputs[l])
-		{
-			layer_inputs[l] = allocate_device_memory(bytes);
-			if (!layer_inputs[l])
-			{
-				return false;
-			}
-		}
+		layout.feedforward_dimension = layer_weights[0].transformer_ffn;
 	}
-	return true;
+	else if (ffn_dimension > 0)
+	{
+		layout.feedforward_dimension = ffn_dimension;
+	}
+	else
+	{
+		layout.feedforward_dimension = axiom::FFN_DIM;
+	}
+
+	if (has_live_layers)
+	{
+		layout.layer_count = layer_weights.size();
+	}
+	else if (training_layers > 0)
+	{
+		layout.layer_count = training_layers;
+	}
+	else
+	{
+		layout.layer_count = config::default_training_layers;
+	}
+
+	return layout;
 }
 
 AI::~AI()
@@ -298,7 +346,7 @@ void AI::release_legacy_weights()
 	free_legacy_gpu_weights(&gpu_weights);
 }
 
-bool AI::ensure_training_embeddings()
+bool AI::ensure_training_embeddings(bool populate_host)
 {
 	if (vocab_size == 0)
 		vocab_size = axiom::VOCAB_SIZE;
@@ -306,33 +354,36 @@ bool AI::ensure_training_embeddings()
 		embedding_dim = (target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM;
 
 	const size_t total_elements = vocab_size * embedding_dim;
-	if (gpu_embeddings.d_table != nullptr && gpu_embeddings.d_table_master != nullptr &&
-	    gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim &&
-	    host_embeddings.size() == total_elements)
+	const bool gpu_ready =
+	    (gpu_embeddings.d_table != nullptr && gpu_embeddings.d_table_master != nullptr &&
+	     gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim);
+
+	if (!gpu_ready)
 	{
-		return true;
+		if (!allocate_gpu_embeddings(&gpu_embeddings, vocab_size, embedding_dim))
+		{
+			release_training_embeddings();
+			return false;
+		}
+		if (!host_embeddings.empty() && host_embeddings.size() == total_elements)
+		{
+			if (!upload_embeddings(host_embeddings.data(), &gpu_embeddings))
+			{
+				release_training_embeddings();
+				return false;
+			}
+			return true;
+		}
 	}
 
-	if (host_embeddings.size() != total_elements)
+	if (populate_host && host_embeddings.size() != total_elements)
 	{
 		host_embeddings.resize(total_elements);
-		std::mt19937 gen(random_seed++);
-		const float bound = 1.0f / sqrtf(static_cast<float>(embedding_dim));
-		std::uniform_real_distribution<float> dis_emb(-bound, bound);
-		for (float& val : host_embeddings)
+		if (!download_embeddings(host_embeddings.data(), &gpu_embeddings))
 		{
-			val = dis_emb(gen);
+			release_training_embeddings();
+			return false;
 		}
-		std::fill(host_embeddings.begin(),
-		          host_embeddings.begin() + std::min(embedding_dim, host_embeddings.size()),
-		          0.0f); // PAD row
-	}
-
-	if (!allocate_gpu_embeddings(&gpu_embeddings, vocab_size, embedding_dim) ||
-	    !upload_embeddings(host_embeddings.data(), &gpu_embeddings))
-	{
-		release_training_embeddings();
-		return false;
 	}
 	return true;
 }
@@ -590,6 +641,27 @@ bool AI::load_weights(const std::string& path)
 		return false;
 	}
 
+	if (has_xform_payload && target_elements_y_total > 0 && xform_dim != target_elements_y_total)
+	{
+		std::cerr << "[AI Brain] Transformer dimension mismatch in " << path << ": file has "
+		          << xform_dim << ", model expects " << target_elements_y_total << "\n";
+		return false;
+	}
+
+	// Ensure GPU embeddings allocation succeeds before mutating live host weights
+	if (!loaded_embeddings.empty())
+	{
+		if (gpu_embeddings.d_table == nullptr || gpu_embeddings.vocab_size != header.vocab_size ||
+		    gpu_embeddings.embedding_dim != header.embedding_dim)
+		{
+			if (!allocate_gpu_embeddings(&gpu_embeddings, header.vocab_size, header.embedding_dim))
+			{
+				std::cerr << "[AI Brain] Failed to allocate GPU embeddings for checkpoint.\n";
+				return false;
+			}
+		}
+	}
+
 	// Atomic update of host parameters
 	if (has_legacy_payload)
 	{
@@ -606,15 +678,6 @@ bool AI::load_weights(const std::string& path)
 		vocab_size = header.vocab_size;
 		embedding_dim = header.embedding_dim;
 		host_embeddings = std::move(loaded_embeddings);
-		if (gpu_embeddings.d_table == nullptr || gpu_embeddings.vocab_size != vocab_size ||
-		    gpu_embeddings.embedding_dim != embedding_dim)
-		{
-			if (!allocate_gpu_embeddings(&gpu_embeddings, vocab_size, embedding_dim))
-			{
-				std::cerr << "[AI Brain] Failed to allocate GPU embeddings for checkpoint.\n";
-				return false;
-			}
-		}
 	}
 
 	// Synchronize and push directly to GPU VRAM
@@ -627,9 +690,24 @@ bool AI::load_weights(const std::string& path)
 	if (has_xform_payload)
 	{
 		const size_t layer_count = static_cast<size_t>(xform_layers);
-		if (layer_weights.size() != layer_count || layer_weights[0].d_query_weights == nullptr ||
-		    layer_weights[0].transformer_dim != xform_dim ||
-		    layer_weights[0].transformer_ffn != xform_ffn)
+		embedding_dim = static_cast<size_t>(xform_dim);
+		ffn_dimension = static_cast<size_t>(xform_ffn);
+		training_layers = layer_count;
+		const TransformerLayout layout = resolve_transformer_layout();
+		num_heads = layout.head_count;
+
+		bool layers_match = (layer_weights.size() == layer_count);
+		for (size_t l = 0; layers_match && l < layer_count; ++l)
+		{
+			if (layer_weights[l].d_query_weights == nullptr ||
+			    layer_weights[l].transformer_dim != xform_dim ||
+			    layer_weights[l].transformer_ffn != xform_ffn)
+			{
+				layers_match = false;
+			}
+		}
+
+		if (!layers_match)
 		{
 			if (!build_transformer_block(xform_dim,
 			                             num_heads,
@@ -645,7 +723,12 @@ bool AI::load_weights(const std::string& path)
 		{
 			enable_transformer = true;
 			training_layers = layer_count;
+			for (size_t l = 0; l < layer_count; ++l)
+			{
+				layer_weights[l].step_count = 0;
+			}
 		}
+		gpu_weights.step_count = 0;
 
 		for (size_t l = 0; l < layer_count; ++l)
 		{
@@ -668,6 +751,11 @@ bool AI::load_weights(const std::string& path)
 		}
 		std::cout << "[AI Brain] Loaded " << layer_count
 		          << "-layer transformer attention & SwiGLU weights from checkpoint.\n";
+	}
+	else
+	{
+		free_training_layers();
+		enable_transformer = false;
 	}
 
 	std::cout << "[AI Brain] Successfully loaded weights and embeddings from " << path
@@ -695,8 +783,6 @@ bool AI::build_transformer_block(size_t hidden_dim,
 
 	layer_weights.resize(transformer_layer_count);
 	layer_activations.resize(transformer_layer_count);
-	layer_inputs.assign(transformer_layer_count, nullptr);
-	layer_input_bytes = 0;
 
 	for (size_t l = 0; l < transformer_layer_count; ++l)
 	{
@@ -719,14 +805,15 @@ bool AI::build_transformer_block(size_t hidden_dim,
 bool AI::forward_transformer(std::vector<std::bfloat16_t>& hidden_states, size_t sequence_length)
 {
 	if (hidden_states.empty() || sequence_length == 0 || layer_weights.empty() ||
-	    layer_weights[0].d_query_weights == nullptr)
+	    layer_weights[0].d_query_weights == nullptr ||
+	    (hidden_states.size() % sequence_length) != 0)
 		return false;
-	size_t hidden_dim = hidden_states.size() / sequence_length;
+	const size_t hidden_dim = hidden_states.size() / sequence_length;
+	const TransformerLayout layout = resolve_transformer_layout();
+	if (hidden_dim != layer_weights[0].transformer_dim)
+		return false;
 
 	size_t bytes = hidden_states.size() * sizeof(std::bfloat16_t);
-	if (!ensure_layer_inputs(bytes))
-		return false;
-
 	void* d_temp = allocate_device_memory(bytes);
 	if (!d_temp)
 		return false;
@@ -735,14 +822,13 @@ bool AI::forward_transformer(std::vector<std::bfloat16_t>& hidden_states, size_t
 	bool ok = true;
 	for (size_t l = 0; l < layer_weights.size(); ++l)
 	{
-		if (!copy_device_buffer(layer_inputs[l], d_temp, bytes, 0) ||
-		    !transformer_forward_block(d_temp,
+		if (!transformer_forward_block(d_temp,
 		                               &layer_weights[l],
 		                               &layer_activations[l],
 		                               sequence_length,
 		                               hidden_dim,
-		                               num_heads,
-		                               ffn_dimension,
+		                               layout.head_count,
+		                               layout.feedforward_dimension,
 		                               0))
 		{
 			ok = false;
@@ -765,47 +851,36 @@ bool AI::backward_transformer(const std::vector<float>& grad_output,
                               size_t sequence_length,
                               float learning_rate)
 {
+	(void)hidden_states;
 	if (grad_output.empty() || sequence_length == 0 || layer_weights.empty() ||
-	    layer_weights[0].d_query_weights == nullptr)
+	    layer_weights[0].d_query_weights == nullptr ||
+	    (grad_output.size() % sequence_length) != 0)
 		return false;
-	size_t hidden_dim = grad_output.size() / sequence_length;
+	const size_t hidden_dim = grad_output.size() / sequence_length;
+	const TransformerLayout layout = resolve_transformer_layout();
+	if (hidden_dim != layer_weights[0].transformer_dim)
+		return false;
 	grad_input.resize(grad_output.size());
 
 	size_t f_bytes = grad_output.size() * sizeof(float);
-	size_t bf_bytes = hidden_states.size() * sizeof(std::bfloat16_t);
-
 	void* d_grad_out = allocate_device_memory(f_bytes);
-	void* d_hidden = allocate_device_memory(bf_bytes);
-
-	if (!d_grad_out || !d_hidden)
-	{
-		if (d_grad_out)
-			free_device_memory(d_grad_out);
-		if (d_hidden)
-			free_device_memory(d_hidden);
+	if (!d_grad_out)
 		return false;
-	}
 
 	upload_device_buffer(d_grad_out, grad_output.data(), f_bytes);
-	upload_device_buffer(d_hidden, hidden_states.data(), bf_bytes);
 
 	bool ok = true;
 	for (size_t idx = layer_weights.size(); idx-- > 0;)
 	{
-		const void* layer_in =
-		    (idx < layer_inputs.size() && layer_inputs[idx] != nullptr &&
-		     layer_input_bytes == bf_bytes)
-		        ? layer_inputs[idx]
-		        : d_hidden;
 		if (!transformer_backward_block(d_grad_out,
 		                                d_grad_out,
-		                                layer_in,
+		                                nullptr,
 		                                &layer_weights[idx],
 		                                &layer_activations[idx],
 		                                sequence_length,
 		                                hidden_dim,
-		                                num_heads,
-		                                ffn_dimension,
+		                                layout.head_count,
+		                                layout.feedforward_dimension,
 		                                learning_rate,
 		                                0,
 		                                true,
@@ -820,7 +895,6 @@ bool AI::backward_transformer(const std::vector<float>& grad_output,
 		download_device_buffer(grad_input.data(), d_grad_out, f_bytes);
 	}
 	free_device_memory(d_grad_out);
-	free_device_memory(d_hidden);
 	return ok;
 }
 
@@ -891,7 +965,7 @@ bool AI::verify_routing_balance(const std::vector<int>& routing_histogram,
 	if (min_tokens <= 0)
 		return false;
 
-	// Maximum load imbalance r\atio must be within reasonable bound (< 3.0x average)
+	// Maximum load imbalance ratio must be within reasonable bound (< 3.0x average)
 	float avg_load = static_cast<float>(sum_tokens) / static_cast<float>(num_experts);
 	float max_ratio = static_cast<float>(max_tokens) / avg_load;
 
@@ -991,9 +1065,11 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 
 	std::memcpy(&config_, mapped_base, sizeof(AxiomModelConfig));
 	if (config_.magic != config::axiom_model_magic || config_.num_layers == 0 ||
-	    config_.hidden_dim == 0 || config_.head_dim == 0 || config_.num_q_heads == 0 ||
-	    config_.num_kv_heads == 0 || config_.feedforward_network_dimension == 0 ||
-	    config_.vocab_size == 0 || config_.max_seq_len == 0)
+	    config_.hidden_dim == 0 || config_.head_dim < 2 || config_.head_dim > 256 ||
+	    (config_.head_dim & 1U) != 0 || config_.num_q_heads == 0 || config_.num_kv_heads == 0 ||
+	    (config_.num_q_heads % config_.num_kv_heads) != 0 ||
+	    config_.feedforward_network_dimension == 0 || config_.vocab_size == 0 ||
+	    config_.max_seq_len == 0)
 	{
 		std::cerr << "[Axiom Engine] Invalid .axiom model header in: " << filepath << "\n";
 		UnmapViewOfFile(mapped_base);
@@ -1026,17 +1102,12 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 		return false;
 	}
 
-	// Free unused training / legacy VRAM before allocating the mmap inference arena
+	// Free unused training / legacy / previous inference VRAM before allocating the mmap arena
 	release_legacy_weights();
 	release_training_embeddings();
 	free_training_layers();
 	free_gpu_activations(&gpu_activations);
-
-	if (d_weights_arena_)
-	{
-		free_device_memory(d_weights_arena_);
-		d_weights_arena_ = nullptr;
-	}
+	release_inference_model();
 
 	d_weights_arena_ = allocate_device_memory(weights_bytes);
 	if (!d_weights_arena_)
@@ -1062,6 +1133,7 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 			UnmapViewOfFile(mapped_base);
 			CloseHandle(hMap);
 			CloseHandle(hFile);
+			release_inference_model();
 			return false;
 		}
 	}
@@ -1184,6 +1256,7 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 	    !d_up_buf_ || !d_act_buf_ || !d_block_table_)
 	{
 		std::cerr << "[Axiom Engine] Out of VRAM: Activation buffer allocation failed.\n";
+		release_inference_model();
 		return false;
 	}
 
@@ -1197,6 +1270,7 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 		{
 			std::cerr << "[Axiom Engine] Out of VRAM: KV cache allocation failed at layer " << l
 			          << "\n";
+			release_inference_model();
 			return false;
 		}
 	}
@@ -1219,8 +1293,8 @@ void AI::forward_transformer_step(int token_id, int token_pos, float* d_out_logi
 
 	uint32_t u_token_id = static_cast<uint32_t>(token_id);
 	int32_t s_token_pos = static_cast<int32_t>(token_pos);
-	upload_device_buffer(d_curr_token_, &u_token_id, sizeof(uint32_t));
-	upload_device_buffer(d_curr_pos_, &s_token_pos, sizeof(int32_t));
+	upload_device_buffer_async(d_curr_token_, &u_token_id, sizeof(uint32_t), stream);
+	upload_device_buffer_async(d_curr_pos_, &s_token_pos, sizeof(int32_t), stream);
 
 	launch_gather_embeddings_batched(static_cast<const uint32_t*>(d_curr_token_),
 	                                 d_embed_tokens_,

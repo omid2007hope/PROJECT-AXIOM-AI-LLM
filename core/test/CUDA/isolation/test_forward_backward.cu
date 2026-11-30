@@ -166,6 +166,7 @@ struct TestGpuActivations {
 	void* d_loss = nullptr;
 
 	void* d_inv_rms = nullptr;
+	size_t norm_scale_capacity = 0;
 	void* d_probs = nullptr;
 	size_t vocab_elements = 0;
 	void* d_pred_id = nullptr;
@@ -398,11 +399,11 @@ const size_t test_num_heads = 64U; // head_dim = 4096 / 64 = 64 <= 64
 const size_t test_feedforward_network_dimension = 16384U;
 #else
 // Canonical Production Max (matching core/include/shared_params.h)
-const uint32_t test_vocab_size = axiom::VOCAB_SIZE;              // 65536
-const size_t test_sequence_length = axiom::CONTEXT_WINDOW;       // 256
-const size_t test_embedding_dim = axiom::TOKEN_DIM;              // 1024
-const size_t test_num_heads = axiom::NUM_HEADS;                  // 16 (head_dim = 64)
-const size_t test_feedforward_network_dimension = axiom::FFN_DIM;// 4096
+const uint32_t test_vocab_size = axiom::VOCAB_SIZE;              // 151936
+const size_t test_sequence_length = axiom::CONTEXT_WINDOW;       // 1024
+const size_t test_embedding_dim = axiom::TOKEN_DIM;              // 2048
+const size_t test_num_heads = axiom::NUM_HEADS;                  // 32 (head_dim = 64)
+const size_t test_feedforward_network_dimension = axiom::FFN_DIM;// 6144
 #endif
 
 const size_t test_input_dim = test_sequence_length * test_embedding_dim;
@@ -469,7 +470,7 @@ const bool test_transpose_a = false;
 const bool test_transpose_b = false;
 const bool test_use_adamw = true;
 const bool test_scatter_embeddings = true;
-const float test_learning_rate = 0.0006f;
+const float test_learning_rate = 0.0003f;
 
 // Populated const test struct instances (created first so closed-loop pointers can alias them)
 static TestGpuEmbeddings make_test_gpu_embeddings() {
@@ -551,6 +552,7 @@ static TestGpuActivations make_test_gpu_activations() {
 	a.output_elements = test_output_dim;
 	a.d_loss = test_alloc_zero(telemetry_slot_count * sizeof(float));
 	a.d_inv_rms = test_alloc_f32_fill(test_num_tokens, 1.0f);
+	a.norm_scale_capacity = test_num_tokens;
 	a.d_probs = test_alloc_zero(test_vocab_size * sizeof(float));
 	a.vocab_elements = test_vocab_size;
 	a.d_pred_id = test_alloc_zero(sizeof(uint32_t));
@@ -623,22 +625,34 @@ const uint32_t* const test_d_token_ids =
 	static_cast<const uint32_t*>(test_gpu_portion.d_token_ids[test_buffer_index]);
 const void* const test_d_table = test_gpu_embeddings.d_table;
 void* const test_d_output = test_gpu_portion.d_context_window[test_buffer_index];
-const void* const test_d_x = test_alloc_bf16_uniform(test_M * test_K, 0.05f, 5008u);
-const void* const test_d_w = test_alloc_bf16_uniform(test_N * test_K, 0.05f, 5009u);
-const void* const test_d_b = test_alloc_zero(test_N * sizeof(__nv_bfloat16));
-void* const test_d_y = test_alloc_zero(test_M * test_N * sizeof(__nv_bfloat16));
-const void* const test_d_normed_x = test_alloc_bf16_uniform(test_M * test_hidden_dim, 0.05f, 5010u);
+const void* const test_d_x =
+	call_launch_cutlass_gemm_bf16 ? test_alloc_bf16_uniform(test_M * test_K, 0.05f, 5008u) : nullptr;
+const void* const test_d_w =
+	call_launch_cutlass_gemm_bf16 ? test_alloc_bf16_uniform(test_N * test_K, 0.05f, 5009u) : nullptr;
+const void* const test_d_b =
+	call_launch_cutlass_gemm_bf16 ? test_alloc_zero(test_N * sizeof(__nv_bfloat16)) : nullptr;
+void* const test_d_y =
+	call_launch_cutlass_gemm_bf16 ? test_alloc_zero(test_M * test_N * sizeof(__nv_bfloat16)) : nullptr;
+const void* const test_d_normed_x =
+	call_launch_tied_logits_bf16 ? test_alloc_bf16_uniform(test_M * test_hidden_dim, 0.05f, 5010u) : nullptr;
 const void* const test_d_lm_head_weight = test_gpu_embeddings.d_table;
-float* const test_d_out_logits = test_alloc_f32_fill(test_M * test_vocab_size, 0.0f);
-float* const test_d_logits_and_probs = test_alloc_f32_fill(test_n, 0.1f);
+float* const test_d_out_logits =
+	call_launch_tied_logits_bf16 ? test_alloc_f32_fill(test_M * test_vocab_size, 0.0f) : nullptr;
+float* const test_d_logits_and_probs =
+	call_launch_softmax_argmax ? test_alloc_f32_fill(test_n, 0.1f) : nullptr;
 uint32_t* const test_d_pred_id = static_cast<uint32_t*>(test_gpu_activations.d_pred_id);
 const void* const test_d_dx = test_gpu_portion.d_dx[test_buffer_index];
 const void* const test_grad_output = test_gpu_portion.d_dx[test_buffer_index];
-void* const test_grad_query = test_alloc_zero(test_sequence_length * test_embedding_dim * sizeof(float));
-void* const test_grad_key = test_alloc_zero(test_sequence_length * test_embedding_dim * sizeof(float));
-void* const test_grad_value = test_alloc_zero(test_sequence_length * test_embedding_dim * sizeof(float));
-void* const test_grad_gate = test_alloc_zero(test_total_elements * sizeof(float));
-void* const test_grad_up = test_alloc_zero(test_total_elements * sizeof(float));
+void* const test_grad_query =
+	call_fused_causal_backward ? test_alloc_zero(test_sequence_length * test_embedding_dim * sizeof(float)) : nullptr;
+void* const test_grad_key =
+	call_fused_causal_backward ? test_alloc_zero(test_sequence_length * test_embedding_dim * sizeof(float)) : nullptr;
+void* const test_grad_value =
+	call_fused_causal_backward ? test_alloc_zero(test_sequence_length * test_embedding_dim * sizeof(float)) : nullptr;
+void* const test_grad_gate =
+	call_swiglu_backward ? test_alloc_zero(test_total_elements * sizeof(float)) : nullptr;
+void* const test_grad_up =
+	call_swiglu_backward ? test_alloc_zero(test_total_elements * sizeof(float)) : nullptr;
 void* const test_grad_input = test_gpu_portion.d_dx[test_buffer_index];
 
 // Switch bindings moved above make_test_gpu_weights() so de-fused vs block mode configures automatically.

@@ -52,6 +52,9 @@
 // Rotary Position Embedding Base Frequency (Long-context 2026 standard)
 #define AXIOM_ROPE_THETA 1000000.0f
 
+// Canonical RMSNorm stability epsilon shared across training and inference
+#define AXIOM_NORM_EPSILON 1e-6f
+
 // Memory allocation params "core\src\CUDA\util\memory_allocation.cuh" for "allocate_transformer_weights"
 // Randomizer Seed (Transformer weight initialization) for reproducible training results
 #define AXIOM_RANDOMIZER_SEED 42U
@@ -76,6 +79,7 @@ constexpr size_t FAN_IN_DIM = AXIOM_FAN_IN_DIM;
 constexpr size_t PAGED_TOTAL_BLOCKS = AXIOM_PAGED_TOTAL_BLOCKS;
 constexpr size_t PAGED_BLOCK_SIZE = AXIOM_PAGED_BLOCK_SIZE;
 constexpr size_t TRANSFORMER_LAYER_COUNT = AXIOM_Weight_LAYERS;
+constexpr float NORM_EPSILON = AXIOM_NORM_EPSILON;
 
 static_assert(VOCAB_SIZE % 128 == 0, "VOCAB_SIZE must be 128-aligned for Tensor Core LM head");
 static_assert(TOKEN_DIM % NUM_HEADS == 0, "TOKEN_DIM must be evenly divisible by NUM_HEADS");

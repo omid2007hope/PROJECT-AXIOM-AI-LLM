@@ -176,6 +176,128 @@ using CutlassBatchedGemmTransB = cutlass::gemm::device::GemmUniversal<
 	AlignmentIn,
 	AlignmentIn>;
 
+using LargeThreadblockShape = cutlass::gemm::GemmShape<128, 128, 32>;
+using LargeWarpShape = cutlass::gemm::GemmShape<64, 64, 32>;
+constexpr int LargeNumStages = 3;
+constexpr int AlignmentFloatOut = 4;
+
+using CutlassFloatEpilogue = cutlass::epilogue::thread::
+	LinearCombination<float, AlignmentFloatOut, ElementAccumulator, ElementCompute>;
+
+using CutlassBatchedGemmLarge = cutlass::gemm::device::GemmUniversal<
+	ElementIn,
+	cutlass::layout::RowMajor,
+	ElementIn,
+	cutlass::layout::RowMajor,
+	ElementIn,
+	cutlass::layout::RowMajor,
+	ElementAccumulator,
+	cutlass::arch::OpClassTensorOp,
+	cutlass::arch::Sm80,
+	LargeThreadblockShape,
+	LargeWarpShape,
+	InstructionShape,
+	CutlassBatchedEpilogue,
+	cutlass::gemm::threadblock::GemmIdentityThreadblockSwizzle<>,
+	LargeNumStages,
+	AlignmentIn,
+	AlignmentIn>;
+
+using CutlassBatchedGemmTransBLarge = cutlass::gemm::device::GemmUniversal<
+	ElementIn,
+	cutlass::layout::RowMajor,
+	ElementIn,
+	cutlass::layout::ColumnMajor,
+	ElementIn,
+	cutlass::layout::RowMajor,
+	ElementAccumulator,
+	cutlass::arch::OpClassTensorOp,
+	cutlass::arch::Sm80,
+	LargeThreadblockShape,
+	LargeWarpShape,
+	InstructionShape,
+	CutlassBatchedEpilogue,
+	cutlass::gemm::threadblock::GemmIdentityThreadblockSwizzle<>,
+	LargeNumStages,
+	AlignmentIn,
+	AlignmentIn>;
+
+using CutlassGemmTnFloat = cutlass::gemm::device::GemmUniversal<
+	ElementIn,
+	cutlass::layout::ColumnMajor,
+	ElementIn,
+	cutlass::layout::RowMajor,
+	float,
+	cutlass::layout::RowMajor,
+	ElementAccumulator,
+	cutlass::arch::OpClassTensorOp,
+	cutlass::arch::Sm80,
+	ThreadblockShape,
+	WarpShape,
+	InstructionShape,
+	CutlassFloatEpilogue,
+	cutlass::gemm::threadblock::GemmIdentityThreadblockSwizzle<>,
+	NumStages,
+	AlignmentIn,
+	AlignmentIn>;
+
+using CutlassGemmTnFloatLarge = cutlass::gemm::device::GemmUniversal<
+	ElementIn,
+	cutlass::layout::ColumnMajor,
+	ElementIn,
+	cutlass::layout::RowMajor,
+	float,
+	cutlass::layout::RowMajor,
+	ElementAccumulator,
+	cutlass::arch::OpClassTensorOp,
+	cutlass::arch::Sm80,
+	LargeThreadblockShape,
+	LargeWarpShape,
+	InstructionShape,
+	CutlassFloatEpilogue,
+	cutlass::gemm::threadblock::GemmIdentityThreadblockSwizzle<>,
+	LargeNumStages,
+	AlignmentIn,
+	AlignmentIn>;
+
+using CutlassGemmNtFloat = cutlass::gemm::device::GemmUniversal<
+	ElementIn,
+	cutlass::layout::RowMajor,
+	ElementIn,
+	cutlass::layout::ColumnMajor,
+	float,
+	cutlass::layout::RowMajor,
+	ElementAccumulator,
+	cutlass::arch::OpClassTensorOp,
+	cutlass::arch::Sm80,
+	ThreadblockShape,
+	WarpShape,
+	InstructionShape,
+	CutlassFloatEpilogue,
+	cutlass::gemm::threadblock::GemmIdentityThreadblockSwizzle<>,
+	NumStages,
+	AlignmentIn,
+	AlignmentIn>;
+
+using CutlassGemmNtFloatLarge = cutlass::gemm::device::GemmUniversal<
+	ElementIn,
+	cutlass::layout::RowMajor,
+	ElementIn,
+	cutlass::layout::ColumnMajor,
+	float,
+	cutlass::layout::RowMajor,
+	ElementAccumulator,
+	cutlass::arch::OpClassTensorOp,
+	cutlass::arch::Sm80,
+	LargeThreadblockShape,
+	LargeWarpShape,
+	InstructionShape,
+	CutlassFloatEpilogue,
+	cutlass::gemm::threadblock::GemmIdentityThreadblockSwizzle<>,
+	LargeNumStages,
+	AlignmentIn,
+	AlignmentIn>;
+
 } // namespace
 
 __global__ static void gather_embeddings_kernel(const uint32_t* __restrict__ token_ids,
@@ -401,11 +523,12 @@ extern "C" CUDA_API void launch_tied_logits_bf16(const void* d_normed_x,
 }
 
 // Milestone 3: RMSNorm Forward Kernel (per-token normalization across S blocks)
-__global__ static void rms_norm_forward_kernel(__nv_bfloat16* __restrict__ x,
-					       float* __restrict__ inv_rms_out,
-					       size_t S,
-					       size_t D,
-					       float eps) {
+__global__ static void normalize_tokens_out(const __nv_bfloat16* __restrict__ source,
+					    __nv_bfloat16* __restrict__ destination,
+					    float* __restrict__ inv_rms_out,
+					    size_t S,
+					    size_t D,
+					    float eps) {
 	size_t s = blockIdx.x;
 	if (s >= S)
 		return;
@@ -415,7 +538,7 @@ __global__ static void rms_norm_forward_kernel(__nv_bfloat16* __restrict__ x,
 	float sum_sq = 0.0f;
 
 	for (size_t i = threadIdx.x; i < D; i += blockDim.x) {
-		float val = __bfloat162float(x[offset + i]);
+		float val = __bfloat162float(source[offset + i]);
 		if (isfinite(val)) {
 			sum_sq += val * val;
 		}
@@ -425,15 +548,16 @@ __global__ static void rms_norm_forward_kernel(__nv_bfloat16* __restrict__ x,
 		sum_sq += __shfl_down_sync(0xffffffff, sum_sq, shift);
 	}
 
-	int lane = threadIdx.x % 32;
-	int wid = threadIdx.x / 32;
+	int lane = threadIdx.x & 31;
+	int wid = threadIdx.x >> 5;
 	if (lane == 0) {
 		s_sum[wid] = sum_sq;
 	}
 	__syncthreads();
 
 	if (wid == 0) {
-		float warp_sum = (lane < (blockDim.x / 32)) ? s_sum[lane] : 0.0f;
+		int num_warps = (blockDim.x + 31) >> 5;
+		float warp_sum = (lane < num_warps) ? s_sum[lane] : 0.0f;
 		for (int shift = 16; shift > 0; shift /= 2) {
 			warp_sum += __shfl_down_sync(0xffffffff, warp_sum, shift);
 		}
@@ -453,33 +577,68 @@ __global__ static void rms_norm_forward_kernel(__nv_bfloat16* __restrict__ x,
 
 	float inv_rms = s_sum[0];
 	for (size_t i = threadIdx.x; i < D; i += blockDim.x) {
-		float val = __bfloat162float(x[offset + i]);
+		float val = __bfloat162float(source[offset + i]);
 		float norm_val = val * inv_rms;
 		norm_val = fmaxf(-30.0f, fminf(30.0f, norm_val));
-		x[offset + i] = __float2bfloat16(norm_val);
+		destination[offset + i] = __float2bfloat16(norm_val);
 	}
 }
 
-// Milestone 3: Tied Logit Projection Kernel (Y * E^T)
+__global__ static void fill_float_array(float* __restrict__ target, size_t count, float value) {
+	size_t idx = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+	if (idx < count) {
+		target[idx] = value;
+	}
+}
+
+// Milestone 3: Tied Logit Projection Kernel (Warp-Vectorized uint4 Y * E^T)
 __global__ static void compute_tied_logits_kernel(const __nv_bfloat16* __restrict__ y,
 						  const __nv_bfloat16* __restrict__ table,
 						  float* __restrict__ logits,
 						  size_t vocab_size,
 						  size_t emb_dim,
 						  float inv_temp) {
+	int warp_id = threadIdx.x >> 5;
+	int lane = threadIdx.x & 31;
+	size_t v = static_cast<size_t>(blockIdx.x) * 4 + warp_id;
+	if (v >= vocab_size) {
+		return;
+	}
 
-	size_t v = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
-
-	if (v < vocab_size) {
-
-		float dot = 0.0f;
-
-		const __nv_bfloat16* emb_row = table + v * emb_dim;
-
-		for (size_t d = 0; d < emb_dim; ++d) {
-			dot += __bfloat162float(y[d]) * __bfloat162float(emb_row[d]);
+	const __nv_bfloat16* emb_row = table + v * emb_dim;
+	float dot = 0.0f;
+	size_t vec_end = (emb_dim >> 8) << 8;
+	bool aligned_16 = (((reinterpret_cast<uintptr_t>(y) | reinterpret_cast<uintptr_t>(emb_row)) &
+			    15U) == 0U);
+	if (aligned_16 && vec_end > 0) {
+		for (size_t base_d = 0; base_d < vec_end; base_d += 256) {
+			size_t cur_d = base_d + (static_cast<size_t>(lane) << 3);
+			uint4 y4 = *reinterpret_cast<const uint4*>(y + cur_d);
+			uint4 e4 = *reinterpret_cast<const uint4*>(emb_row + cur_d);
+			float2 fy0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&y4.x));
+			float2 fe0 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&e4.x));
+			dot += fy0.x * fe0.x + fy0.y * fe0.y;
+			float2 fy1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&y4.y));
+			float2 fe1 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&e4.y));
+			dot += fy1.x * fe1.x + fy1.y * fe1.y;
+			float2 fy2 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&y4.z));
+			float2 fe2 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&e4.z));
+			dot += fy2.x * fe2.x + fy2.y * fe2.y;
+			float2 fy3 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&y4.w));
+			float2 fe3 = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&e4.w));
+			dot += fy3.x * fe3.x + fy3.y * fe3.y;
 		}
-
+	} else {
+		vec_end = 0;
+	}
+	for (size_t d = vec_end + lane; d < emb_dim; d += 32) {
+		dot += __bfloat162float(y[d]) * __bfloat162float(emb_row[d]);
+	}
+#pragma unroll
+	for (int offset = 16; offset > 0; offset >>= 1) {
+		dot += __shfl_down_sync(0xffffffff, dot, offset);
+	}
+	if (lane == 0) {
 		logits[v] = dot * inv_temp;
 	}
 }
@@ -530,8 +689,9 @@ __global__ static void softmax_argmax_kernel(float* __restrict__ logits_and_prob
 	__syncthreads();
 
 	if (wid == 0) {
-		float warp_max = (lane < (blockDim.x / 32)) ? s_max[lane] : -1e30f;
-		uint32_t warp_arg = (lane < (blockDim.x / 32)) ? s_arg[lane] : 0;
+		int num_warps = (blockDim.x + 31) >> 5;
+		float warp_max = (lane < num_warps) ? s_max[lane] : -1e30f;
+		uint32_t warp_arg = (lane < num_warps) ? s_arg[lane] : 0;
 		for (int offset = 16; offset > 0; offset /= 2) {
 			float other_max = __shfl_down_sync(0xffffffff, warp_max, offset);
 			uint32_t other_arg = __shfl_down_sync(0xffffffff, warp_arg, offset);
@@ -568,7 +728,8 @@ __global__ static void softmax_argmax_kernel(float* __restrict__ logits_and_prob
 	__syncthreads();
 
 	if (wid == 0) {
-		float warp_sum = (lane < (blockDim.x / 32)) ? s_sum[lane] : 0.0f;
+		int num_warps = (blockDim.x + 31) >> 5;
+		float warp_sum = (lane < num_warps) ? s_sum[lane] : 0.0f;
 		for (int offset = 16; offset > 0; offset /= 2) {
 			warp_sum += __shfl_down_sync(0xffffffff, warp_sum, offset);
 		}
@@ -687,27 +848,38 @@ extern "C" CUDA_API bool forward_pass_with_embeddings(const GpuPortion* gpu_port
 			gpu_embeddings->embedding_dim > 0 ? gpu_embeddings->embedding_dim : AXIOM_TOKEN_DIM;
 		size_t num_tok = gpu_portion->token_count > 0 ? gpu_portion->token_count
 							      : (input_dim / emb_dim);
-		if (!gpu_activations->d_inv_rms) {
+		if (!gpu_activations->d_inv_rms || gpu_activations->norm_scale_capacity != num_tok) {
+			if (gpu_activations->d_inv_rms) {
+				free_vram(gpu_activations->d_inv_rms, stream);
+				gpu_activations->d_inv_rms = nullptr;
+				gpu_activations->norm_scale_capacity = 0;
+			}
 			gpu_activations->d_inv_rms = allocate_vram(num_tok * sizeof(float), stream);
 			if (!gpu_activations->d_inv_rms)
 				return false;
+			gpu_activations->norm_scale_capacity = num_tok;
 		}
-		int norm_threads = static_cast<int>(std::min<size_t>(1024, emb_dim));
-		rms_norm_forward_kernel<<<static_cast<int>(num_tok), norm_threads, 0, stream>>>(
-			static_cast<__nv_bfloat16*>(gpu_portion->d_context_window[buffer_index]),
+		int norm_threads =
+			static_cast<int>(std::max<size_t>(32, std::min<size_t>(1024, emb_dim)));
+		__nv_bfloat16* ctx_buf =
+			static_cast<__nv_bfloat16*>(gpu_portion->d_context_window[buffer_index]);
+		normalize_tokens_out<<<static_cast<int>(num_tok), norm_threads, 0, stream>>>(
+			ctx_buf,
+			ctx_buf,
 			static_cast<float*>(gpu_activations->d_inv_rms),
 			num_tok,
 			emb_dim,
-			1e-5f);
+			AXIOM_NORM_EPSILON);
 		if (!CUDA_CHECK(cudaGetLastError()))
 			return false;
-	} else if (gpu_activations->d_inv_rms) {
-		float unity = 1.0f;
-		cudaMemcpyAsync(gpu_activations->d_inv_rms,
-				&unity,
-				sizeof(float),
-				cudaMemcpyHostToDevice,
-				stream);
+	} else if (gpu_activations->d_inv_rms && gpu_activations->norm_scale_capacity > 0) {
+		int fill_threads = 128;
+		int fill_blocks = static_cast<int>(
+			(gpu_activations->norm_scale_capacity + fill_threads - 1) / fill_threads);
+		fill_float_array<<<fill_blocks, fill_threads, 0, stream>>>(
+			static_cast<float*>(gpu_activations->d_inv_rms),
+			gpu_activations->norm_scale_capacity,
+			1.0f);
 	}
 
 	if (gpu_activations->output_elements != output_dim || !gpu_activations->d_output) {
@@ -846,8 +1018,8 @@ extern "C" CUDA_API bool forward_pass_with_embeddings(const GpuPortion* gpu_port
 					 ? (1.0f / gpu_embeddings->temperature)
 					 : 1.0f;
 
-		int l_threads = 256;
-		int l_blocks = static_cast<int>((vocab_sz + l_threads - 1) / l_threads);
+		int l_threads = 128;
+		int l_blocks = static_cast<int>((vocab_sz + 3) / 4);
 		compute_tied_logits_kernel<<<l_blocks, l_threads, 0, stream>>>(
 			static_cast<const __nv_bfloat16*>(gpu_activations->d_output),
 			static_cast<const __nv_bfloat16*>(gpu_embeddings->d_table),
@@ -1207,56 +1379,67 @@ extern "C" CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 	cudaStream_t s = (cudaStream_t)stream;
 
 	// Fast-path: CUTLASS sm_89 Tensor Core MMA (m16n8k16 BF16 -> FP32 accumulate)
+	const bool use_large_tile = (rows_a >= 128 && cols_b >= 128 && common_dim >= 64);
 	if (!transpose_a && !transpose_b && (common_dim % AlignmentIn == 0) &&
 	    (cols_b % AlignmentIn == 0)) {
 		cutlass::gemm::GemmCoord problem_size(rows_a, cols_b, common_dim);
-		typename CutlassBatchedGemm::Arguments args(
-			cutlass::gemm::GemmUniversalMode::kGemm,
-			problem_size,
-			1,
-			{ElementCompute(1.0f), ElementCompute(0.0f)},
-			reinterpret_cast<const ElementIn*>(matrix_a),
-			reinterpret_cast<const ElementIn*>(matrix_b),
-			reinterpret_cast<const ElementIn*>(matrix_c),
-			reinterpret_cast<ElementIn*>(matrix_c),
-			static_cast<int64_t>(rows_a) * common_dim,
-			static_cast<int64_t>(common_dim) * cols_b,
-			static_cast<int64_t>(rows_a) * cols_b,
-			static_cast<int64_t>(rows_a) * cols_b,
-			common_dim,
-			cols_b,
-			cols_b,
-			cols_b);
-		CutlassBatchedGemm gemm_op;
-		if (gemm_op.can_implement(args) == cutlass::Status::kSuccess &&
-		    gemm_op.initialize(args, nullptr, s) == cutlass::Status::kSuccess &&
-		    gemm_op.run(s) == cutlass::Status::kSuccess) {
+		auto run_nn = [&](auto gemm_op) -> bool {
+			using GemmType = decltype(gemm_op);
+			typename GemmType::Arguments args(
+				cutlass::gemm::GemmUniversalMode::kGemm,
+				problem_size,
+				1,
+				{ElementCompute(1.0f), ElementCompute(0.0f)},
+				reinterpret_cast<const ElementIn*>(matrix_a),
+				reinterpret_cast<const ElementIn*>(matrix_b),
+				reinterpret_cast<const ElementIn*>(matrix_c),
+				reinterpret_cast<ElementIn*>(matrix_c),
+				static_cast<int64_t>(rows_a) * common_dim,
+				static_cast<int64_t>(common_dim) * cols_b,
+				static_cast<int64_t>(rows_a) * cols_b,
+				static_cast<int64_t>(rows_a) * cols_b,
+				common_dim,
+				cols_b,
+				cols_b,
+				cols_b);
+			return gemm_op.can_implement(args) == cutlass::Status::kSuccess &&
+			       GemmType::get_workspace_size(args) == 0 &&
+			       gemm_op.initialize(args, nullptr, s) == cutlass::Status::kSuccess &&
+			       gemm_op.run(s) == cutlass::Status::kSuccess;
+		};
+		if ((use_large_tile && run_nn(CutlassBatchedGemmLarge {})) ||
+		    run_nn(CutlassBatchedGemm {})) {
 			return CUDA_CHECK(cudaGetLastError());
 		}
 	} else if (!transpose_a && transpose_b && (common_dim % AlignmentIn == 0) &&
 		   (cols_b % AlignmentIn == 0)) {
 		cutlass::gemm::GemmCoord problem_size(rows_a, cols_b, common_dim);
-		typename CutlassBatchedGemmTransB::Arguments args(
-			cutlass::gemm::GemmUniversalMode::kGemm,
-			problem_size,
-			1,
-			{ElementCompute(1.0f), ElementCompute(0.0f)},
-			reinterpret_cast<const ElementIn*>(matrix_a),
-			reinterpret_cast<const ElementIn*>(matrix_b),
-			reinterpret_cast<const ElementIn*>(matrix_c),
-			reinterpret_cast<ElementIn*>(matrix_c),
-			static_cast<int64_t>(rows_a) * common_dim,
-			static_cast<int64_t>(cols_b) * common_dim,
-			static_cast<int64_t>(rows_a) * cols_b,
-			static_cast<int64_t>(rows_a) * cols_b,
-			common_dim,
-			common_dim,
-			cols_b,
-			cols_b);
-		CutlassBatchedGemmTransB gemm_op;
-		if (gemm_op.can_implement(args) == cutlass::Status::kSuccess &&
-		    gemm_op.initialize(args, nullptr, s) == cutlass::Status::kSuccess &&
-		    gemm_op.run(s) == cutlass::Status::kSuccess) {
+		auto run_nt = [&](auto gemm_op) -> bool {
+			using GemmType = decltype(gemm_op);
+			typename GemmType::Arguments args(
+				cutlass::gemm::GemmUniversalMode::kGemm,
+				problem_size,
+				1,
+				{ElementCompute(1.0f), ElementCompute(0.0f)},
+				reinterpret_cast<const ElementIn*>(matrix_a),
+				reinterpret_cast<const ElementIn*>(matrix_b),
+				reinterpret_cast<const ElementIn*>(matrix_c),
+				reinterpret_cast<ElementIn*>(matrix_c),
+				static_cast<int64_t>(rows_a) * common_dim,
+				static_cast<int64_t>(cols_b) * common_dim,
+				static_cast<int64_t>(rows_a) * cols_b,
+				static_cast<int64_t>(rows_a) * cols_b,
+				common_dim,
+				common_dim,
+				cols_b,
+				cols_b);
+			return gemm_op.can_implement(args) == cutlass::Status::kSuccess &&
+			       GemmType::get_workspace_size(args) == 0 &&
+			       gemm_op.initialize(args, nullptr, s) == cutlass::Status::kSuccess &&
+			       gemm_op.run(s) == cutlass::Status::kSuccess;
+		};
+		if ((use_large_tile && run_nt(CutlassBatchedGemmTransBLarge {})) ||
+		    run_nt(CutlassBatchedGemmTransB {})) {
 			return CUDA_CHECK(cudaGetLastError());
 		}
 	}
@@ -1278,59 +1461,307 @@ extern "C" CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
-__global__ static void fused_causal_attention_kernel(const __nv_bfloat16* __restrict__ query,
-						     const __nv_bfloat16* __restrict__ key,
-						     const __nv_bfloat16* __restrict__ value,
-						     __nv_bfloat16* __restrict__ output,
-						     size_t sequence_length,
-						     size_t embedding_dim,
-						     size_t num_heads,
-						     size_t head_dim,
-						     float scale) {
+__global__ static void fallback_transpose_left(const __nv_bfloat16* __restrict__ matrix_a,
+					       const __nv_bfloat16* __restrict__ matrix_b,
+					       float* __restrict__ matrix_c,
+					       int rows_out,
+					       int cols_out,
+					       int common_dim) {
+	__shared__ float tile_a[16][17];
+	__shared__ float tile_b[16][17];
 
-	size_t idx = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
-	size_t total_queries = sequence_length * num_heads;
-	if (idx >= total_queries)
-		return;
+	int col = blockIdx.x * 16 + threadIdx.x;
+	int row = blockIdx.y * 16 + threadIdx.y;
+	int load_row = blockIdx.y * 16 + threadIdx.x;
 
-	size_t i = idx / num_heads; // query token index in [0, sequence_length - 1]
-	size_t h = idx % num_heads; // head index in [0, num_heads - 1]
-
-	size_t head_offset = h * head_dim;
-	const __nv_bfloat16* q_vec = query + i * embedding_dim + head_offset;
-
-	// Online softmax state
-	float max_score = -1e30f;
-	float sum_exp = 0.0f;
-	float acc[64] = {0.0f}; // Supports head_dim <= 64
-
-	// Causal constraint: only attend to j <= i
-	for (size_t j = 0; j <= i; ++j) {
-		const __nv_bfloat16* k_vec = key + j * embedding_dim + head_offset;
-		float dot = 0.0f;
-		for (size_t d = 0; d < head_dim && d < 64; ++d) {
-			dot += __bfloat162float(q_vec[d]) * __bfloat162float(k_vec[d]);
+	float sum = 0.0f;
+	for (int base_k = 0; base_k < common_dim; base_k += 16) {
+		int load_k = base_k + threadIdx.y;
+		tile_a[threadIdx.x][threadIdx.y] =
+			(load_row < rows_out && load_k < common_dim)
+				? __bfloat162float(matrix_a[static_cast<size_t>(load_k) * rows_out + load_row])
+				: 0.0f;
+		tile_b[threadIdx.y][threadIdx.x] =
+			(col < cols_out && load_k < common_dim)
+				? __bfloat162float(matrix_b[static_cast<size_t>(load_k) * cols_out + col])
+				: 0.0f;
+		__syncthreads();
+#pragma unroll
+		for (int k = 0; k < 16; ++k) {
+			sum += tile_a[threadIdx.y][k] * tile_b[k][threadIdx.x];
 		}
-		float score = dot * scale;
+		__syncthreads();
+	}
 
-		float new_max = fmaxf(max_score, score);
-		float exp_prev = expf(max_score - new_max);
-		float exp_curr = expf(score - new_max);
+	if (row < rows_out && col < cols_out) {
+		matrix_c[static_cast<size_t>(row) * cols_out + col] = isfinite(sum) ? sum : 0.0f;
+	}
+}
 
-		sum_exp = sum_exp * exp_prev + exp_curr;
-		max_score = new_max;
+__global__ static void fallback_transpose_right(const __nv_bfloat16* __restrict__ matrix_a,
+						const __nv_bfloat16* __restrict__ matrix_b,
+						float* __restrict__ matrix_c,
+						int rows_out,
+						int cols_out,
+						int common_dim) {
+	__shared__ float tile_a[16][17];
+	__shared__ float tile_b[16][17];
 
-		const __nv_bfloat16* v_vec = value + j * embedding_dim + head_offset;
-		for (size_t d = 0; d < head_dim && d < 64; ++d) {
-			acc[d] = acc[d] * exp_prev + exp_curr * __bfloat162float(v_vec[d]);
+	int col = blockIdx.x * 16 + threadIdx.x;
+	int row = blockIdx.y * 16 + threadIdx.y;
+	int load_col = blockIdx.x * 16 + threadIdx.y;
+
+	float sum = 0.0f;
+	for (int base_k = 0; base_k < common_dim; base_k += 16) {
+		int load_k = base_k + threadIdx.x;
+		tile_a[threadIdx.y][threadIdx.x] =
+			(row < rows_out && load_k < common_dim)
+				? __bfloat162float(matrix_a[static_cast<size_t>(row) * common_dim + load_k])
+				: 0.0f;
+		tile_b[threadIdx.x][threadIdx.y] =
+			(load_col < cols_out && load_k < common_dim)
+				? __bfloat162float(matrix_b[static_cast<size_t>(load_col) * common_dim + load_k])
+				: 0.0f;
+		__syncthreads();
+#pragma unroll
+		for (int k = 0; k < 16; ++k) {
+			sum += tile_a[threadIdx.y][k] * tile_b[k][threadIdx.x];
+		}
+		__syncthreads();
+	}
+
+	if (row < rows_out && col < cols_out) {
+		matrix_c[static_cast<size_t>(row) * cols_out + col] = isfinite(sum) ? sum : 0.0f;
+	}
+}
+
+extern "C" CUDA_API bool multiply_transpose_left(const void* matrix_a,
+						 const void* matrix_b,
+						 float* matrix_c,
+						 int rows_out,
+						 int cols_out,
+						 int common_dim,
+						 void* stream) {
+	if (!matrix_a || !matrix_b || !matrix_c || rows_out <= 0 || cols_out <= 0 ||
+	    common_dim <= 0) {
+		return false;
+	}
+
+	cudaStream_t s = static_cast<cudaStream_t>(stream);
+	const bool use_large_tile = (rows_out >= 128 && cols_out >= 128 && common_dim >= 64);
+	if ((rows_out % AlignmentIn == 0) && (cols_out % AlignmentIn == 0)) {
+		cutlass::gemm::GemmCoord problem_size(rows_out, cols_out, common_dim);
+		auto run_tn = [&](auto gemm_op) -> bool {
+			using GemmType = decltype(gemm_op);
+			typename GemmType::Arguments args(
+				cutlass::gemm::GemmUniversalMode::kGemm,
+				problem_size,
+				1,
+				{ElementCompute(1.0f), ElementCompute(0.0f)},
+				reinterpret_cast<const ElementIn*>(matrix_a),
+				reinterpret_cast<const ElementIn*>(matrix_b),
+				matrix_c,
+				matrix_c,
+				static_cast<int64_t>(common_dim) * rows_out,
+				static_cast<int64_t>(common_dim) * cols_out,
+				static_cast<int64_t>(rows_out) * cols_out,
+				static_cast<int64_t>(rows_out) * cols_out,
+				rows_out,
+				cols_out,
+				cols_out,
+				cols_out);
+			return gemm_op.can_implement(args) == cutlass::Status::kSuccess &&
+			       GemmType::get_workspace_size(args) == 0 &&
+			       gemm_op.initialize(args, nullptr, s) == cutlass::Status::kSuccess &&
+			       gemm_op.run(s) == cutlass::Status::kSuccess;
+		};
+		if ((use_large_tile && run_tn(CutlassGemmTnFloatLarge {})) ||
+		    run_tn(CutlassGemmTnFloat {})) {
+			return CUDA_CHECK(cudaGetLastError());
 		}
 	}
 
-	float inv_sum = 1.0f / (sum_exp > 1e-12f ? sum_exp : 1.0f);
-	__nv_bfloat16* out_vec = output + i * embedding_dim + head_offset;
-	for (size_t d = 0; d < head_dim && d < 64; ++d) {
-		float val = acc[d] * inv_sum;
-		out_vec[d] = __float2bfloat16(val);
+	dim3 block_dim(16, 16);
+	dim3 grid_dim((cols_out + 15) / 16, (rows_out + 15) / 16);
+	fallback_transpose_left<<<grid_dim, block_dim, 0, s>>>(
+		static_cast<const __nv_bfloat16*>(matrix_a),
+		static_cast<const __nv_bfloat16*>(matrix_b),
+		matrix_c,
+		rows_out,
+		cols_out,
+		common_dim);
+	return CUDA_CHECK(cudaGetLastError());
+}
+
+extern "C" CUDA_API bool multiply_transpose_right(const void* matrix_a,
+						  const void* matrix_b,
+						  float* matrix_c,
+						  int rows_out,
+						  int cols_out,
+						  int common_dim,
+						  void* stream) {
+	if (!matrix_a || !matrix_b || !matrix_c || rows_out <= 0 || cols_out <= 0 ||
+	    common_dim <= 0) {
+		return false;
+	}
+
+	cudaStream_t s = static_cast<cudaStream_t>(stream);
+	const bool use_large_tile = (rows_out >= 128 && cols_out >= 128 && common_dim >= 64);
+	if ((common_dim % AlignmentIn == 0) && (cols_out % AlignmentFloatOut == 0)) {
+		cutlass::gemm::GemmCoord problem_size(rows_out, cols_out, common_dim);
+		auto run_nt = [&](auto gemm_op) -> bool {
+			using GemmType = decltype(gemm_op);
+			typename GemmType::Arguments args(
+				cutlass::gemm::GemmUniversalMode::kGemm,
+				problem_size,
+				1,
+				{ElementCompute(1.0f), ElementCompute(0.0f)},
+				reinterpret_cast<const ElementIn*>(matrix_a),
+				reinterpret_cast<const ElementIn*>(matrix_b),
+				matrix_c,
+				matrix_c,
+				static_cast<int64_t>(rows_out) * common_dim,
+				static_cast<int64_t>(cols_out) * common_dim,
+				static_cast<int64_t>(rows_out) * cols_out,
+				static_cast<int64_t>(rows_out) * cols_out,
+				common_dim,
+				common_dim,
+				cols_out,
+				cols_out);
+			return gemm_op.can_implement(args) == cutlass::Status::kSuccess &&
+			       GemmType::get_workspace_size(args) == 0 &&
+			       gemm_op.initialize(args, nullptr, s) == cutlass::Status::kSuccess &&
+			       gemm_op.run(s) == cutlass::Status::kSuccess;
+		};
+		if ((use_large_tile && run_nt(CutlassGemmNtFloatLarge {})) ||
+		    run_nt(CutlassGemmNtFloat {})) {
+			return CUDA_CHECK(cudaGetLastError());
+		}
+	}
+
+	dim3 block_dim(16, 16);
+	dim3 grid_dim((cols_out + 15) / 16, (rows_out + 15) / 16);
+	fallback_transpose_right<<<grid_dim, block_dim, 0, s>>>(
+		static_cast<const __nv_bfloat16*>(matrix_a),
+		static_cast<const __nv_bfloat16*>(matrix_b),
+		matrix_c,
+		rows_out,
+		cols_out,
+		common_dim);
+	return CUDA_CHECK(cudaGetLastError());
+}
+
+__global__ static void flash_attention_forward(const __nv_bfloat16* __restrict__ query,
+					       const __nv_bfloat16* __restrict__ key,
+					       const __nv_bfloat16* __restrict__ value,
+					       __nv_bfloat16* __restrict__ output,
+					       size_t sequence_length,
+					       size_t embedding_dim,
+					       size_t head_dim,
+					       float scale) {
+	constexpr size_t query_tile = 4;
+	constexpr size_t key_tile = 32;
+
+	__shared__ __nv_bfloat16 shared_key[key_tile][64];
+	__shared__ __nv_bfloat16 shared_value[key_tile][64];
+
+	const int warp_id = threadIdx.x >> 5;
+	const int lane = threadIdx.x & 31;
+	const size_t head_index = blockIdx.y;
+	const size_t head_offset = head_index * head_dim;
+	const size_t block_q_start = static_cast<size_t>(blockIdx.x) * query_tile;
+	const size_t q_row = block_q_start + static_cast<size_t>(warp_id);
+
+	float q0 = 0.0f;
+	float q1 = 0.0f;
+	if (q_row < sequence_length) {
+		const __nv_bfloat16* q_vec = query + q_row * embedding_dim + head_offset;
+		if (static_cast<size_t>(lane) < head_dim) {
+			q0 = __bfloat162float(q_vec[lane]);
+		}
+		if (static_cast<size_t>(lane + 32) < head_dim) {
+			q1 = __bfloat162float(q_vec[lane + 32]);
+		}
+	}
+
+	float max_score = -1e30f;
+	float sum_exp = 0.0f;
+	float acc0 = 0.0f;
+	float acc1 = 0.0f;
+
+	const size_t max_q_in_block =
+		(block_q_start + query_tile - 1 < sequence_length)
+			? (block_q_start + query_tile - 1)
+			: (sequence_length - 1);
+
+	for (size_t kv_start = 0; kv_start <= max_q_in_block; kv_start += key_tile) {
+		const size_t tile_len =
+			(kv_start + key_tile <= sequence_length) ? key_tile : (sequence_length - kv_start);
+
+#pragma unroll
+		for (size_t step = 0; step < key_tile; step += 4) {
+			const size_t local_row = step + static_cast<size_t>(warp_id);
+			if (local_row < tile_len) {
+				const size_t global_row = kv_start + local_row;
+				const size_t base_idx = global_row * embedding_dim + head_offset;
+				if (static_cast<size_t>(lane) < head_dim) {
+					shared_key[local_row][lane] = key[base_idx + lane];
+					shared_value[local_row][lane] = value[base_idx + lane];
+				}
+				if (static_cast<size_t>(lane + 32) < head_dim) {
+					shared_key[local_row][lane + 32] = key[base_idx + lane + 32];
+					shared_value[local_row][lane + 32] = value[base_idx + lane + 32];
+				}
+			}
+		}
+		__syncthreads();
+
+		if (q_row < sequence_length) {
+			const size_t causal_end =
+				(q_row >= kv_start)
+					? ((q_row - kv_start + 1 < tile_len) ? (q_row - kv_start + 1) : tile_len)
+					: 0;
+			for (size_t k_idx = 0; k_idx < causal_end; ++k_idx) {
+				float dot = 0.0f;
+				if (static_cast<size_t>(lane) < head_dim) {
+					dot += q0 * __bfloat162float(shared_key[k_idx][lane]);
+				}
+				if (static_cast<size_t>(lane + 32) < head_dim) {
+					dot += q1 * __bfloat162float(shared_key[k_idx][lane + 32]);
+				}
+#pragma unroll
+				for (int offset = 16; offset > 0; offset >>= 1) {
+					dot += __shfl_xor_sync(0xffffffff, dot, offset);
+				}
+
+				const float score = dot * scale;
+				const float new_max = fmaxf(max_score, score);
+				const float exp_prev = (sum_exp > 0.0f) ? expf(max_score - new_max) : 0.0f;
+				const float exp_curr = expf(score - new_max);
+				sum_exp = sum_exp * exp_prev + exp_curr;
+				max_score = new_max;
+
+				if (static_cast<size_t>(lane) < head_dim) {
+					acc0 = acc0 * exp_prev + exp_curr * __bfloat162float(shared_value[k_idx][lane]);
+				}
+				if (static_cast<size_t>(lane + 32) < head_dim) {
+					acc1 = acc1 * exp_prev +
+					       exp_curr * __bfloat162float(shared_value[k_idx][lane + 32]);
+				}
+			}
+		}
+		__syncthreads();
+	}
+
+	if (q_row < sequence_length) {
+		const float inv_sum = 1.0f / (sum_exp > 1e-12f ? sum_exp : 1.0f);
+		__nv_bfloat16* out_vec = output + q_row * embedding_dim + head_offset;
+		if (static_cast<size_t>(lane) < head_dim) {
+			out_vec[lane] = __float2bfloat16(acc0 * inv_sum);
+		}
+		if (static_cast<size_t>(lane + 32) < head_dim) {
+			out_vec[lane + 32] = __float2bfloat16(acc1 * inv_sum);
+		}
 	}
 }
 
@@ -1353,19 +1784,18 @@ extern "C" CUDA_API bool fused_causal_attention(const void* query,
 	}
 
 	float scale = 1.0f / sqrtf(static_cast<float>(head_dim));
-	size_t total_queries = sequence_length * num_heads;
-	int threads = 128;
-	int blocks = static_cast<int>((total_queries + threads - 1) / threads);
+	dim3 grid(static_cast<unsigned int>((sequence_length + 3) / 4),
+		  static_cast<unsigned int>(num_heads));
+	dim3 block(128);
 	cudaStream_t s = (cudaStream_t)stream;
 
-	fused_causal_attention_kernel<<<blocks, threads, 0, s>>>(
+	flash_attention_forward<<<grid, block, 0, s>>>(
 		static_cast<const __nv_bfloat16*>(query),
 		static_cast<const __nv_bfloat16*>(key),
 		static_cast<const __nv_bfloat16*>(value),
 		static_cast<__nv_bfloat16*>(output),
 		sequence_length,
 		embedding_dim,
-		num_heads,
 		head_dim,
 		scale);
 
@@ -1439,10 +1869,6 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 			allocate_vram(total_seq_ffn * sizeof(__nv_bfloat16), s);
 		gpu_activations->d_ffn_output =
 			allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
-		gpu_activations->d_residual_mid =
-			allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
-		gpu_activations->d_residual_out =
-			allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
 		gpu_activations->d_normalized_attention =
 			allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
 		gpu_activations->d_normalized_feedforward =
@@ -1456,8 +1882,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 	if (!gpu_activations->d_query || !gpu_activations->d_key || !gpu_activations->d_value ||
 	    !gpu_activations->d_attention_output || !gpu_activations->d_intermediate_gate ||
 	    !gpu_activations->d_intermediate_up || !gpu_activations->d_intermediate_swiglu ||
-	    !gpu_activations->d_ffn_output || !gpu_activations->d_residual_mid ||
-	    !gpu_activations->d_residual_out || !gpu_activations->d_normalized_attention ||
+	    !gpu_activations->d_ffn_output || !gpu_activations->d_normalized_attention ||
 	    !gpu_activations->d_normalized_feedforward || !gpu_activations->d_attention_scale ||
 	    !gpu_activations->d_feedforward_scale) {
 		return false;
@@ -1466,30 +1891,19 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 	int S = static_cast<int>(sequence_length);
 	int D = static_cast<int>(embedding_dim);
 	int F = static_cast<int>(feedforward_network_dimension);
+	int norm_threads =
+		static_cast<int>(std::max<size_t>(32, std::min<size_t>(1024, embedding_dim)));
 
-	// 1. Save residual copy of X and copy into normalized_attention buffer
-	cudaMemcpyAsync(gpu_activations->d_residual_mid,
-			hidden_states,
-			total_seq_dim * sizeof(__nv_bfloat16),
-			cudaMemcpyDeviceToDevice,
-			s);
-	cudaMemcpyAsync(gpu_activations->d_normalized_attention,
-			hidden_states,
-			total_seq_dim * sizeof(__nv_bfloat16),
-			cudaMemcpyDeviceToDevice,
-			s);
+	// 1. Pre-Norm: out-of-place RMSNorm(hidden_states) -> d_normalized_attention (0 memcpys)
+	normalize_tokens_out<<<S, norm_threads, 0, s>>>(
+		static_cast<const __nv_bfloat16*>(hidden_states),
+		static_cast<__nv_bfloat16*>(gpu_activations->d_normalized_attention),
+		static_cast<float*>(gpu_activations->d_attention_scale),
+		S,
+		D,
+		AXIOM_NORM_EPSILON);
 
-	// 2. Pre-Norm: RMSNorm on X into normalized_attention buffer
-	if (gpu_activations->d_attention_scale) {
-		rms_norm_forward_kernel<<<S, 1024, 0, s>>>(
-			static_cast<__nv_bfloat16*>(gpu_activations->d_normalized_attention),
-			static_cast<float*>(gpu_activations->d_attention_scale),
-			S,
-			D,
-			1e-5f);
-	}
-
-	// 3. Q, K, V projections: [S x D] * [D x D] -> [S x D]
+	// 2. Q, K, V projections: [S x D] * [D x D] -> [S x D]
 
 	batched_gemm_multiply(gpu_activations->d_normalized_attention,
 			      gpu_weights->d_query_weights,
@@ -1528,7 +1942,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 			     AXIOM_ROPE_THETA,
 			     s);
 
-	// 4. Fused Causal Attention
+	// 3. Fused Causal Attention
 	if (!fused_causal_attention(gpu_activations->d_query,
 				    gpu_activations->d_key,
 				    gpu_activations->d_value,
@@ -1540,7 +1954,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 		return false;
 	}
 
-	// 5. Output projection: O * W_O -> d_ffn_output (temporary holder before residual add)
+	// 4. Output projection: O * W_O -> d_ffn_output (temporary holder before residual add)
 	batched_gemm_multiply(gpu_activations->d_attention_output,
 			      gpu_weights->d_output_weights,
 			      gpu_activations->d_ffn_output,
@@ -1551,42 +1965,24 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 			      false,
 			      s);
 
-	// 6. Pre-Norm Residual Stream: X_mid = X_residual + O_proj
+	// 5. Pre-Norm Residual Stream directly in-place: hidden_states += O_proj (0 memcpys)
 	int add_threads = 256;
 	int add_blocks = static_cast<int>((total_seq_dim + add_threads - 1) / add_threads);
 	tensor_add_inplace_kernel<<<add_blocks, add_threads, 0, s>>>(
-		static_cast<__nv_bfloat16*>(gpu_activations->d_residual_mid),
+		static_cast<__nv_bfloat16*>(hidden_states),
 		static_cast<const __nv_bfloat16*>(gpu_activations->d_ffn_output),
 		total_seq_dim);
 
-	// Copy X_mid back into hidden_states, into d_residual_out for FFN residual, and into normalized_feedforward
-	cudaMemcpyAsync(hidden_states,
-			gpu_activations->d_residual_mid,
-			total_seq_dim * sizeof(__nv_bfloat16),
-			cudaMemcpyDeviceToDevice,
-			s);
-	cudaMemcpyAsync(gpu_activations->d_residual_out,
-			gpu_activations->d_residual_mid,
-			total_seq_dim * sizeof(__nv_bfloat16),
-			cudaMemcpyDeviceToDevice,
-			s);
-	cudaMemcpyAsync(gpu_activations->d_normalized_feedforward,
-			gpu_activations->d_residual_mid,
-			total_seq_dim * sizeof(__nv_bfloat16),
-			cudaMemcpyDeviceToDevice,
-			s);
+	// 6. Pre-Norm for FFN: out-of-place RMSNorm(hidden_states) -> d_normalized_feedforward
+	normalize_tokens_out<<<S, norm_threads, 0, s>>>(
+		static_cast<const __nv_bfloat16*>(hidden_states),
+		static_cast<__nv_bfloat16*>(gpu_activations->d_normalized_feedforward),
+		static_cast<float*>(gpu_activations->d_feedforward_scale),
+		S,
+		D,
+		AXIOM_NORM_EPSILON);
 
-	// 7. Pre-Norm for FFN: RMSNorm(X_mid) into normalized_feedforward buffer
-	if (gpu_activations->d_feedforward_scale) {
-		rms_norm_forward_kernel<<<S, 1024, 0, s>>>(
-			static_cast<__nv_bfloat16*>(gpu_activations->d_normalized_feedforward),
-			static_cast<float*>(gpu_activations->d_feedforward_scale),
-			S,
-			D,
-			1e-5f);
-	}
-
-	// 8. FFN Branch: Sparse Mixture of Experts or Dense SwiGLU
+	// 7. FFN Branch: Sparse Mixture of Experts or Dense SwiGLU
 	if (gpu_weights->enable_moe && gpu_weights->d_router_weights) {
 		forward_mixture_experts(gpu_activations->d_normalized_feedforward,
 					gpu_weights,
@@ -1595,6 +1991,10 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 					embedding_dim,
 					feedforward_network_dimension,
 					s);
+		tensor_add_inplace_kernel<<<add_blocks, add_threads, 0, s>>>(
+			static_cast<__nv_bfloat16*>(hidden_states),
+			static_cast<const __nv_bfloat16*>(gpu_activations->d_ffn_output),
+			total_seq_dim);
 	} else {
 		// FFN Projections: G = X_norm2 * W_gate, U = X_norm2 * W_up
 		batched_gemm_multiply(gpu_activations->d_normalized_feedforward,
@@ -1634,18 +2034,11 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 				      false,
 				      s);
 
-		// Final Residual Stream: X_out = X_mid + Down
+		// Final Residual Stream directly in-place: hidden_states += Down (0 memcpys)
 		tensor_add_inplace_kernel<<<add_blocks, add_threads, 0, s>>>(
-			static_cast<__nv_bfloat16*>(gpu_activations->d_residual_out),
+			static_cast<__nv_bfloat16*>(hidden_states),
 			static_cast<const __nv_bfloat16*>(gpu_activations->d_ffn_output),
 			total_seq_dim);
-
-		// Write X_out back to hidden_states
-		cudaMemcpyAsync(hidden_states,
-				gpu_activations->d_residual_out,
-				total_seq_dim * sizeof(__nv_bfloat16),
-				cudaMemcpyDeviceToDevice,
-				s);
 	}
 
 	return CUDA_CHECK(cudaGetLastError());

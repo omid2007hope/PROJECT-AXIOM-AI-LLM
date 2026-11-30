@@ -10,7 +10,7 @@ $(error [!] MANDATORY LICENSE ACCEPTANCE REQUIRED: Re-run make with AXIOM_ACCEPT
 endif
 
 CXX      = g++
-CXXFLAGS = -Wall -std=c++23 -Iinclude
+CXXFLAGS = -O2 -Wall -std=c++23 -Iinclude
 
 # ─── CUDA ─────────────────────────────────────────────────────────────────────
 CUDA_DIR  = C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.3
@@ -19,9 +19,9 @@ NVCC      = "$(CUDA_DIR)/bin/nvcc.exe"
 # sm_89 = RTX 4080 Laptop (Ada Lovelace, compute capability 8.9)
 # -ccbin points to MSVC compiler (cl.exe) which is strictly required by nvcc on Windows
 # Note: NVCC on Windows with MSVC host currently supports up to --std=c++20 (--std=c++23 pending CUDA MSVC qualification)
-NVCCFLAGS = -arch=sm_89 --std=c++20 -ccbin "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64" \
+NVCCFLAGS = -O3 -arch=sm_89 --std=c++20 -ccbin "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64" \
             -I"$(CUDA_DIR)/include" -Ithird_party/cutlass/include -Iinclude --expt-relaxed-constexpr \
-            -Xcompiler "/Zc:preprocessor,/Zc:__cplusplus,/permissive"
+            -Xcompiler "/O2,/Zc:preprocessor,/Zc:__cplusplus,/permissive"
 
 CUDA_SRC_DIR = src/CUDA
 CUDA_SRCS    = $(wildcard $(CUDA_SRC_DIR)/gpu/*.cu) \

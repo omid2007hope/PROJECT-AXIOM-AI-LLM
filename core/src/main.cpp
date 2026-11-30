@@ -481,25 +481,41 @@ void run_chat_engine(AI& ai, Parser& parser, Input& input,
 					  << target_vocab.filename().string() << "...\033[0m\n"
 					  << std::flush;
 			if (parser.load_vocabulary(target_vocab, input)) {
-				if (input.next_text_id > 4) {
-					ai.active_vocab_size = input.next_text_id;
+				const size_t active_bound = compute_active_vocabulary(input, ai.vocab_size);
+				if (active_bound > 0) {
+					ai.active_vocab_size = active_bound;
 				}
 			}
 		}
 
+		const bool is_trained_transformer =
+			(ai.enable_transformer && !ai.layer_weights.empty() &&
+			 ai.layer_weights[0].d_query_weights != nullptr);
+		const TransformerLayout active_layout = ai.resolve_transformer_layout();
 		std::cout
 			<< "\033[1;36m========================================================================\033[0m\n"
-			<< "\033[1;37m     PROJECT AXIOM — Ada Lovelace sm_89 Multimodal Perceptron Brain     \033[0m\n"
-			<< "\033[1;36m========================================================================\033[0m\n"
-			<< "  Model Architecture : \033[1;32mSingle Dedicated Multimodal Perceptron\033[0m\n"
+			<< (is_trained_transformer
+					? "\033[1;37m       PROJECT AXIOM — Ada Lovelace sm_89 Trained Transformer Brain     \033[0m\n"
+					: "\033[1;37m     PROJECT AXIOM — Ada Lovelace sm_89 Multimodal Perceptron Brain     \033[0m\n")
+			<< "\033[1;36m========================================================================\033[0m\n";
+		if (is_trained_transformer) {
+			std::cout << "  Model Architecture : \033[1;32mMulti-Layer Causal Transformer ("
+					  << active_layout.layer_count << " layers, D=" << active_layout.model_dimension
+					  << ", FFN=" << active_layout.feedforward_dimension
+					  << ", H=" << active_layout.head_count << ")\033[0m\n";
+		} else {
+			std::cout << "  Model Architecture : \033[1;32mSingle Dedicated Multimodal Perceptron\033[0m\n";
+		}
+		std::cout
 			<< "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string()
 			<< " (" << ai.host_weights.size() << " weights | " << ai.host_bias.size() << " biases)\033[0m\n"
 			<< "  Context Window     : \033[1;33m" << config::context_window_size
 			<< " tokens\033[0m (" << (config::context_window_size * config::token_dim * sizeof(std::bfloat16_t))
 			<< " bytes BF16)\n"
-			<< "  Compute Hardware   : \033[1;32mCUTLASS v4.8.0 Fused EVT (sm_89) + GPU Argmax\033[0m\n"
+			<< "  Compute Hardware   : \033[1;32mCUTLASS v4.8.0 Tensor Cores (sm_89) + GPU Argmax\033[0m\n"
 			<< "  Vocabulary Size    : \033[1;33m" << input.main_dictionary.size()
-			<< " tokens mapped\033[0m\n"
+			<< " tokens mapped (active bound: "
+			<< (ai.active_vocab_size > 0 ? ai.active_vocab_size : ai.vocab_size) << ")\033[0m\n"
 			<< "\033[1;36m------------------------------------------------------------------------\033[0m\n"
 			<< "\033[90mCommands: 'exit' to quit | 'clear' to reset context | 'temp <val>' for sampling\033[0m\n"
 			<< "\033[1;36m------------------------------------------------------------------------\033[0m\n";
@@ -646,7 +662,12 @@ void run_inference_engine(AI& ai, Parser& parser, Input& input,
 		for (const auto& candidate : weights_candidates) {
 			if (std::filesystem::exists(candidate)) {
 				target_weights = candidate;
-				is_transformer = true;
+				std::ifstream probe(candidate, std::ios::binary);
+				if (probe.is_open()) {
+					uint32_t magic = 0;
+					probe.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+					is_transformer = (magic == config::axiom_model_magic);
+				}
 				break;
 			}
 		}
@@ -699,8 +720,9 @@ void run_inference_engine(AI& ai, Parser& parser, Input& input,
 		}
 
 		parser.build_embedding_table(input);
-		if (input.next_text_id > 4) {
-			ai.active_vocab_size = input.next_text_id;
+		const size_t active_bound = compute_active_vocabulary(input, ai.vocab_size);
+		if (active_bound > 0) {
+			ai.active_vocab_size = active_bound;
 		}
 	}
 
@@ -717,11 +739,22 @@ void run_inference_engine(AI& ai, Parser& parser, Input& input,
 				  << "--------------------------------------------------------\n"
 				  << "Enter code prompt or instruction (type 'exit' to quit):\n";
 	} else {
-		std::cout << "Model Architecture: Single Dedicated Multimodal Perceptron\n"
-				  << "Context Window    : " << config::context_window_size << " tokens ("
+		const bool is_trained_transformer =
+			(ai.enable_transformer && !ai.layer_weights.empty() &&
+			 ai.layer_weights[0].d_query_weights != nullptr);
+		const TransformerLayout active_layout = ai.resolve_transformer_layout();
+		if (is_trained_transformer) {
+			std::cout << "Model Architecture: Multi-Layer Causal Transformer ("
+					  << active_layout.layer_count << " layers, D=" << active_layout.model_dimension
+					  << ", FFN=" << active_layout.feedforward_dimension
+					  << ", H=" << active_layout.head_count << ")\n";
+		} else {
+			std::cout << "Model Architecture: Single Dedicated Multimodal Perceptron\n";
+		}
+		std::cout << "Context Window    : " << config::context_window_size << " tokens ("
 				  << (config::context_window_size * config::token_dim * sizeof(std::bfloat16_t))
 				  << " bytes BF16)\n"
-				  << "Tensor Cores      : CUTLASS v4.8.0 Fused EVT (Ada Lovelace sm_89)\n"
+				  << "Tensor Cores      : CUTLASS v4.8.0 Tensor Cores (Ada Lovelace sm_89)\n"
 				  << "Vocabulary Size   : " << input.embedding_table.size() << " tokens mapped\n"
 				  << "--------------------------------------------------------\n"
 				  << "Enter text or prompt to predict next token (type 'exit' to quit):\n";
@@ -758,7 +791,7 @@ void run_inference_engine(AI& ai, Parser& parser, Input& input,
 		}
 
 		if (ai.has_transformer_model()) {
-			std::cout << "[Axiom 28-Layer GQA Stream]: ";
+			std::cout << "[Axiom " << ai.config_.num_layers << "-Layer GQA Stream]: ";
 			ai.generate(line, 256, 0.2f, 40, 0.9f, [](const std::string& token_string) {
 				std::cout << token_string << std::flush;
 			});
@@ -866,40 +899,64 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input) {
 		telemetry.end_inference(ai.host_weights.size(), "INFERENCE DISPATCH LATENCY");
 	} else {
 		const bool created_bench_layer = ai.layer_weights.empty();
-		const size_t bench_dim = config::token_dim;
-		const size_t bench_ffn = axiom::FFN_DIM;
+		const TransformerLayout bench_layout = ai.resolve_transformer_layout();
+		const size_t bench_dim = bench_layout.model_dimension;
+		const size_t bench_heads = bench_layout.head_count;
+		const size_t bench_ffn = bench_layout.feedforward_dimension;
 		bool bench_ready = !created_bench_layer ||
-						   ai.build_transformer_block(bench_dim, axiom::NUM_HEADS, bench_ffn, 1,
+						   ai.build_transformer_block(bench_dim, bench_heads, bench_ffn, 1,
 													  config::default_transformer_randomizer_seed);
 		if (!bench_ready) {
 			std::cerr << "[!] Failed to allocate benchmark transformer block in VRAM.\n";
 		} else {
 			constexpr size_t bench_seq = 64;
+			const size_t bench_bytes = bench_seq * bench_dim * sizeof(std::bfloat16_t);
 			const std::vector<std::bfloat16_t> init_states(
 				bench_seq * bench_dim, static_cast<std::bfloat16_t>(0.05f));
-			std::vector<std::bfloat16_t> bench_states = init_states;
+			void* d_bench_states = allocate_device_memory(bench_bytes);
+			if (!d_bench_states) {
+				std::cerr << "[!] Failed to allocate benchmark activation buffer in VRAM.\n";
+			} else {
+				upload_device_buffer(d_bench_states, init_states.data(), bench_bytes);
 
-			for (int i = 0; i < 10; ++i) {
-				bench_states = init_states;
-				ai.forward_transformer(bench_states, bench_seq);
-			}
-
-			std::cout << "[..] Executing " << bench_passes
-					  << " Hardware-Timed Tensor Core Inferences (Transformer Block)...\n";
-
-			telemetry.begin_inference();
-			for (int i = 0; i < bench_passes; ++i) {
-				bench_states = init_states;
-				ai.forward_transformer(bench_states, bench_seq);
-				if (i == 0) {
-					telemetry.record_first_token();
-				} else {
-					telemetry.record_token();
+				for (int i = 0; i < 10; ++i) {
+					for (size_t l = 0; l < ai.layer_weights.size(); ++l) {
+						transformer_forward_block(d_bench_states, &ai.layer_weights[l],
+												  &ai.layer_activations[l], bench_seq, bench_dim,
+												  bench_heads, bench_ffn, 0);
+					}
 				}
+				sync_cuda_stream(0);
+
+				std::cout << "[..] Executing " << bench_passes
+						  << " Hardware-Timed Tensor Core Inferences (" << ai.layer_weights.size()
+						  << "-Layer Transformer, S=" << bench_seq << ", D=" << bench_dim
+						  << ", FFN=" << bench_ffn << ")...\n";
+
+				telemetry.begin_inference();
+				for (int i = 0; i < bench_passes; ++i) {
+					for (size_t l = 0; l < ai.layer_weights.size(); ++l) {
+						transformer_forward_block(d_bench_states, &ai.layer_weights[l],
+												  &ai.layer_activations[l], bench_seq, bench_dim,
+												  bench_heads, bench_ffn, 0);
+					}
+					if (i == 0) {
+						sync_cuda_stream(0);
+						telemetry.record_first_token();
+						for (size_t t = 1; t < bench_seq; ++t) {
+							telemetry.record_token();
+						}
+					} else {
+						for (size_t t = 0; t < bench_seq; ++t) {
+							telemetry.record_token();
+						}
+					}
+				}
+				const size_t active_params =
+					ai.layer_weights.size() * (4 * bench_dim * bench_dim + 3 * bench_dim * bench_ffn);
+				telemetry.end_inference(active_params, "INFERENCE DISPATCH LATENCY");
+				free_device_memory(d_bench_states);
 			}
-			const size_t active_params =
-				ai.layer_weights.size() * (4 * bench_dim * bench_dim + 3 * bench_dim * bench_ffn);
-			telemetry.end_inference(active_params, "INFERENCE DISPATCH LATENCY");
 
 			if (created_bench_layer) {
 				ai.free_training_layers();
@@ -980,7 +1037,8 @@ bool run_training_loop(AI& ai, Optimizer& optimizer, Portion& portion, Elements&
 					   Parser& parser, const Input& input,
 					   const std::filesystem::path& weights_path,
 					   const std::filesystem::path& vocab_path, size_t max_steps = 0,
-					   double target_stop_loss = 2.8, size_t epochs = 4) {
+					   double target_stop_loss = config::default_target_stop_loss,
+					   size_t epochs = config::default_training_epochs) {
 	size_t total_dataset_tokens = 0;
 	std::error_code ec;
 	const uintmax_t file_bytes = std::filesystem::file_size(optimizer.data_path, ec);
@@ -1218,6 +1276,8 @@ bool run_training_loop(AI& ai, Optimizer& optimizer, Portion& portion, Elements&
 					const double steps_per_second =
 						(elapsed_seconds > 0.0) ? (static_cast<double>(step) / elapsed_seconds)
 												: 0.0;
+					const double tokens_per_second =
+						steps_per_second * static_cast<double>(window_stride);
 					const size_t remaining_steps =
 						(target_steps > step) ? (target_steps - step) : 0;
 					const uint64_t eta_seconds =
@@ -1234,7 +1294,8 @@ bool run_training_loop(AI& ai, Optimizer& optimizer, Portion& portion, Elements&
 						std::cout << "  [" << bar << " " << std::fixed << std::setprecision(0)
 								  << pct << "%] " << step << "/" << target_steps << " | "
 								  << format_duration(eta_seconds) << " (" << std::setprecision(1)
-								  << steps_per_second << "s/s) | Loss " << std::setprecision(4)
+								  << steps_per_second << " st/s, " << std::setprecision(0)
+								  << tokens_per_second << " tok/s) | Loss " << std::setprecision(4)
 								  << current_loss;
 						if (*first_loss > 0.0) {
 							double delta_pct = (current_loss - *first_loss) / *first_loss * 100.0;
@@ -1454,7 +1515,9 @@ bool execute_training_session(
 	const std::filesystem::path& vocab_path, const std::filesystem::path& embedded_path,
 	const std::filesystem::path& asset_dir, const std::filesystem::path& core_dir,
 	bool developer_mode, size_t max_steps, bool is_interactive, bool auto_archive, bool auto_purge,
-	uint32_t min_frequency = 3, double target_stop_loss = 2.8, size_t epochs = 4) {
+	uint32_t min_frequency = config::default_min_frequency,
+	double target_stop_loss = config::default_target_stop_loss,
+	size_t epochs = config::default_training_epochs) {
 	parser.developer_mode = developer_mode;
 	ai.release_inference_model();
 	ai.enable_transformer = true;
@@ -1512,38 +1575,30 @@ bool execute_training_session(
 		}
 	}
 	if (!preview_tokens.empty()) {
-		if (ai.host_embeddings.empty()) {
-			parser.build_embedding_table(input);
-		}
+		constexpr size_t preview_dims = 8;
 		std::cout << "\n--- Multimodal Tokenization & Embedding Pipeline Preview ---\n";
 		for (size_t i = 0; i < preview_tokens.size(); ++i) {
 			const uint32_t token_id = preview_tokens[i];
 			const std::string raw_item = parser.token_to_string(input, token_id);
 
-			std::cout << "  \"" << raw_item << "\" assigned id: " << token_id
-					  << " -> Tokenized into -> " << token_id << " -> tokenized embedded into -> [";
-
-			// Query actual master embedding table from AI VRAM/host state
-			{
+			std::cout << "  \"" << raw_item << "\" -> token #" << token_id;
+			if (token_id < ai.vocab_size && !ai.host_embeddings.empty() && ai.embedding_dim > 0) {
 				FormatGuard fmt(std::cout);
-				if (token_id < ai.vocab_size && !ai.host_embeddings.empty()) {
-					for (size_t d = 0; d < ai.embedding_dim; ++d) {
-						std::cout << std::fixed << std::setprecision(4)
-								  << ai.host_embeddings[token_id * ai.embedding_dim + d]
-								  << (d + 1 < ai.embedding_dim ? ", " : "");
-					}
-				} else {
-					auto it = input.embedding_table.find(token_id);
-					if (it != input.embedding_table.end()) {
-						for (size_t d = 0; d < it->second.size(); ++d) {
-							std::cout << std::fixed << std::setprecision(4)
-									  << static_cast<float>(it->second[d])
-									  << (d + 1 < it->second.size() ? ", " : "");
-						}
-					}
+				const size_t shown = std::min(preview_dims, ai.embedding_dim);
+				std::cout << " -> [";
+				for (size_t d = 0; d < shown; ++d) {
+					std::cout << std::fixed << std::setprecision(4)
+							  << ai.host_embeddings[token_id * ai.embedding_dim + d]
+							  << (d + 1 < shown ? ", " : "");
 				}
+				if (ai.embedding_dim > shown) {
+					std::cout << ", ... (" << ai.embedding_dim << "d)";
+				}
+				std::cout << "]";
+			} else {
+				std::cout << " -> GPU BF16/FP32 embedding (" << ai.embedding_dim << "d)";
 			}
-			std::cout << "]\n";
+			std::cout << "\n";
 		}
 		std::cout << "------------------------------------------------------------\n\n"
 				  << std::flush;
@@ -1556,9 +1611,9 @@ bool execute_training_session(
 			  << " tokens mapped.\n"
 			  << std::flush;
 
-	if (input.next_text_id > 4) {
-		const size_t aligned_vocab = (static_cast<size_t>(input.next_text_id) + 7ULL) & ~7ULL;
-		ai.active_vocab_size = (aligned_vocab < ai.vocab_size) ? aligned_vocab : ai.vocab_size;
+	const size_t active_bound = compute_active_vocabulary(input, ai.vocab_size);
+	if (active_bound > 0) {
+		ai.active_vocab_size = active_bound;
 	}
 
 	// Streamed stratified validation split + globally block-shuffled Train Ocean on disk
@@ -1623,7 +1678,7 @@ bool execute_training_session(
 		}
 	}
 
-	if (!ai.ensure_training_embeddings()) {
+	if (!ai.ensure_training_embeddings(false /* populate_host */)) {
 		std::cerr << "[!] Failed to allocate training embeddings in VRAM.\n";
 		portion.free_pinned();
 		return false;
@@ -1840,11 +1895,15 @@ int main(int argc, char* argv[]) {
 				<< "Configuration Flags:\n"
 				<< "  --weights <path>    Specify custom neural weights checkpoint (default: weights.axiom)\n"
 				<< "  --vocab <path>      Specify custom vocabulary dictionary (default: vocab.axiom)\n"
-				<< "  --lr <rate>         Set optimizer learning rate (default: 0.0006)\n"
-				<< "  --epochs <N>        Set number of training epochs across corpus (default: 4)\n"
+				<< "  --lr <rate>         Set optimizer learning rate (default: "
+				<< config::learning_rate << ")\n"
+				<< "  --epochs <N>        Set number of training epochs across corpus (default: "
+				<< config::default_training_epochs << ")\n"
 				<< "  --data <dir>        Set custom bulk training directory (default: asset_sample)\n"
-				<< "  --min-count <N>     Set minimum token frequency threshold for bulk ingestion (default: 3)\n"
-				<< "  --target-loss <L>   Set target stopping loss (default: 2.8, range: 1.5 - 3.0)\n"
+				<< "  --min-count <N>     Set minimum token frequency threshold for bulk ingestion (default: "
+				<< config::default_min_frequency << ")\n"
+				<< "  --target-loss <L>   Set target stopping loss (default: "
+				<< config::default_target_stop_loss << ", range: 1.5 - 3.0)\n"
 				<< "  --archive           Automatically archive processed files after bulk training\n"
 				<< "  --purge             Automatically purge processed files after bulk training\n\n";
 			return 0;

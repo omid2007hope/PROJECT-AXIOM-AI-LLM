@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-constexpr int KV_PAGE_BLOCK_SIZE = 16;
+constexpr int KV_PAGE_BLOCK_SIZE = static_cast<int>(AXIOM_PAGED_BLOCK_SIZE);
 
 CUDA_API void launch_append_paged_kv(
 	const void* d_k,

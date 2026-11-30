@@ -64,6 +64,22 @@ CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 				    bool transpose_b,
 				    void* stream);
 
+CUDA_API bool multiply_transpose_left(const void* matrix_a,
+				      const void* matrix_b,
+				      float* matrix_c,
+				      int rows_out,
+				      int cols_out,
+				      int common_dim,
+				      void* stream);
+
+CUDA_API bool multiply_transpose_right(const void* matrix_a,
+				       const void* matrix_b,
+				       float* matrix_c,
+				       int rows_out,
+				       int cols_out,
+				       int common_dim,
+				       void* stream);
+
 CUDA_API bool fused_causal_attention(const void* query,
 				     const void* key,
 				     const void* value,

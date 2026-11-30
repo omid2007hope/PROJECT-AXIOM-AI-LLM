@@ -40,6 +40,7 @@ CUDA_API bool init_gpu_portion(GpuPortion* gpu, size_t max_batch_tokens, size_t 
 CUDA_API void upload_tokens_async(GpuPortion* gpu, int stream_idx, const uint32_t* h_pinned_tokens, size_t count);
 
 CUDA_API void synchronize_stream(GpuPortion* gpu, int buffer_index);
+CUDA_API bool wait_previous_step(const GpuPortion* gpu, int buffer_index);
 
 CUDA_API bool upload_ai_weights(const float* h_weights,
 				size_t weight_elements,

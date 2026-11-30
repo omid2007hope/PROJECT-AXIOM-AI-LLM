@@ -33,6 +33,7 @@ CUDA_API void free_gpu_activations(GpuActivations* gpu);
 
 CUDA_API bool allocate_gpu_embeddings(GpuEmbeddings* gpu_emb, size_t vocab_size,
 									  size_t embedding_dim);
+CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, uint32_t seed);
 CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb);
 
 

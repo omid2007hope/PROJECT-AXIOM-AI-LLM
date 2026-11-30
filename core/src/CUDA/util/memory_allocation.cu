@@ -31,6 +31,30 @@ __global__ static void float_to_bf16_array_kernel(const float* __restrict__ src,
 	}
 }
 
+__device__ __forceinline__ float uniform_hash_value(uint64_t index, uint32_t seed, float bound) {
+	uint64_t state = index + (static_cast<uint64_t>(seed) * 0x9E3779B97F4A7C15ULL) + 0xBF58476D1CE4E5B9ULL;
+	state = (state ^ (state >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	state = (state ^ (state >> 27)) * 0x94D049BB133111EBULL;
+	state = state ^ (state >> 31);
+	const float unit = static_cast<float>(state >> 40) * (1.0f / 16777216.0f);
+	return (unit * 2.0f - 1.0f) * bound;
+}
+
+__global__ static void initialize_uniform_weights(float* __restrict__ master_buffer,
+												  __nv_bfloat16* __restrict__ weight_buffer,
+												  size_t total_elements,
+												  size_t zero_prefix,
+												  float bound,
+												  uint32_t seed) {
+	const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+	for (size_t idx = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+		 idx < total_elements; idx += stride) {
+		const float value = (idx < zero_prefix) ? 0.0f : uniform_hash_value(idx, seed, bound);
+		master_buffer[idx] = value;
+		weight_buffer[idx] = __float2bfloat16(value);
+	}
+}
+
 extern "C" CUDA_API void free_gpu(GpuPortion* gpu) {
 	if (!gpu)
 		return;
@@ -193,40 +217,43 @@ extern "C" CUDA_API bool allocate_gpu_embeddings(GpuEmbeddings* gpu_emb, size_t 
 		return false;
 	}
 
-	// 4. Chaos initialization in [-1/sqrt(D), +1/sqrt(D)]
-	float bound = 1.0f / sqrtf(static_cast<float>(embedding_dim));
-	float* h_chaos = static_cast<float*>(malloc(total_elements * sizeof(float)));
-	if (!h_chaos) {
-		free_gpu_embeddings(gpu_emb);
-		return false;
-	}
-
-	std::mt19937 gen(1337);
-	std::uniform_real_distribution<float> dis(-bound, bound);
-	for (size_t i = 0; i < total_elements; ++i) {
-		h_chaos[i] = dis(gen);
-	}
-	std::fill(h_chaos, h_chaos + embedding_dim, 0.0f); // PAD row
-
-	bool copy_ok = CUDA_CHECK(cudaMemcpy(gpu_emb->d_table_master, h_chaos,
-										 total_elements * sizeof(float), cudaMemcpyHostToDevice));
-	free(h_chaos);
-	if (!copy_ok) {
-		free_gpu_embeddings(gpu_emb);
-		return false;
-	}
-
-	int threads = 256;
-	int blocks = static_cast<int>((total_elements + threads - 1) / threads);
-	float_to_bf16_array_kernel<<<blocks, threads>>>(
-		static_cast<const float*>(gpu_emb->d_table_master),
-		static_cast<__nv_bfloat16*>(gpu_emb->d_table), total_elements);
-	if (!CUDA_CHECK(cudaGetLastError()) || !CUDA_CHECK(cudaDeviceSynchronize())) {
+	// 4. Chaos initialization on GPU in [-1/sqrt(D), +1/sqrt(D)] with zero PAD row
+	if (!randomize_embedding_table(gpu_emb, 1337U)) {
 		free_gpu_embeddings(gpu_emb);
 		return false;
 	}
 
 	return true;
+}
+
+extern "C" CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, uint32_t seed) {
+	if (!embeddings || !embeddings->d_table_master || !embeddings->d_table ||
+		embeddings->vocab_size == 0 || embeddings->embedding_dim == 0) {
+		return false;
+	}
+
+	const size_t total_elements = embeddings->vocab_size * embeddings->embedding_dim;
+	const size_t float_bytes = total_elements * sizeof(float);
+	if (embeddings->d_m && !CUDA_CHECK(cudaMemset(embeddings->d_m, 0, float_bytes))) {
+		return false;
+	}
+	if (embeddings->d_v && !CUDA_CHECK(cudaMemset(embeddings->d_v, 0, float_bytes))) {
+		return false;
+	}
+
+	const float bound = 1.0f / sqrtf(static_cast<float>(embeddings->embedding_dim));
+	constexpr int threads = 256;
+	const size_t raw_blocks = (total_elements + threads - 1) / threads;
+	const int blocks = static_cast<int>(std::min<size_t>(raw_blocks, 4096U));
+	cudaGetLastError();
+	initialize_uniform_weights<<<blocks, threads>>>(
+		static_cast<float*>(embeddings->d_table_master),
+		static_cast<__nv_bfloat16*>(embeddings->d_table),
+		total_elements,
+		embeddings->embedding_dim /* PAD row 0 */,
+		bound,
+		seed);
+	return CUDA_CHECK(cudaGetLastError()) && CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 extern "C" CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb) {
@@ -354,6 +381,7 @@ extern "C" CUDA_API void free_gpu_activations(GpuActivations* gpu) {
 
 	gpu->loss_pending = false;
 	gpu->output_elements = 0;
+	gpu->norm_scale_capacity = 0;
 	gpu->vocab_elements = 0;
 	gpu->xform_seq_elements = 0;
 	gpu->xform_ffn_elements = 0;
@@ -396,9 +424,14 @@ extern "C" CUDA_API void* allocate_device_memory(size_t bytes) {
 	if (cudaMalloc(&ptr, bytes) == cudaSuccess) {
 		return ptr;
 	}
+	cudaGetLastError();
 	if (cudaMallocManaged(&ptr, bytes) == cudaSuccess) {
+		fprintf(stderr,
+				"[CUDA] Warning: cudaMalloc failed (%zu MiB); fell back to cudaMallocManaged.\n",
+				bytes >> 20);
 		return ptr;
 	}
+	cudaGetLastError();
 	return nullptr;
 }
 
@@ -445,8 +478,7 @@ extern "C" CUDA_API void destroy_cuda_stream(void* stream) {
 }
 
 extern "C" CUDA_API void sync_cuda_stream(void* stream) {
-	if (stream)
-		cudaStreamSynchronize(static_cast<cudaStream_t>(stream));
+	CUDA_CHECK(cudaStreamSynchronize(static_cast<cudaStream_t>(stream)));
 }
 
 extern "C" CUDA_API bool upload_device_buffer_async(void* dst, const void* src, size_t bytes,
@@ -474,23 +506,26 @@ extern "C" CUDA_API bool copy_device_buffer(void* dst, const void* src, size_t b
 }
 
 static bool init_weight_matrix(void** d_w, void** d_master, void** d_m, void** d_v, size_t elements,
-							   std::mt19937& gen, std::uniform_real_distribution<float>& dis) {
-	if (*d_w) {
-		cudaFree(*d_w);
-		*d_w = nullptr;
-	}
-	if (*d_master) {
-		cudaFree(*d_master);
-		*d_master = nullptr;
-	}
-	if (*d_m) {
-		cudaFree(*d_m);
-		*d_m = nullptr;
-	}
-	if (*d_v) {
-		cudaFree(*d_v);
-		*d_v = nullptr;
-	}
+							   float bound, uint32_t seed) {
+	auto release_partial = [&]() {
+		if (*d_w) {
+			cudaFree(*d_w);
+			*d_w = nullptr;
+		}
+		if (*d_master) {
+			cudaFree(*d_master);
+			*d_master = nullptr;
+		}
+		if (*d_m) {
+			cudaFree(*d_m);
+			*d_m = nullptr;
+		}
+		if (*d_v) {
+			cudaFree(*d_v);
+			*d_v = nullptr;
+		}
+	};
+	release_partial();
 
 	const size_t bf16_bytes = elements * sizeof(__nv_bfloat16);
 	const size_t float_bytes = elements * sizeof(float);
@@ -499,22 +534,22 @@ static bool init_weight_matrix(void** d_w, void** d_master, void** d_m, void** d
 		!CUDA_CHECK(cudaMalloc(d_m, float_bytes)) || !CUDA_CHECK(cudaMalloc(d_v, float_bytes)) ||
 		!CUDA_CHECK(cudaMemset(*d_m, 0, float_bytes)) ||
 		!CUDA_CHECK(cudaMemset(*d_v, 0, float_bytes))) {
+		release_partial();
 		return false;
 	}
 
-	std::vector<float> init_w(elements);
-	for (size_t i = 0; i < elements; ++i) {
-		init_w[i] = dis(gen);
-	}
-	if (!CUDA_CHECK(cudaMemcpy(*d_master, init_w.data(), float_bytes, cudaMemcpyHostToDevice))) {
+	constexpr int threads = 256;
+	const size_t raw_blocks = (elements + threads - 1) / threads;
+	const int blocks = static_cast<int>(std::min<size_t>(raw_blocks, 4096U));
+	cudaGetLastError();
+	initialize_uniform_weights<<<blocks, threads>>>(static_cast<float*>(*d_master),
+													static_cast<__nv_bfloat16*>(*d_w),
+													elements, 0U, bound, seed);
+	if (!CUDA_CHECK(cudaGetLastError())) {
+		release_partial();
 		return false;
 	}
-
-	int threads = 256;
-	int blocks = static_cast<int>((elements + threads - 1) / threads);
-	float_to_bf16_array_kernel<<<blocks, threads>>>(static_cast<const float*>(*d_master),
-													static_cast<__nv_bfloat16*>(*d_w), elements);
-	return CUDA_CHECK(cudaGetLastError());
+	return true;
 }
 
 extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu, size_t hidden_dim,
@@ -529,42 +564,33 @@ extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu, size_t hi
 	gpu->transformer_dim = hidden_dim;
 	gpu->transformer_ffn = feedforward_network_dimension;
 
-	std::mt19937 gen(transformer_randomizer_seed);
-
-
 	float residual_scale = (transformer_layer_count > 1)
 							   ? (1.0f / sqrtf(2.0f * static_cast<float>(transformer_layer_count)))
 							   : 1.0f;
 
 	float bound = 1.0f / sqrtf(static_cast<float>(hidden_dim));
-
-
 	float output_bound = bound * residual_scale;
-
 	float down_bound =
 		(1.0f / sqrtf(static_cast<float>(feedforward_network_dimension))) * residual_scale;
 
-	std::uniform_real_distribution<float> dis(-bound, bound);
-	std::uniform_real_distribution<float> output_distribution(-output_bound, output_bound);
-	std::uniform_real_distribution<float> down_distribution(-down_bound, down_bound);
-
 	const size_t dd_elems = hidden_dim * hidden_dim;
 	const size_t df_elems = hidden_dim * feedforward_network_dimension;
+	const uint32_t base_seed = transformer_randomizer_seed * 17U;
 
 	bool ok = init_weight_matrix(&gpu->d_query_weights, &gpu->d_query_master, &gpu->d_query_m,
-								 &gpu->d_query_v, dd_elems, gen, dis) &&
+								 &gpu->d_query_v, dd_elems, bound, base_seed + 1U) &&
 			  init_weight_matrix(&gpu->d_key_weights, &gpu->d_key_master, &gpu->d_key_m,
-								 &gpu->d_key_v, dd_elems, gen, dis) &&
+								 &gpu->d_key_v, dd_elems, bound, base_seed + 2U) &&
 			  init_weight_matrix(&gpu->d_value_weights, &gpu->d_value_master, &gpu->d_value_m,
-								 &gpu->d_value_v, dd_elems, gen, dis) &&
+								 &gpu->d_value_v, dd_elems, bound, base_seed + 3U) &&
 			  init_weight_matrix(&gpu->d_output_weights, &gpu->d_output_master, &gpu->d_output_m,
-								 &gpu->d_output_v, dd_elems, gen, output_distribution) &&
+								 &gpu->d_output_v, dd_elems, output_bound, base_seed + 4U) &&
 			  init_weight_matrix(&gpu->d_gate_weights, &gpu->d_gate_master, &gpu->d_gate_m,
-								 &gpu->d_gate_v, df_elems, gen, dis) &&
+								 &gpu->d_gate_v, df_elems, bound, base_seed + 5U) &&
 			  init_weight_matrix(&gpu->d_up_weights, &gpu->d_up_master, &gpu->d_up_m, &gpu->d_up_v,
-								 df_elems, gen, dis) &&
+								 df_elems, bound, base_seed + 6U) &&
 			  init_weight_matrix(&gpu->d_down_weights, &gpu->d_down_master, &gpu->d_down_m,
-								 &gpu->d_down_v, df_elems, gen, down_distribution);
+								 &gpu->d_down_v, df_elems, down_bound, base_seed + 7U);
 
 	return ok && CUDA_CHECK(cudaDeviceSynchronize());
 }
@@ -583,19 +609,17 @@ extern "C" CUDA_API bool allocate_expert_weights(GpuWeights* gpu, size_t hidden_
 	size_t router_elements = hidden_dim * num_experts;
 	size_t ffn_expert_elements = num_experts * hidden_dim * feedforward_network_dimension;
 
-	std::mt19937 gen(1337);
 	float bound = 1.0f / sqrtf(static_cast<float>(hidden_dim));
-	std::uniform_real_distribution<float> dis(-bound, bound);
 
 	bool ok =
 		init_weight_matrix(&gpu->d_router_weights, &gpu->d_router_master, &gpu->d_router_m,
-						   &gpu->d_router_v, router_elements, gen, dis) &&
+						   &gpu->d_router_v, router_elements, bound, 1337U) &&
 		init_weight_matrix(&gpu->d_expert_gate, &gpu->d_expert_gate_master, &gpu->d_expert_gate_m,
-						   &gpu->d_expert_gate_v, ffn_expert_elements, gen, dis) &&
+						   &gpu->d_expert_gate_v, ffn_expert_elements, bound, 1338U) &&
 		init_weight_matrix(&gpu->d_expert_up, &gpu->d_expert_up_master, &gpu->d_expert_up_m,
-						   &gpu->d_expert_up_v, ffn_expert_elements, gen, dis) &&
+						   &gpu->d_expert_up_v, ffn_expert_elements, bound, 1339U) &&
 		init_weight_matrix(&gpu->d_expert_down, &gpu->d_expert_down_master, &gpu->d_expert_down_m,
-						   &gpu->d_expert_down_v, ffn_expert_elements, gen, dis);
+						   &gpu->d_expert_down_v, ffn_expert_elements, bound, 1340U);
 
 	return ok && CUDA_CHECK(cudaDeviceSynchronize());
 }

@@ -112,7 +112,7 @@ struct Config
 	static constexpr uint64_t xform_magic = 0x5458464DU; // "TXFM"
 	static constexpr uint64_t xform_v2_magic = 0x54584632U; // "TXF2"
 	static constexpr uint32_t num_layers = static_cast<uint32_t>(axiom::TRANSFORMER_LAYER_COUNT); // 24
-	static constexpr float rms_norm_eps = 1e-6f;
+	static constexpr float rms_norm_eps = axiom::NORM_EPSILON;
 	static constexpr float rope_theta = AXIOM_ROPE_THETA;
 	static constexpr uint32_t max_seq_len_cap =
 	    static_cast<uint32_t>(axiom::PAGED_TOTAL_BLOCKS * axiom::PAGED_BLOCK_SIZE); // 32768U

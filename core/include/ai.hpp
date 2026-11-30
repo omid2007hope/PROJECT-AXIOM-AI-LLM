@@ -33,6 +33,14 @@
 class Parser;
 struct Input;
 
+struct TransformerLayout
+{
+	size_t model_dimension = 0;
+	size_t head_count = 0;
+	size_t feedforward_dimension = 0;
+	size_t layer_count = 0;
+};
+
 class AI
 {
 private:
@@ -48,9 +56,6 @@ private:
 
 	// Copies the last forward pass output and the GPU-argmax token to the host
 	bool read_prediction(std::vector<float>& output_prediction);
-
-	// Ensures per-layer input snapshots match the active sequence buffer byte size
-	bool ensure_layer_inputs(size_t bytes);
 
 public:
 	AI(const AI&) = delete;
@@ -84,10 +89,6 @@ public:
 	// Multi-Layered Transformer
 	std::vector<GpuWeights> layer_weights;
 	std::vector<GpuActivations> layer_activations;
-
-	// Transformer Memory Allocation
-	std::vector<void*> layer_inputs;
-	size_t layer_input_bytes = 0;
 
 	// ***********************
 
@@ -125,8 +126,11 @@ public:
 	void release_legacy_weights();
 
 	// Allocate or release training embedding table on demand
-	bool ensure_training_embeddings();
+	bool ensure_training_embeddings(bool populate_host = true);
 	void release_training_embeddings();
+
+	// Canonical transformer dimensions shared across training, validation, and inference
+	TransformerLayout resolve_transformer_layout() const noexcept;
 
 	// Free mmap GQA inference arena, activation buffers, and KV cache
 	void release_inference_model();

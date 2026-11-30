@@ -197,6 +197,7 @@ extern "C"
 
 		// Milestone 3: Discrete Autoregressive Token Classification
 		void* d_inv_rms = nullptr; // device ptr to float (RMS normalization factor)
+		size_t norm_scale_capacity = 0; // capacity of d_inv_rms in float elements
 		void* d_probs = nullptr;   // device ptr to float (Softmax probability distribution)
 		size_t vocab_elements = 0; // capacity of d_probs
 		void* d_pred_id = nullptr; // device ptr to uint32_t (GPU Argmax winning token ID)

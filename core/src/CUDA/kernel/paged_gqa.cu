@@ -55,69 +55,98 @@ __global__ void paged_gqa_decode_kernel(
 	int head_dim,
 	float scale
 ) {
-	if (seq_len <= 0) return;
-	extern __shared__ float s_logits[];
-	int q_head    = blockIdx.x;
-	int tid       = threadIdx.x;
-	int gqa_ratio = num_q_heads / num_kv_heads;
-	int kv_head   = q_head / gqa_ratio;
+	if (seq_len <= 0 || head_dim <= 0 || head_dim > 256) return;
 
-	const __nv_bfloat16* q_vec = d_q + q_head * head_dim;
+	constexpr int warps_per_block = 4;
+	__shared__ float shared_query[256];
+	__shared__ float shared_warp_max[warps_per_block];
+	__shared__ float shared_warp_sum[warps_per_block];
+	__shared__ float shared_warp_out[warps_per_block][256];
 
-	float local_max = -1e30f;
-	for (int t = tid; t < seq_len; t += blockDim.x) {
-		int phys_block = d_block_table[t / KV_PAGE_BLOCK_SIZE];
-		int offset     = t % KV_PAGE_BLOCK_SIZE;
-		const __nv_bfloat16* k_vec = d_k_cache + ((static_cast<size_t>(phys_block) * KV_PAGE_BLOCK_SIZE + offset) * num_kv_heads + kv_head) * head_dim;
+	const int q_head    = blockIdx.x;
+	const int tid       = threadIdx.x;
+	const int warp_id   = tid >> 5;
+	const int lane      = tid & 31;
+	const int gqa_ratio = num_q_heads / num_kv_heads;
+	const int kv_head   = q_head / gqa_ratio;
+
+	const __nv_bfloat16* q_vec = d_q + static_cast<size_t>(q_head) * head_dim;
+	for (int d = tid; d < head_dim; d += blockDim.x) {
+		shared_query[d] = __bfloat162float(q_vec[d]);
+	}
+	__syncthreads();
+
+	float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+	float warp_max = -1e30f;
+	float warp_sum = 0.0f;
+	const int num_chunks = (head_dim + 31) >> 5;
+
+	for (int t = warp_id; t < seq_len; t += warps_per_block) {
+		const int phys_block = d_block_table[t / KV_PAGE_BLOCK_SIZE];
+		const int offset     = t % KV_PAGE_BLOCK_SIZE;
+		const size_t kv_base = ((static_cast<size_t>(phys_block) * KV_PAGE_BLOCK_SIZE + offset) * num_kv_heads + kv_head) * head_dim;
+		const __nv_bfloat16* k_vec = d_k_cache + kv_base;
+		const __nv_bfloat16* v_vec = d_v_cache + kv_base;
 
 		float dot = 0.0f;
-		for (int d = 0; d < head_dim; ++d) {
-			dot += __bfloat162float(q_vec[d]) * __bfloat162float(k_vec[d]);
+		for (int c = 0; c < num_chunks; ++c) {
+			const int d = c * 32 + lane;
+			if (d < head_dim) {
+				dot += shared_query[d] * __bfloat162float(k_vec[d]);
+			}
 		}
-		float score = dot * scale;
-		s_logits[t] = score;
-		if (score > local_max) local_max = score;
-	}
-
-	__shared__ float s_reduce[256];
-	s_reduce[tid] = local_max;
-	__syncthreads();
-	for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
-		if (tid < s && s_reduce[tid + s] > s_reduce[tid]) {
-			s_reduce[tid] = s_reduce[tid + s];
+		#pragma unroll
+		for (int sh = 16; sh > 0; sh >>= 1) {
+			dot += __shfl_xor_sync(0xffffffff, dot, sh);
 		}
-		__syncthreads();
-	}
-	float max_score = s_reduce[0];
 
-	float local_sum = 0.0f;
-	for (int t = tid; t < seq_len; t += blockDim.x) {
-		float p = expf(s_logits[t] - max_score);
-		s_logits[t] = p;
-		local_sum += p;
-	}
-	s_reduce[tid] = local_sum;
-	__syncthreads();
-	for (int s = blockDim.x >> 1; s > 0; s >>= 1) {
-		if (tid < s) s_reduce[tid] += s_reduce[tid + s];
-		__syncthreads();
-	}
-	float inv_sum = 1.0f / (s_reduce[0] + 1e-8f);
+		const float score    = dot * scale;
+		const float new_max  = fmaxf(warp_max, score);
+		const float exp_prev = (warp_sum > 0.0f) ? expf(warp_max - new_max) : 0.0f;
+		const float exp_curr = expf(score - new_max);
+		warp_sum = warp_sum * exp_prev + exp_curr;
+		warp_max = new_max;
 
-	for (int t = tid; t < seq_len; t += blockDim.x) {
-		s_logits[t] *= inv_sum;
+		for (int c = 0; c < num_chunks; ++c) {
+			const int d = c * 32 + lane;
+			if (d < head_dim) {
+				acc[c] = acc[c] * exp_prev + exp_curr * __bfloat162float(v_vec[d]);
+			}
+		}
+	}
+
+	if (lane == 0) {
+		shared_warp_max[warp_id] = warp_max;
+		shared_warp_sum[warp_id] = warp_sum;
+	}
+	for (int c = 0; c < num_chunks; ++c) {
+		const int d = c * 32 + lane;
+		if (d < head_dim) {
+			shared_warp_out[warp_id][d] = acc[c];
+		}
 	}
 	__syncthreads();
 
 	for (int d = tid; d < head_dim; d += blockDim.x) {
-		float acc = 0.0f;
-		for (int t = 0; t < seq_len; ++t) {
-			int phys_block = d_block_table[t / KV_PAGE_BLOCK_SIZE];
-			int offset     = t % KV_PAGE_BLOCK_SIZE;
-			const __nv_bfloat16* v_vec = d_v_cache + ((static_cast<size_t>(phys_block) * KV_PAGE_BLOCK_SIZE + offset) * num_kv_heads + kv_head) * head_dim;
-			acc += s_logits[t] * __bfloat162float(v_vec[d]);
+		float global_max = -1e30f;
+		#pragma unroll
+		for (int w = 0; w < warps_per_block; ++w) {
+			if (shared_warp_sum[w] > 0.0f && shared_warp_max[w] > global_max) {
+				global_max = shared_warp_max[w];
+			}
 		}
-		d_attn_out[q_head * head_dim + d] = __float2bfloat16(acc);
+		float total_sum = 0.0f;
+		float merged = 0.0f;
+		#pragma unroll
+		for (int w = 0; w < warps_per_block; ++w) {
+			if (shared_warp_sum[w] > 0.0f) {
+				const float factor = expf(shared_warp_max[w] - global_max);
+				total_sum += shared_warp_sum[w] * factor;
+				merged += shared_warp_out[w][d] * factor;
+			}
+		}
+		d_attn_out[static_cast<size_t>(q_head) * head_dim + d] =
+			__float2bfloat16(merged / (total_sum + 1e-8f));
 	}
 }
 
@@ -225,16 +254,9 @@ extern "C" CUDA_API void launch_paged_gqa_decode(
 	float scale,
 	void* stream
 ) {
-	if (seq_len <= 0) return;
-	static bool smem_configured = false;
-	if (!smem_configured) {
-		cudaFuncSetAttribute(paged_gqa_decode_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, 98304);
-		smem_configured = true;
-	}
-	if (seq_len > 24000) seq_len = 24000;
-	size_t smem_bytes = static_cast<size_t>(seq_len) * sizeof(float);
-	if (smem_bytes < sizeof(float)) smem_bytes = sizeof(float);
-	paged_gqa_decode_kernel<<<num_q_heads, 128, smem_bytes, static_cast<cudaStream_t>(stream)>>>(
+	if (seq_len <= 0 || num_q_heads <= 0 || num_kv_heads <= 0 || head_dim <= 0 || head_dim > 256)
+		return;
+	paged_gqa_decode_kernel<<<num_q_heads, 128, 0, static_cast<cudaStream_t>(stream)>>>(
 		static_cast<const __nv_bfloat16*>(d_q),
 		static_cast<const __nv_bfloat16*>(d_k_cache),
 		static_cast<const __nv_bfloat16*>(d_v_cache),
