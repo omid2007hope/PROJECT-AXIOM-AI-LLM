@@ -29,6 +29,7 @@ Isolate the forward and backward pass - feed then fake false emmbeding data - ch
 
 #include "../../../include/shared_params.h"
 #include "../../../src/CUDA/gpu/download.cuh"
+#include "../../../src/CUDA/gpu/upload.cuh"
 #include "../../../src/CUDA/kernel/backward_pass.cuh"
 #include "../../../src/CUDA/kernel/forward_pass.cuh"
 #include "../../../src/CUDA/kernel/swiglu.cuh"
@@ -81,6 +82,12 @@ struct TestGpuEmbeddings {
 
 	void* d_m = nullptr;
 	void* d_v = nullptr;
+
+	void* final_scale = nullptr;
+	void* final_scale_master = nullptr;
+	void* final_moment_first = nullptr;
+	void* final_moment_second = nullptr;
+	void* final_scale_gradient = nullptr;
 
 	float temperature = 1.0f;
 };
@@ -136,6 +143,25 @@ struct TestGpuWeights {
 	size_t transformer_dim = 0;
 	size_t transformer_ffn = 0;
 
+	void* attention_scale = nullptr;
+	void* attention_scale_master = nullptr;
+	void* attention_moment_first = nullptr;
+	void* attention_moment_second = nullptr;
+	void* feedforward_scale = nullptr;
+	void* feedforward_scale_master = nullptr;
+	void* feedforward_moment_first = nullptr;
+	void* feedforward_moment_second = nullptr;
+
+	void* query_gradient = nullptr;
+	void* key_gradient = nullptr;
+	void* value_gradient = nullptr;
+	void* output_gradient = nullptr;
+	void* gate_gradient = nullptr;
+	void* up_gradient = nullptr;
+	void* down_gradient = nullptr;
+	void* attention_scale_gradient = nullptr;
+	void* feedforward_scale_gradient = nullptr;
+
 	bool enable_moe = false;
 	size_t expert_count = 0;
 	void* d_router_weights = nullptr;
@@ -157,6 +183,11 @@ struct TestGpuWeights {
 	void* d_expert_up_v = nullptr;
 	void* d_expert_down_m = nullptr;
 	void* d_expert_down_v = nullptr;
+
+	void* router_gradient = nullptr;
+	void* expert_gate_gradient = nullptr;
+	void* expert_up_gradient = nullptr;
+	void* expert_down_gradient = nullptr;
 };
 
 struct TestGpuActivations {
@@ -199,6 +230,8 @@ struct TestGpuActivations {
 	void* d_weight_first = nullptr;
 	void* d_weight_second = nullptr;
 	void* d_expert_histogram = nullptr;
+	size_t expert_sequence_capacity = 0;
+	size_t expert_count_capacity = 0;
 
 	void* d_seq_logits = nullptr;
 	size_t logits_capacity = 0;
@@ -208,6 +241,9 @@ struct TestGpuActivations {
 	size_t grad_table_capacity = 0;
 	void* d_bwd_scratch = nullptr;
 	size_t bwd_scratch_bytes = 0;
+	void* gradient_norm_squared = nullptr;
+	void* active_step_counter = nullptr;
+	void* active_learning_rate = nullptr;
 };
 
 // Compile-time ABI parity checks against gpu_types.cuh
@@ -363,7 +399,7 @@ static uint32_t* test_alloc_token_ids(size_t count, uint32_t start_id, uint32_t 
 	std::vector<uint32_t> host(count);
 	for (size_t i = 0; i < count; ++i) {
 		uint32_t id = (start_id + static_cast<uint32_t>(i)) % vocab_sz;
-		host[i] = (id == 0) ? 1u : id; // Keep token IDs non-PAD
+		host[i] = (id < 2u) ? 2u : id; // Keep token IDs non-PAD (0) and non-UNK (1)
 	}
 	uint32_t* ptr = nullptr;
 	check_cuda_or_abort(cudaMalloc(&ptr, count * sizeof(uint32_t)), "cudaMalloc(token_ids)");
@@ -472,6 +508,22 @@ const bool test_use_adamw = true;
 const bool test_scatter_embeddings = true;
 const float test_learning_rate = 0.0003f;
 
+static void test_alloc_paired_fill(size_t count, float fill_val, void** out_bf16, void** out_f32) {
+	check_cuda_or_abort(cudaMalloc(out_bf16, count * sizeof(__nv_bfloat16)),
+						"cudaMalloc(scale_bf16)");
+	check_cuda_or_abort(cudaMalloc(out_f32, count * sizeof(float)), "cudaMalloc(scale_f32)");
+	std::vector<__nv_bfloat16> h_bf16(count, __float2bfloat16(fill_val));
+	std::vector<float> h_f32(count, fill_val);
+	check_cuda_or_abort(cudaMemcpy(*out_bf16, h_bf16.data(), count * sizeof(__nv_bfloat16),
+								   cudaMemcpyHostToDevice),
+						"cudaMemcpy(scale_bf16)");
+	check_cuda_or_abort(cudaMemcpy(*out_f32, h_f32.data(), count * sizeof(float),
+								   cudaMemcpyHostToDevice),
+						"cudaMemcpy(scale_f32)");
+	test_registry().device_ptrs.push_back(*out_bf16);
+	test_registry().device_ptrs.push_back(*out_f32);
+}
+
 // Populated const test struct instances (created first so closed-loop pointers can alias them)
 static TestGpuEmbeddings make_test_gpu_embeddings() {
 	TestGpuEmbeddings e;
@@ -484,6 +536,10 @@ static TestGpuEmbeddings make_test_gpu_embeddings() {
 	e.active_vocab_size = test_vocab_size;
 	e.d_m = test_alloc_zero(elems * sizeof(float));
 	e.d_v = test_alloc_zero(elems * sizeof(float));
+	test_alloc_paired_fill(test_embedding_dim, 1.0f, &e.final_scale, &e.final_scale_master);
+	e.final_moment_first = test_alloc_zero(test_embedding_dim * sizeof(float));
+	e.final_moment_second = test_alloc_zero(test_embedding_dim * sizeof(float));
+	e.final_scale_gradient = test_alloc_zero(test_embedding_dim * sizeof(float));
 	e.temperature = 1.0f;
 	return e;
 }
@@ -536,6 +592,15 @@ static TestGpuWeights make_test_gpu_weights() {
 		w.d_up_v = test_alloc_zero(ffn_elems * sizeof(float));
 		w.d_down_m = test_alloc_zero(ffn_elems * sizeof(float));
 		w.d_down_v = test_alloc_zero(ffn_elems * sizeof(float));
+
+		test_alloc_paired_fill(test_embedding_dim, 1.0f, &w.attention_scale,
+				       &w.attention_scale_master);
+		w.attention_moment_first = test_alloc_zero(test_embedding_dim * sizeof(float));
+		w.attention_moment_second = test_alloc_zero(test_embedding_dim * sizeof(float));
+		test_alloc_paired_fill(test_embedding_dim, 1.0f, &w.feedforward_scale,
+				       &w.feedforward_scale_master);
+		w.feedforward_moment_first = test_alloc_zero(test_embedding_dim * sizeof(float));
+		w.feedforward_moment_second = test_alloc_zero(test_embedding_dim * sizeof(float));
 	}
 
 	w.transformer_dim = test_embedding_dim;
@@ -894,7 +959,172 @@ static bool read_and_reset_telemetry(float out_telemetry[telemetry_slot_count]) 
 	return true;
 }
 
+static bool verify_multilayer_finite_diff() {
+	constexpr size_t check_vocab = 64;
+	constexpr size_t check_seq = 8;
+	constexpr size_t check_dim = 32;
+	constexpr size_t check_heads = 2;
+	constexpr size_t check_ffn = 64;
+	constexpr size_t check_layers = 2;
+	constexpr size_t check_input_dim = check_seq * check_dim;
+
+	GpuPortion p {};
+	GpuEmbeddings emb {};
+	GpuWeights layers[check_layers] = {};
+	GpuActivations layer_acts[check_layers] = {};
+	GpuActivations readout_act {};
+	void* layer_inputs[check_layers] = {nullptr, nullptr};
+
+	auto cleanup = [&]() {
+		for (size_t l = 0; l < check_layers; ++l) {
+			if (layer_inputs[l]) {
+				cudaFree(layer_inputs[l]);
+			}
+			free_gpu_weights(&layers[l]);
+			free_gpu_activations(&layer_acts[l]);
+		}
+		free_gpu_activations(&readout_act);
+		free_gpu_embeddings(&emb);
+		free_gpu(&p);
+	};
+
+	if (!allocate_gpu_embeddings(&emb, check_vocab, check_dim)) {
+		cleanup();
+		return false;
+	}
+	for (size_t l = 0; l < check_layers; ++l) {
+		if (!allocate_transformer_weights(&layers[l], check_dim, check_ffn, check_layers,
+						  101u + static_cast<uint32_t>(l))) {
+			cleanup();
+			return false;
+		}
+		if (cudaMalloc(&layer_inputs[l], check_input_dim * sizeof(__nv_bfloat16)) != cudaSuccess) {
+			cleanup();
+			return false;
+		}
+	}
+
+	const uint32_t token_ids[check_seq] = {2, 5, 9, 14, 19, 23, 31, 40};
+	const uint32_t target_id = 45;
+	std::vector<__nv_bfloat16> target_buf(check_dim, __float2bfloat16(0.0f));
+	std::memcpy(target_buf.data(), &target_id, sizeof(uint32_t));
+	if (!upload_tokens_to_gpu(token_ids, check_seq, target_buf.data(), check_dim, &p, 0) ||
+	    !forward_pass_with_embeddings(&p, &emb, &layers[0], &readout_act, check_input_dim,
+					  check_dim, 0, true, false)) {
+		std::cerr << "[RED FLAG] 2-layer finite-difference initial upload/alloc failed\n";
+		cleanup();
+		return false;
+	}
+
+	auto run_eval = [&](double& out_loss) -> bool {
+		launch_gather_embeddings_batched(static_cast<const uint32_t*>(p.d_token_ids[0]),
+						 emb.d_table, p.d_context_window[0],
+						 static_cast<uint32_t>(check_seq),
+						 static_cast<uint32_t>(check_dim),
+						 static_cast<uint32_t>(check_vocab), p.stream[0]);
+		for (size_t l = 0; l < check_layers; ++l) {
+			cudaMemcpyAsync(layer_inputs[l], p.d_context_window[0],
+					check_input_dim * sizeof(__nv_bfloat16),
+					cudaMemcpyDeviceToDevice, static_cast<cudaStream_t>(p.stream[0]));
+			if (!transformer_forward_block(p.d_context_window[0], &layers[l], &layer_acts[l],
+						       check_seq, check_dim, check_heads, check_ffn,
+						       p.stream[0])) {
+				return false;
+			}
+		}
+		if (!forward_pass_with_embeddings(&p, &emb, &layers[0], &readout_act, check_input_dim,
+						  check_dim, 0, false, false)) {
+			return false;
+		}
+		return evaluate_sequence_loss(&p, &emb, &readout_act, check_seq, check_dim, 0, &out_loss);
+	};
+
+	double base_loss = 0.0;
+	if (!run_eval(base_loss)) {
+		std::cerr << "[RED FLAG] 2-layer finite-difference forward eval failed\n";
+		cleanup();
+		return false;
+	}
+
+	// Accumulate analytical gradients without mutating weights
+	if (!backward_pass_with_embeddings(&p, &emb, &layers[0], &readout_act, check_input_dim,
+					   check_dim, 0.0f, 0, true, true, true, false, 1.0f)) {
+		std::cerr << "[RED FLAG] 2-layer finite-difference backward readout failed\n";
+		cleanup();
+		return false;
+	}
+	for (size_t idx = check_layers; idx-- > 0;) {
+		if (!transformer_backward_block(p.d_dx[0], p.d_dx[0], layer_inputs[idx],
+						&layers[idx], &layer_acts[idx], check_seq, check_dim,
+						check_heads, check_ffn, 0.0f, p.stream[0], false,
+						&layer_acts[0], true, true, 1.0f)) {
+			std::cerr << "[RED FLAG] 2-layer finite-difference backward block failed\n";
+			cleanup();
+			return false;
+		}
+	}
+	cudaStreamSynchronize(static_cast<cudaStream_t>(p.stream[0]));
+
+	// Pick largest-magnitude analytical gradient entry in layer 0 W_q for high SNR finite-diff check
+	const size_t w_elems = check_dim * check_dim;
+	std::vector<float> h_grad_q(w_elems, 0.0f);
+	if (!layers[0].query_gradient ||
+	    cudaMemcpy(h_grad_q.data(), layers[0].query_gradient, w_elems * sizeof(float),
+		       cudaMemcpyDeviceToHost) != cudaSuccess) {
+		std::cerr << "[RED FLAG] 2-layer finite-difference query_gradient read failed\n";
+		cleanup();
+		return false;
+	}
+	size_t max_idx = 0;
+	float max_abs = 0.0f;
+	for (size_t i = 0; i < w_elems; ++i) {
+		if (std::isfinite(h_grad_q[i]) && std::abs(h_grad_q[i]) > max_abs) {
+			max_abs = std::abs(h_grad_q[i]);
+			max_idx = i;
+		}
+	}
+	const float analytical = h_grad_q[max_idx];
+
+	__nv_bfloat16 orig_bf16 = __float2bfloat16(0.0f);
+	cudaMemcpy(&orig_bf16, static_cast<__nv_bfloat16*>(layers[0].d_query_weights) + max_idx,
+		   sizeof(__nv_bfloat16), cudaMemcpyDeviceToHost);
+	const float orig_val = __bfloat162float(orig_bf16);
+	const float eps = 0.03125f; // exact power-of-two step to minimize BF16 rounding noise
+	const __nv_bfloat16 plus_bf = __float2bfloat16(orig_val + eps);
+	const __nv_bfloat16 minus_bf = __float2bfloat16(orig_val - eps);
+	const double actual_span = static_cast<double>(__bfloat162float(plus_bf)) -
+				   static_cast<double>(__bfloat162float(minus_bf));
+
+	double loss_plus = 0.0, loss_minus = 0.0;
+	cudaMemcpy(static_cast<__nv_bfloat16*>(layers[0].d_query_weights) + max_idx, &plus_bf,
+		   sizeof(__nv_bfloat16), cudaMemcpyHostToDevice);
+	bool ok_plus = run_eval(loss_plus);
+	cudaMemcpy(static_cast<__nv_bfloat16*>(layers[0].d_query_weights) + max_idx, &minus_bf,
+		   sizeof(__nv_bfloat16), cudaMemcpyHostToDevice);
+	bool ok_minus = run_eval(loss_minus);
+	cleanup();
+
+	if (!ok_plus || !ok_minus || actual_span <= 0.0 || max_abs < 1e-6f) {
+		std::cerr << "[RED FLAG] 2-layer finite-difference check failed setup\n";
+		return false;
+	}
+	const double numeric = (loss_plus - loss_minus) / actual_span;
+	const double rel_err = std::abs(numeric - static_cast<double>(analytical)) /
+			       std::max(1e-4, std::max(std::abs(numeric), std::abs(static_cast<double>(analytical))));
+	const bool same_sign = (numeric * static_cast<double>(analytical) > 0.0);
+	std::cout << "[GRAD CHECK] 2-layer W_q[" << max_idx << "] analytical=" << analytical
+		  << " numeric=" << numeric << " rel_err=" << rel_err << "\n" << std::flush;
+	if (!same_sign || rel_err > 0.35) {
+		std::cerr << "[RED FLAG] 2-layer finite-difference gradient mismatch\n";
+		return false;
+	}
+	return true;
+}
+
 int main() {
+	if (!verify_multilayer_finite_diff()) {
+		return 1;
+	}
 	constexpr int total_steps = 3000;
 	constexpr int report_interval = 100;
 	constexpr int checkpoint_interval = 1000;
@@ -946,7 +1176,10 @@ int main() {
 			const float avg_loss = telemetry[telemetry_loss] / static_cast<float>(window_steps);
 			const float grad_l2 =
 				std::sqrt(telemetry[telemetry_gradient_square] / static_cast<float>(window_steps));
-			const float dead_out = telemetry[telemetry_dead_output];
+			const float dead_pct =
+				100.0f * telemetry[telemetry_dead_output] /
+				static_cast<float>(static_cast<double>(window_steps) *
+						   static_cast<double>(test_embedding_dim));
 			const float nonfinite = telemetry[telemetry_nonfinite];
 
 			if (step == 1) {
@@ -955,12 +1188,14 @@ int main() {
 
 			std::cout << "[step " << std::setw(4) << step << "] live loss: " << avg_loss
 					  << " | grad_l2=" << grad_l2 << " | pred_id=" << pred_id
-					  << " | dead_out=" << dead_out << " | nonfinite=" << nonfinite << "\n"
+					  << " | dead_pct=" << dead_pct << "% | nonfinite=" << nonfinite << "\n"
 					  << std::flush;
 
 			if (!std::isfinite(avg_loss) || !std::isfinite(grad_l2) || nonfinite > 0.0f ||
-				avg_loss <= 0.0f || grad_l2 <= 0.0f) {
-				red_flag_reason = "Non-finite, zero-loss, or zero-gradient telemetry detected";
+				avg_loss <= 0.0f || grad_l2 <= 0.0f || pred_id == 0u ||
+				pred_id >= test_vocab_size) {
+				red_flag_reason =
+					"Non-finite, zero-loss, zero-gradient, or invalid pred_id telemetry detected";
 				std::cerr << "[RED FLAG] " << red_flag_reason << " at step " << step << "\n";
 				all_healthy = false;
 				break;

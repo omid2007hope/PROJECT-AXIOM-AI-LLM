@@ -1069,7 +1069,7 @@ bool test_ai() {
 				surviving_view = parent.transpose_matrix(0, 1); // shape {3, 2}, non-contiguous
 			}
 			// Parent went out of scope; storage_owner must keep backing memory alive
-			std::vector<float> view_vals = surviving_view.impl()->read_float_values();
+			std::vector<float> view_vals = surviving_view.implementation->read_float_values();
 			test_check(view_vals.size() == 6 && view_vals[0] == 1.0f && view_vals[1] == 4.0f &&
 				   view_vals[2] == 2.0f && view_vals[5] == 6.0f,
 				   "Tensor zero-copy view survives after parent Tensor goes out of scope",

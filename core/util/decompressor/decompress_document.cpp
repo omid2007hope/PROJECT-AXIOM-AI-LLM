@@ -722,6 +722,7 @@ std::string DecompressDocument::decompress_pdf(const std::filesystem::path& file
 
 		const size_t declared_length = parse_direct_stream_length(dictionary);
 		size_t endstream_position = std::string::npos;
+		bool length_verified = false;
 		if (declared_length > 0 && data_start + declared_length <= length) {
 			size_t probe = data_start + declared_length;
 			while (probe < length &&
@@ -730,6 +731,7 @@ std::string DecompressDocument::decompress_pdf(const std::filesystem::path& file
 			}
 			if (probe + 9 <= length && raw.compare(probe, 9, "endstream") == 0) {
 				endstream_position = probe;
+				length_verified = true;
 			}
 		}
 		if (endstream_position == std::string::npos) {
@@ -741,10 +743,8 @@ std::string DecompressDocument::decompress_pdf(const std::filesystem::path& file
 
 		if (!is_image_dictionary(dictionary)) {
 			size_t data_end =
-				(declared_length > 0 && data_start + declared_length <= endstream_position)
-					? (data_start + declared_length)
-					: endstream_position;
-			if (declared_length == 0) {
+				length_verified ? (data_start + declared_length) : endstream_position;
+			if (!length_verified) {
 				if (data_end > data_start && raw[data_end - 1] == '\n') {
 					data_end--;
 				}

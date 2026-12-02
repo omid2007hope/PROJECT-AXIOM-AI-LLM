@@ -16,12 +16,19 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <iostream>
 #include <vector>
 
+#include "../../include/shared_params.h"
 #include "../../src/CUDA/gpu/download.cuh"
+#include "../../src/CUDA/gpu/upload.cuh"
 #include "../../src/CUDA/kernel/backward_pass.cuh"
+#include "../../src/CUDA/kernel/forward_pass.cuh"
+#include "../../src/CUDA/util/caching_allocator.cuh"
 #include "../../src/CUDA/util/gpu_types.cuh"
 #include "../../src/CUDA/util/memory_allocation.cuh"
 
@@ -94,7 +101,7 @@ static bool test_differential_loss_domains() {
 	const float expected_step_loss = 2.302585f; // Analytical -log(0.1)
 
 	GpuActivations activations = {};
-	cudaMalloc(&activations.d_loss, slot_bytes);
+	activations.d_loss = allocate_vram(slot_bytes, nullptr);
 	cudaMemset(activations.d_loss, 0, slot_bytes);
 
 	// ── 1. Failure Domain A: Kernel & Math Execution ──
@@ -174,18 +181,24 @@ static bool test_differential_loss_domains() {
 	return domain_a_valid && domain_b_valid && identity_valid && reset_valid;
 }
 
-// ─── Test 2: SwiGLU Backward Gradient Range Verification ─────────────────────
+// ─── Test 2: SwiGLU Backward Exact Analytical Parity ─────────────────────────
 static bool test_swiglu_gradient_bounds() {
-	std::cout << "[Test] SwiGLU Backward Gradient Range\n";
+	std::cout << "[Test] SwiGLU Backward Analytical Gradient Parity\n";
 
 	const size_t total_elements = 256;
-	const size_t byte_count_bf16 = total_elements * sizeof(uint16_t);
+	const size_t byte_count_bf16 = total_elements * sizeof(__nv_bfloat16);
 	const size_t byte_count_float = total_elements * sizeof(float);
 
-	// 1. Host Data Initialization
-	std::vector<uint16_t> host_grad(total_elements, 0x3F80); // 1.0f in bf16
-	std::vector<uint16_t> host_gate(total_elements, 0x3F00); // 0.5f in bf16
-	std::vector<uint16_t> host_up(total_elements, 0x3F00);	 // 0.5f in bf16
+	// 1. Varied positive and negative host inputs spanning non-linear regimes
+	std::vector<__nv_bfloat16> host_grad(total_elements);
+	std::vector<__nv_bfloat16> host_gate(total_elements);
+	std::vector<__nv_bfloat16> host_up(total_elements);
+	for (size_t i = 0; i < total_elements; ++i) {
+		float idx = static_cast<float>(static_cast<int>(i) - 128) / 32.0f;
+		host_grad[i] = __float2bfloat16(((i % 2 == 0) ? 0.75f : -0.5f) * (1.0f + 0.1f * (i % 5)));
+		host_gate[i] = __float2bfloat16(idx);
+		host_up[i] = __float2bfloat16(0.5f * std::cos(idx));
+	}
 
 	// 2. Device Memory Allocation
 	void* device_grad = nullptr;
@@ -229,11 +242,153 @@ static bool test_swiglu_gradient_bounds() {
 		return false;
 	}
 
-	// 7. Verify Tensor Ranges
-	bool gate_valid = check_tensor_bounds(host_result_gate, -10.0f, 10.0f, "Gate Gradient Tensor");
-	bool up_valid = check_tensor_bounds(host_result_up, -10.0f, 10.0f, "Up Gradient Tensor");
+	// 7. Verify element-by-element parity against analytical FP64 derivatives
+	float max_gate_err = 0.0f;
+	float max_up_err = 0.0f;
+	for (size_t i = 0; i < total_elements; ++i) {
+		double dy = static_cast<double>(__bfloat162float(host_grad[i]));
+		double g = static_cast<double>(__bfloat162float(host_gate[i]));
+		double u = static_cast<double>(__bfloat162float(host_up[i]));
+		double sig = 1.0 / (1.0 + std::exp(-g));
+		double silu = g * sig;
+		double expected_du = dy * silu;
+		double expected_dg = dy * u * (sig * (1.0 + g * (1.0 - sig)));
+		max_gate_err = std::max(max_gate_err, static_cast<float>(std::abs(host_result_gate[i] - expected_dg)));
+		max_up_err = std::max(max_up_err, static_cast<float>(std::abs(host_result_up[i] - expected_du)));
+	}
+
+	bool gate_valid = check_tensor_bounds(host_result_gate, -10.0f, 10.0f, "Gate Gradient Tensor") &&
+			  check_scalar_bounds(max_gate_err, 0.0f, 1e-3f, "Gate Analytical Max Error");
+	bool up_valid = check_tensor_bounds(host_result_up, -10.0f, 10.0f, "Up Gradient Tensor") &&
+			check_scalar_bounds(max_up_err, 0.0f, 1e-3f, "Up Analytical Max Error");
 
 	return gate_valid && up_valid;
+}
+
+// ─── Test 4: Real Cross-Entropy Forward & Backward CPU Reference Parity ──────
+static bool test_cross_entropy_forward_backward() {
+	std::cout << "[Test] Cross-Entropy Forward/Backward Parity + <PAD>/<UNK> Masking\n";
+
+	const size_t vocab_size = 64;
+	const size_t hidden_dim = 16;
+	const size_t seq_len = 8;
+	const size_t input_dim = seq_len * hidden_dim;
+
+	GpuPortion portion {};
+	GpuEmbeddings embeddings {};
+	GpuWeights weights {};
+	GpuActivations activations {};
+
+	if (!allocate_gpu_embeddings(&embeddings, vocab_size, hidden_dim) ||
+	    !allocate_transformer_weights(&weights, hidden_dim, hidden_dim * 2, 1, 42)) {
+		std::cerr << COLOR_RED << "  [FAIL] GPU allocation failed" << COLOR_RESET << "\n";
+		free_gpu_weights(&weights);
+		free_gpu_embeddings(&embeddings);
+		return false;
+	}
+
+	// Sequence includes <PAD>(0) and <UNK>(1) as targets at t=1 and t=2 (must be masked!)
+	const uint32_t token_ids[seq_len] = {2, 3, 0, 1, 4, 5, 6, 7};
+	const uint32_t final_target = 8;
+	std::vector<__nv_bfloat16> target_buf(hidden_dim, __float2bfloat16(0.0f));
+	std::memcpy(target_buf.data(), &final_target, sizeof(uint32_t));
+
+	bool ok = upload_tokens_to_gpu(token_ids, seq_len, target_buf.data(), hidden_dim, &portion, 0);
+	ok = ok && forward_pass_with_embeddings(&portion, &embeddings, &weights, &activations,
+						input_dim, hidden_dim, 0, true, false);
+	cudaDeviceSynchronize();
+
+	if (!ok) {
+		std::cerr << COLOR_RED << "  [FAIL] forward_pass_with_embeddings setup failed" << COLOR_RESET << "\n";
+		free_gpu(&portion);
+		free_gpu_weights(&weights);
+		free_gpu_activations(&activations);
+		free_gpu_embeddings(&embeddings);
+		return false;
+	}
+
+	// Download exact BF16 gathered hidden states and BF16 embedding table for FP64 reference
+	std::vector<__nv_bfloat16> h_hidden(seq_len * hidden_dim);
+	std::vector<__nv_bfloat16> h_table(vocab_size * hidden_dim);
+	cudaMemcpy(h_hidden.data(), portion.d_context_window[0], h_hidden.size() * sizeof(__nv_bfloat16),
+		   cudaMemcpyDeviceToHost);
+	cudaMemcpy(h_table.data(), embeddings.d_table, h_table.size() * sizeof(__nv_bfloat16),
+		   cudaMemcpyDeviceToHost);
+
+	double ref_loss_sum = 0.0;
+	size_t valid_targets = 0;
+	for (size_t t = 0; t < seq_len; ++t) {
+		uint32_t tgt = (t + 1 < seq_len) ? token_ids[t + 1] : final_target;
+		if (tgt == 0u || tgt == 1u || tgt >= vocab_size) {
+			continue; // Both <PAD> (0) and <UNK> (1) must be excluded from loss
+		}
+		double sum_sq = 0.0;
+		for (size_t d = 0; d < hidden_dim; ++d) {
+			double v = static_cast<double>(__bfloat162float(h_hidden[t * hidden_dim + d]));
+			sum_sq += v * v;
+		}
+		double inv_rms = 1.0 / std::sqrt(sum_sq / static_cast<double>(hidden_dim) +
+						 static_cast<double>(axiom::NORM_EPSILON));
+		std::vector<double> normed(hidden_dim);
+		for (size_t d = 0; d < hidden_dim; ++d) {
+			double v = static_cast<double>(__bfloat162float(h_hidden[t * hidden_dim + d]));
+			normed[d] = static_cast<double>(__bfloat162float(__float2bfloat16(static_cast<float>(v * inv_rms))));
+		}
+
+		// Compute logits for v in [1..V-1] (excluding <PAD>=0 from softmax!)
+		double max_logit = -1e30;
+		std::vector<double> logits(vocab_size, -1e30);
+		for (size_t v = 1; v < vocab_size; ++v) {
+			double dot = 0.0;
+			for (size_t d = 0; d < hidden_dim; ++d) {
+				dot += normed[d] * static_cast<double>(__bfloat162float(h_table[v * hidden_dim + d]));
+			}
+			logits[v] = dot;
+			max_logit = std::max(max_logit, dot);
+		}
+		double sum_exp = 0.0;
+		for (size_t v = 1; v < vocab_size; ++v) {
+			sum_exp += std::exp(logits[v] - max_logit);
+		}
+		double nll = -(logits[tgt] - max_logit - std::log(sum_exp));
+		ref_loss_sum += nll;
+		++valid_targets;
+	}
+	const double cpu_ref_loss = (valid_targets > 0) ? (ref_loss_sum / static_cast<double>(valid_targets)) : 0.0;
+
+	double eval_loss = -1.0;
+	bool eval_ok = evaluate_sequence_loss(&portion, &embeddings, &activations, seq_len, hidden_dim, 0, &eval_loss);
+
+	bool bwd_ok = backward_pass_with_embeddings(&portion, &embeddings, &weights, &activations,
+						    input_dim, hidden_dim, 0.001f, 0, true, true, false);
+	float telemetry[telemetry_slot_count] = {};
+	bool tel_ok = bwd_ok && download_telemetry(&activations, telemetry);
+	uint32_t pred_id = 0;
+	if (activations.d_pred_id) {
+		cudaMemcpy(&pred_id, activations.d_pred_id, sizeof(uint32_t), cudaMemcpyDeviceToHost);
+	}
+
+	free_gpu(&portion);
+	free_gpu_weights(&weights);
+	free_gpu_activations(&activations);
+	free_gpu_embeddings(&embeddings);
+
+	const float eval_diff = static_cast<float>(std::abs(eval_loss - cpu_ref_loss));
+	const float bwd_diff = static_cast<float>(std::abs(static_cast<double>(telemetry[telemetry_loss]) - cpu_ref_loss));
+	bool passed = eval_ok && tel_ok &&
+		      check_scalar_bounds(eval_diff, 0.0f, 0.02f, "evaluate_sequence_loss vs FP64 CPU CE") &&
+		      check_scalar_bounds(bwd_diff, 0.0f, 0.02f, "backward_pass_with_embeddings loss vs FP64 CPU CE") &&
+		      check_scalar_bounds(telemetry[telemetry_gradient_square], 1e-8f, 1e6f, "CE Backward Gradient L2^2") &&
+		      check_scalar_bounds(telemetry[telemetry_nonfinite], 0.0f, 0.0f, "CE Backward Non-Finite Count");
+	if (pred_id < 1u || pred_id >= vocab_size) {
+		std::cerr << COLOR_RED << "  [FAIL] Live d_pred_id out of [1, V-1]: " << pred_id
+			  << COLOR_RESET << "\n";
+		passed = false;
+	} else {
+		std::cout << COLOR_GREEN << "  [PASS] Live d_pred_id valid and non-PAD: " << pred_id
+			  << COLOR_RESET << "\n";
+	}
+	return passed;
 }
 
 // ─── Test 3: Multi-Step Telemetry Accumulation & Reduction ───────────────────
@@ -246,7 +401,7 @@ static bool test_telemetry_loss_bounds() {
 	const float expected_accumulated_sum = per_step_loss * static_cast<float>(step_count);
 
 	GpuActivations activations = {};
-	cudaMalloc(&activations.d_loss, slot_bytes);
+	activations.d_loss = allocate_vram(slot_bytes, nullptr);
 	cudaMemset(activations.d_loss, 0, slot_bytes);
 
 	// Simulate step_count training iterations accumulating into slot 0
@@ -321,6 +476,12 @@ int main() {
 	}
 
 	if (test_telemetry_loss_bounds()) {
+		++passed_tests;
+	} else {
+		++failed_tests;
+	}
+
+	if (test_cross_entropy_forward_backward()) {
 		++passed_tests;
 	} else {
 		++failed_tests;

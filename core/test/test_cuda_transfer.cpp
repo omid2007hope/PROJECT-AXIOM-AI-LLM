@@ -422,7 +422,9 @@ static void test_learnable_embeddings_and_adamw() {
 		token_ids[i] = static_cast<uint32_t>(10 + (i % 30));
 	}
 	std::vector<std::bfloat16_t> host_target(target_elements_y_total,
-						 static_cast<std::bfloat16_t>(1.0f));
+						 static_cast<std::bfloat16_t>(0.0f));
+	const uint32_t target_token_id = 42U;
+	std::memcpy(host_target.data(), &target_token_id, sizeof(uint32_t));
 	bool upload_tokens_success = upload_tokens_to_gpu(
 		token_ids.data(), num_tokens, host_target.data(), target_elements_y_total, &gpu, 0);
 	check(upload_tokens_success, "upload_tokens_to_gpu uploads 128 token IDs across PCIe");

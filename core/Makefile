@@ -63,9 +63,9 @@ DLL_OBJS         = $(DLL_SRCS:.cpp=.o)
 
 all: $(APP_TARGET) $(TEST_TARGET) $(TEST_LOSS_TARGET) $(TEST_FORWARD_BACKWARD_ISOLATION_TARGET) dll
 
-CUDA_OBJS = $(CUDA_SRCS:.cu=.cu.obj)
-CPU_DEPS  = $(APP_OBJS:.o=.d) $(TEST_SUITE_OBJS:.o=.d) $(TEST_MAIN_OBJ:.o=.d) src/axiom_c_api.d
-CUDA_DEPS = $(CUDA_OBJS:.obj=.d)
+CUDA_OBJS    = $(CUDA_SRCS:.cu=.cu.obj)
+CUDA_HEADERS = $(wildcard include/*.h $(CUDA_SRC_DIR)/*.cuh $(CUDA_SRC_DIR)/*/*.cuh)
+CPU_DEPS     = $(APP_OBJS:.o=.d) $(TEST_SUITE_OBJS:.o=.d) $(TEST_MAIN_OBJ:.o=.d) src/axiom_c_api.d
 
 # ─── Object compilation pattern rule ──────────────────────────────────────────
 %.o: %.cpp
@@ -75,8 +75,8 @@ $(TEST_MAIN_OBJ): $(SRC_DIR)/main.cpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -DAXIOM_TEST_RUNNER -c $< -o $@
 
-%.cu.obj: %.cu
-	$(NVCC) $(NVCCFLAGS) -MMD -MP -MT $@ -MF $(@:.obj=.d) -DBUILDING_CUDA_DLL -c $< -o $@
+%.cu.obj: %.cu $(CUDA_HEADERS)
+	$(NVCC) $(NVCCFLAGS) -DBUILDING_CUDA_DLL -c $< -o $@
 
 # ─── Compile CUDA sources into a single DLL ───────────────────────────────────
 # Build a shared library so MSVC's linker handles all MSVC-specific symbols.
@@ -113,11 +113,11 @@ $(TEST_FORWARD_BACKWARD_ISOLATION_TARGET): $(TEST_FORWARD_BACKWARD_ISOLATION_SRC
 
 # ─── Clean ────────────────────────────────────────────────────────────────────
 clean:
-	-rm -f $(APP_TARGET) $(TEST_TARGET) $(TEST_LOSS_TARGET) $(TEST_FORWARD_BACKWARD_ISOLATION_TARGET) $(CUDA_DLL) cuda_transfer.lib cuda_transfer.exp $(DLL_TARGET) ../build/axiom_core.dll *.o *.obj *.exp *.lib *.d *.tmp test_*.exe test_*.axiom corrupt_*.axiom weights.axiom vocab.axiom training/*.axiom training/*.tmp models/*.tmp database/*.bin database/*.axiom database/*.tmp database/models/*.axiom database/models/*.bin database/models/*.tmp ../database/*.bin ../database/*.axiom ../database/*.tmp ../database/models/*.axiom ../database/models/*.bin ../database/models/*.tmp build/*.o build/*.d build/*.dll $(APP_OBJS) $(TEST_SUITE_OBJS) $(CUDA_OBJS) $(CPU_DEPS) $(CUDA_DEPS) src/CUDA/*/*.cu.obj src/CUDA/*/*.cu.d
+	-rm -f $(APP_TARGET) $(TEST_TARGET) $(TEST_LOSS_TARGET) $(TEST_FORWARD_BACKWARD_ISOLATION_TARGET) $(CUDA_DLL) cuda_transfer.lib cuda_transfer.exp $(DLL_TARGET) ../build/axiom_core.dll *.o *.obj *.exp *.lib *.d *.tmp test_*.exe test_*.axiom corrupt_*.axiom weights.axiom vocab.axiom training/*.axiom training/*.tmp models/*.tmp database/*.bin database/*.axiom database/*.tmp database/models/*.axiom database/models/*.bin database/models/*.tmp ../database/*.bin ../database/*.axiom ../database/*.tmp ../database/models/*.axiom ../database/models/*.bin ../database/models/*.tmp build/*.o build/*.d build/*.dll $(APP_OBJS) $(TEST_SUITE_OBJS) $(CUDA_OBJS) $(CPU_DEPS) src/CUDA/*/*.cu.obj src/CUDA/*/*.cu.d
 
 # ─── Run tests ────────────────────────────────────────────────────────────────
 test: $(TEST_TARGET) $(TEST_LOSS_TARGET) $(TEST_FORWARD_BACKWARD_ISOLATION_TARGET)
 	./$(TEST_TARGET) --test
 	./$(TEST_LOSS_TARGET)
 
--include $(CPU_DEPS) $(CUDA_DEPS)
+-include $(CPU_DEPS)
