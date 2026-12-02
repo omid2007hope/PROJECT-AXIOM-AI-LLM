@@ -2628,28 +2628,24 @@ int main(int argc, char* argv[])
 	std::error_code dir_ec;
 
 	// Dedicated training directory (keeps training artifacts isolated from LLM models)
-	const std::filesystem::path training_dir = config::training_folder;
+	const std::filesystem::path training_dir = core_dir / config::training_folder;
 	std::filesystem::create_directories(training_dir, dir_ec);
 
 	// Dedicated model directory
-	const std::filesystem::path model_dir = config::models_folder;
-	std::filesystem::create_directories(model_dir, dir_ec)
+	const std::filesystem::path model_dir = core_dir / config::models_folder;
+	std::filesystem::create_directories(model_dir, dir_ec);
 
-	    // 1. LLM Model Paths (strictly used by Chat)
-	    const std::filesystem::path parent_models_dir =
-	        core_dir.parent_path() / config::models_folder;
+	// 1. LLM Model Paths (strictly used by Chat)
+	const std::filesystem::path parent_models_dir =
+	    core_dir.parent_path() / config::models_folder;
 	std::filesystem::path llm_weights_path = model_dir / config::llm_weights_file;
 	const std::vector<std::filesystem::path> llm_weights_candidates = {
 	    model_dir / config::llm_weights_file,
-	    std::filesystem::path("..") / model_dir / config::llm_weights_file,
 	    parent_models_dir / config::llm_weights_file,
 	    model_dir / config::llm_weights_3b_file,
-	    std::filesystem::path("..") / model_dir / config::llm_weights_3b_file,
 	    parent_models_dir / config::llm_weights_3b_file,
 	    training_dir / config::weights_file,
-	    std::filesystem::path("..") / training_dir / config::weights_file,
-	    model_dir / config::weights_file,
-	    std::filesystem::path("..") / model_dir / config::weights_file};
+	    model_dir / config::weights_file};
 	for (const auto& candidate : llm_weights_candidates)
 	{
 		if (std::filesystem::exists(candidate))
@@ -2666,12 +2662,9 @@ int main(int argc, char* argv[])
 	std::filesystem::path llm_vocab_path = model_dir / config::llm_vocab_file;
 	const std::vector<std::filesystem::path> llm_vocab_candidates = {
 	    model_dir / config::llm_vocab_file,
-	    std::filesystem::path("..") / model_dir / config::llm_vocab_file,
 	    parent_models_dir / config::llm_vocab_file,
 	    training_dir / config::vocab_file,
-	    std::filesystem::path("..") / training_dir / config::vocab_file,
-	    model_dir / config::vocab_file,
-	    std::filesystem::path("..") / model_dir / config::vocab_file};
+	    model_dir / config::vocab_file};
 	for (const auto& candidate : llm_vocab_candidates)
 	{
 		if (std::filesystem::exists(candidate))
