@@ -29,3 +29,5 @@ build/
 # Private & Confidential Knowledge (Strictly Excluded)
 We_Know/
 We_Know/**
+
+*.d
