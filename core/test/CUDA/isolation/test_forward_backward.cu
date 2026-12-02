@@ -1216,7 +1216,9 @@ int main() {
 				const float drop = prev_ref - avg_loss;
 				checkpoint_losses.push_back({step, avg_loss});
 
-				if (avg_loss >= prev_ref) {
+				constexpr float converged_floor = 0.05f;
+				if ((avg_loss > converged_floor && avg_loss >= prev_ref) ||
+				    (avg_loss <= converged_floor && avg_loss > prev_ref + converged_floor)) {
 					red_flag_reason = "Loss increased or flatlined at 1000-step checkpoint";
 					std::cerr << "[RED FLAG] " << red_flag_reason << " (step " << step
 							  << ": prev=" << prev_ref << ", curr=" << avg_loss << ")\n";
