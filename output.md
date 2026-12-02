@@ -452,3 +452,69 @@ Switching from word-level frequency filtering to **Byte-Level BPE (`16,384` toke
 ### 3. Ready for the Full 66-File Foundation Run
 
 Now that Byte-Level BPE (`16,384` vocab) and the 4-layer `2048d` architecture are proven end-to-end—and with `61.6 TFLOPs` (`91.0%` MFU) and `369.3 GB/s` (`85.5%` bus saturation) locked in—you are ready to restore all **66 files** into `asset_sample/` (~25M+ BPE tokens) and run a full 4-epoch pass to drop validation loss below **`2.2–2.5`**.
+
+That run is a genuine milestone. Here is my honest take on both the results and the two proposed items:
+
+### 1. On the Run Itself
+
+- **The numbers are real:** Dropping held-out validation loss to **`3.0041`** (`~20.2` perplexity) with `0 <UNK>`, `0.1%` dead neurons, stable `|G| ~ 0.67`, `173.9 MB` host RAM, and **`91.0%` MFU (`61.6 TFLOPs`)** proves the entire stack—BPE, stratified validation, `AXIOM_V2` checksums, AdamW, and CUTLASS kernels—is working cleanly end-to-end.
+- **The chat output matches a healthy base model:** Switching registers across C++11 (`void f(int n)`, `char*`), CUDA architecture (`thread block`, `grid-based`), and ML textbook prose (`maximum likelihood estimate`) from a 4-layer model trained in ~30 minutes on 10.5M tokens is right on target.
+- **Why it looped:** Every repetition (`function make_sum`, `6.2.1.3 The Memory Model`, `void f(int n)`) is classic `Temp: 0.00` greedy decoding, not a broken model. Running `temp 0.7` (especially with a mild `1.1–1.15` repetition penalty) will break those loops immediately on the exact same checkpoint.
+
+### 2. On the Two Proposed Items
+
+- **UTF-8 incomplete-codepoint stream buffer — Yes, worth doing soon.**
+  - Tiny change (~20 lines) with real payoff: whenever a rare non-ASCII symbol (math symbols like `Δ`, `π`, `Σ`, or accented characters) falls back to individual BPE byte tokens, streaming raw bytes one token at a time can split a 2–4 byte UTF-8 sequence across callbacks and flash `` in terminals or C-API clients. Buffering incomplete trailing bytes until the codepoint completes eliminates that cleanly.
+- **`--vocab-budget <N>` CLI flag — Nice to have, low priority right now.**
+  - For a `~285M` model on `10M–30M` tokens of English + code + math, **`16,384` is already the sweet spot**. Pushing vocab higher (e.g., `32,768`) on `< 50M` tokens would actually _hurt_ generalization by spreading token frequency thinner across embedding rows. Keep `16,384` as the default; `--vocab-budget` only becomes useful when scaling past `100M+` tokens or heavy multilingual corpora.
+
+### 3. Higher-Leverage Thought Before the 66-File Run
+
+- **Realistic expectation on 66 files:** Adding the full 66-file corpus (~25M+ tokens) will reduce the Epoch 3–4 train/val gap (`2.67` vs `3.00`) and should pull validation loss into the **`~2.5–2.7`** range.
+- **Architecture note if you want `< 2.2` later:** Right now the model is **wide and shallow** (`4 layers, D=2048, FFN=6144` = `285M` params, with ~24% of params sitting in the `32,768 × 2048` embedding table). A **deeper, narrower** shape (e.g., `8–12 layers, D=1024, FFN=3072`) uses _less_ VRAM and consistently reaches much lower perplexity and better reasoning on the same token budget.
+
+**Bottom line:** Add the UTF-8 stream buffer + default `temp 0.7` / repetition penalty first, skip raising vocab above `16,384` for now, and run the 66-file corpus.
+
+Axiom ❯
+
+c. [10] When you want to know what are the address of an object that has been assigned, use it's an array of bytes. For example:
+
+int x1; int y2; int z3;
+
+$$
+x5==y4 = 7;
+$$
+
+z6 += y8;
+
+// error if foo is not initialized!
+
+If you want to be sure that your compiler doesn't know what the array is. The first thing we have here is:
+
+### int main(int x1, double z)
+
+── [TTFT: 380.8 ms | Speed: 293.9 t/s | Generated: 128 tokens | Temp: 0.70] ──
+
+You ❯ Explain how memory allocation works.
+
+Axiom ❯
+
+■ The instruction is the same as in a pipelined processor, but it does not matter at least for clock cycles. Therefore, if there are no other instructions and all operations are available, they will never be executed until they have completed execution before they occur. In practice, these instructions are usually two-way set associative (in a single pipeline) that is always one cycle per instruction rather than the next level of pipe stage for each processor).
+
+As an example, consider Figure C.8 on page 4.0 and Figure C.9. Assume we have three cycles in clock cycles:
+
+■ The first minimum
+── [TTFT: 153.5 ms | Speed: 313.1 t/s | Generated: 128 tokens | Temp: 0.70] ──
+
+You ❯ How does a neural network learn?
+
+Axiom ❯
+
+6. What is the mean and variance of the model on each training set?
+
+Ex 11.7∗A = 1,2, 3.4∗A < 5, 6, 8.8>Assume that we have two different weight matrices, i.e., how many weights are in our layer to make a prediction approach (or if it is the same number of units per unit length).
+
+1. If we want a model that predicts an arbitrary set of input data points x0 and y1 at each step, then there must be no labels. For example, if you have two
+   ── [TTFT: 47.1 ms | Speed: 247.9 t/s | Generated: 128 tokens | Temp: 0.70] ──
+
+You ❯
