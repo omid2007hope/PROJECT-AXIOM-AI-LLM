@@ -46,12 +46,14 @@ CUDA_API bool run_cutlass_saturation_benchmark(int M,
 					       int iterations,
 					       double* out_tflops,
 					       double* out_bandwidth_gb_s,
-					       float* out_avg_ms);
+					       float* out_avg_ms,
+					       double* out_stability_pct = nullptr);
 
 CUDA_API bool run_vram_saturation_benchmark(size_t safety_headroom_bytes,
 					    size_t* out_allocated_bytes,
 					    double* out_bandwidth_gb_s,
-					    float* out_elapsed_ms);
+					    float* out_elapsed_ms,
+					    size_t* out_remaining_bytes = nullptr);
 
 // Phase 3: Multi-Head Attention, SwiGLU & Transformer Forward Block
 CUDA_API bool batched_gemm_multiply(const void* matrix_a,
@@ -63,6 +65,16 @@ CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 				    bool transpose_a,
 				    bool transpose_b,
 				    void* stream);
+
+CUDA_API bool accumulate_transpose_left(const void* matrix_a,
+					const void* matrix_b,
+					float* matrix_c,
+					int rows_out,
+					int cols_out,
+					int common_dim,
+					float alpha,
+					float beta,
+					void* stream);
 
 CUDA_API bool multiply_transpose_left(const void* matrix_a,
 				      const void* matrix_b,
@@ -102,6 +114,27 @@ CUDA_API bool transformer_forward_block(void* hidden_states,
 					void* stream);
 
 
+CUDA_API void gather_single_token(uint32_t token_id,
+				  const void* table,
+				  void* output,
+				  uint32_t hidden_dim,
+				  uint32_t vocab_size,
+				  void* stream);
+
+CUDA_API bool forward_trained_step(uint32_t token_id,
+				   int token_pos,
+				   const GpuEmbeddings* embeddings,
+				   const GpuWeights* layers,
+				   size_t layer_count,
+				   size_t num_heads,
+				   size_t ffn_dim,
+				   void* const* key_caches,
+				   void* const* value_caches,
+				   size_t max_sequence_length,
+				   GpuActivations* scratch,
+				   float* out_logits,
+				   void* stream);
+
 CUDA_API void launch_gather_embeddings_batched(const uint32_t* d_token_ids,
 					       const void* d_table,
 					       void* d_output,
@@ -130,7 +163,8 @@ CUDA_API void launch_tied_logits_bf16(const void* d_normed_x,
 CUDA_API void launch_softmax_argmax(float* d_logits_and_probs,
 				    uint32_t* d_pred_id,
 				    size_t n,
-				    void* stream);
+				    void* stream,
+				    bool exclude_pad = false);
 
 #ifdef __cplusplus
 }

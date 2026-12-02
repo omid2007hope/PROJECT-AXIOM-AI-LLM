@@ -384,19 +384,28 @@ static void test_learnable_embeddings_and_adamw() {
 	bool alloc_ok = allocate_gpu_embeddings(&embeddings, vocab_size, embedding_dimension);
 	check(alloc_ok, "allocate_gpu_embeddings allocates bf16 + FP32 tables and AdamW moments");
 
-	// 2. Download chaos initialized embeddings to verify chaos bounds
+	// 2. Download chaos initialized embeddings to verify bounds across entire table + zero PAD row
 	std::vector<float> host_embeddings(vocab_size * embedding_dimension);
 	bool dl_ok = download_embeddings(host_embeddings.data(), &embeddings);
 	check(dl_ok, "download_embeddings downloads chaos initialized embeddings");
 	float bound = 1.0f / std::sqrt(static_cast<float>(embedding_dimension));
 	bool bounds_ok = true;
-	for (size_t i = 0; i < 1000; ++i) {
-		if (host_embeddings[i] < -bound || host_embeddings[i] > bound) {
+	bool pad_row_zero = true;
+	for (size_t d = 0; d < embedding_dimension; ++d) {
+		if (host_embeddings[d] != 0.0f) {
+			pad_row_zero = false;
+			break;
+		}
+	}
+	for (size_t i = 0; i < host_embeddings.size(); ++i) {
+		if (!std::isfinite(host_embeddings[i]) || host_embeddings[i] < -bound ||
+		    host_embeddings[i] > bound) {
 			bounds_ok = false;
 			break;
 		}
 	}
-	check(bounds_ok, "Initial embeddings strictly within [-1/sqrt(D), +1/sqrt(D)]");
+	check(pad_row_zero, "PAD token row 0 is initialized to exact zeros");
+	check(bounds_ok, "All initial embeddings strictly within [-1/sqrt(D), +1/sqrt(D)]");
 
 	// 3. Setup weights
 	std::vector<float> host_weights(input_elements_x_total * target_elements_y_total, 0.05f);
@@ -431,6 +440,10 @@ static void test_learnable_embeddings_and_adamw() {
 
 	// 6. Backward pass with AdamW + scatter into master embedding table
 	uint32_t tracked_id = token_ids[0];
+	std::vector<float> tracked_row_before(embedding_dimension);
+	for (size_t d = 0; d < embedding_dimension; ++d) {
+		tracked_row_before[d] = host_embeddings[tracked_id * embedding_dimension + d];
+	}
 	bool bwd_ok = backward_pass_with_embeddings(&gpu,
 						    &embeddings,
 						    &weights,
@@ -443,10 +456,21 @@ static void test_learnable_embeddings_and_adamw() {
 	check(bwd_ok,
 	      "backward_pass_with_embeddings executes AdamW and scatters into embedding table");
 
-	// Verify embedding remains finite after update
+	// Verify tracked embedding row physically mutated and remains strictly finite
 	download_embeddings(host_embeddings.data(), &embeddings);
-	float tracked_val_after = host_embeddings[tracked_id * embedding_dimension];
-	check(std::isfinite(tracked_val_after), "Embedding after backward scatter is finite");
+	bool tracked_finite = true;
+	bool tracked_mutated = false;
+	for (size_t d = 0; d < embedding_dimension; ++d) {
+		float after_val = host_embeddings[tracked_id * embedding_dimension + d];
+		if (!std::isfinite(after_val)) {
+			tracked_finite = false;
+		}
+		if (after_val != tracked_row_before[d]) {
+			tracked_mutated = true;
+		}
+	}
+	check(tracked_finite, "Embedding row after backward scatter is strictly finite");
+	check(tracked_mutated, "Backward scatter physically mutated tracked token embedding row");
 
 	free_gpu(&gpu);
 	free_gpu_weights(&weights);

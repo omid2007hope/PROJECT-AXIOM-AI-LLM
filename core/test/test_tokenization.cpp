@@ -176,8 +176,10 @@ bool test_tokenization() {
 
 	uint32_t common_id = freq_input.main_dictionary["common"];
 	uint32_t frequent_id = freq_input.main_dictionary["frequent"];
-	test_check(common_id >= vocab::TEXT_START_ID && common_id <= vocab::TEXT_MAX_ID, "'common' token ID in text partition [4, 64511]", s_pass, s_fail);
-	test_check(frequent_id >= vocab::TEXT_START_ID && frequent_id <= vocab::TEXT_MAX_ID, "'frequent' token ID in text partition [4, 64511]", s_pass, s_fail);
+	test_check(common_id >= vocab::TEXT_START_ID && common_id <= vocab::TEXT_MAX_ID,
+		   "'common' token ID in text partition [TEXT_START_ID, TEXT_MAX_ID]", s_pass, s_fail);
+	test_check(frequent_id >= vocab::TEXT_START_ID && frequent_id <= vocab::TEXT_MAX_ID,
+		   "'frequent' token ID in text partition [TEXT_START_ID, TEXT_MAX_ID]", s_pass, s_fail);
 
 	size_t unk_tokens = 0;
 	for (uint32_t id : freq_input.tokenized_data) {
@@ -199,6 +201,36 @@ bool test_tokenization() {
 		}
 	}
 	test_check(full_in_bounds, "Capacity boundary: Tokens safely map to <UNK> when dictionary partition reaches capacity", s_pass, s_fail);
+
+	// Continual-training vocabulary freeze: existing IDs never shift when adding new documents
+	{
+		const std::filesystem::path cont_dir = test_core_dir() / "test_sandbox_continual";
+		std::filesystem::create_directories(cont_dir, ec);
+		{
+			std::ofstream f1(cont_dir / "doc_a.txt");
+			f1 << "alpha alpha alpha beta beta beta\n";
+		}
+		Input cont_input;
+		Parser cont_parser(true, test_embedded_path(), {cont_dir});
+		cont_parser.bulk_tokenize_directory(cont_dir, cont_input, 0, 2);
+		const uint32_t alpha_orig = cont_input.main_dictionary["alpha"];
+		const uint32_t beta_orig = cont_input.main_dictionary["beta"];
+		{
+			std::ofstream f2(cont_dir / "doc_b.txt");
+			f2 << "gamma gamma gamma gamma gamma gamma alpha beta\n";
+		}
+		cont_parser.bulk_tokenize_directory(cont_dir, cont_input, 0, 2, {}, false,
+						    config::random_seed, nullptr, true);
+		test_check_eq(cont_input.main_dictionary["alpha"], alpha_orig,
+			      "preserve_vocabulary keeps existing 'alpha' ID immutable", s_pass, s_fail);
+		test_check_eq(cont_input.main_dictionary["beta"], beta_orig,
+			      "preserve_vocabulary keeps existing 'beta' ID immutable", s_pass, s_fail);
+		test_check(cont_input.main_dictionary.count("gamma") == 1 &&
+			   cont_input.main_dictionary["gamma"] > std::max(alpha_orig, beta_orig),
+			   "preserve_vocabulary appends unseen 'gamma' strictly after existing IDs",
+			   s_pass, s_fail);
+		std::filesystem::remove_all(cont_dir, ec);
+	}
 
 	// Clean up frequency test folder
 	std::filesystem::remove(freq_sample_file, ec);

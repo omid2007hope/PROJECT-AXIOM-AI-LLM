@@ -297,6 +297,16 @@ bool test_ai() {
 		test_check(ai.build_transformer_block(test_dim, test_heads, test_ffn, 1,
 											  config::default_transformer_randomizer_seed),
 				   "build_transformer_block allocates GPU attention & FFN weights", s_pass, s_fail);
+		// Customize RMSNorm scales so TXF3 roundtrip proves scale persistence
+		std::vector<float> custom_attn_scale(test_dim, 1.25f);
+		std::vector<float> custom_ffn_scale(test_dim, 0.75f);
+		std::vector<float> custom_final_scale(test_dim, 1.5f);
+		test_check(upload_norm_scales(custom_attn_scale.data(), custom_ffn_scale.data(),
+					      &ai.layer_weights[0], test_dim),
+			   "upload_norm_scales sets custom per-layer RMSNorm gamma values", s_pass, s_fail);
+		test_check(upload_final_scale(custom_final_scale.data(), &ai.gpu_embeddings),
+			   "upload_final_scale sets custom final readout RMSNorm gamma", s_pass, s_fail);
+
 		test_check(ai.save_weights(xform_path),
 				   "ai.save_weights() serializes model including transformer block", s_pass,
 				   s_fail);
@@ -306,15 +316,27 @@ bool test_ai() {
 		const size_t expected_xform_file_size =
 			sizeof(AxiomWeightHeader) + (in_dim * out_dim * sizeof(float)) +
 			(out_dim * sizeof(float)) + (ai.vocab_size * ai.embedding_dim * sizeof(float)) +
-			(3 * sizeof(uint64_t)) +
-			((4 * test_dim * test_dim + 3 * test_dim * test_ffn) * sizeof(float));
+			(4 * sizeof(uint64_t)) + (test_dim * sizeof(float)) +
+			((4 * test_dim * test_dim + 3 * test_dim * test_ffn + 2 * test_dim) * sizeof(float));
 		test_check_eq(std::filesystem::file_size(xform_path), expected_xform_file_size,
-					  "Transformer weight file size matches exact extended binary format", s_pass,
+					  "Transformer weight file size matches exact TXF3 binary format", s_pass,
 					  s_fail);
 
 		test_check(ai.load_weights(xform_path),
 				   "ai.load_weights() restores model and transformer block into VRAM", s_pass,
 				   s_fail);
+
+		std::vector<float> restored_attn_scale(test_dim, 0.0f);
+		std::vector<float> restored_ffn_scale(test_dim, 0.0f);
+		std::vector<float> restored_final_scale(test_dim, 0.0f);
+		download_norm_scales(restored_attn_scale.data(), restored_ffn_scale.data(),
+				     &ai.layer_weights[0], test_dim);
+		download_final_scale(restored_final_scale.data(), &ai.gpu_embeddings);
+		test_check(std::abs(restored_attn_scale[0] - 1.25f) < 1e-4f &&
+			   std::abs(restored_ffn_scale[0] - 0.75f) < 1e-4f &&
+			   std::abs(restored_final_scale[0] - 1.5f) < 1e-4f,
+			   "TXF3 load_weights restores attention, FFN, and final RMSNorm scales bit-accurately",
+			   s_pass, s_fail);
 		std::error_code rm_ec;
 		std::filesystem::remove_all("test_artifacts", rm_ec);
 	}
@@ -584,15 +606,24 @@ bool test_ai() {
 		download_device_buffer(h_grad_g.data(), d_grad_g, ffn_elements * sizeof(float));
 		download_device_buffer(h_grad_u.data(), d_grad_u, ffn_elements * sizeof(float));
 
-		bool grad_finite = true;
+		bool grad_parity = true;
 		for (size_t i = 0; i < ffn_elements; ++i) {
-			if (!std::isfinite(h_grad_g[i]) || !std::isfinite(h_grad_u[i])) {
-				grad_finite = false;
+			float dy = static_cast<float>(h_swiglu_out[i]);
+			float g = static_cast<float>(h_gate[i]);
+			float u = static_cast<float>(h_up[i]);
+			float sig = 1.0f / (1.0f + std::exp(-g));
+			float silu = g * sig;
+			float expected_du = dy * silu;
+			float expected_dg = dy * u * (sig * (1.0f + g * (1.0f - sig)));
+			if (!std::isfinite(h_grad_g[i]) || !std::isfinite(h_grad_u[i]) ||
+			    std::abs(h_grad_g[i] - expected_dg) > 0.05f ||
+			    std::abs(h_grad_u[i] - expected_du) > 0.05f) {
+				grad_parity = false;
 				break;
 			}
 		}
-		test_check(grad_finite, "SwiGLU backward gradients are strictly finite numbers", s_pass,
-				   s_fail);
+		test_check(grad_parity, "SwiGLU backward gradients match analytical dL/dg and dL/du",
+			   s_pass, s_fail);
 
 		free_device_memory(d_gate);
 		free_device_memory(d_up);
@@ -618,9 +649,17 @@ bool test_ai() {
 				   s_fail);
 		download_device_buffer(h_C.data(), d_C, M * N * sizeof(std::bfloat16_t));
 
-		float sample_c = static_cast<float>(h_C[0]);
-		test_check(std::abs(sample_c - 0.64f) < 0.05f,
-				   "Batched GEMM matches expected dot-product accumulation (0.64)", s_pass, s_fail);
+		bool all_gemm_exact = true;
+		for (size_t i = 0; i < h_C.size(); ++i) {
+			float val = static_cast<float>(h_C[i]);
+			if (!std::isfinite(val) || std::abs(val - 0.64f) > 0.05f) {
+				all_gemm_exact = false;
+				break;
+			}
+		}
+		test_check(all_gemm_exact,
+				   "Batched GEMM matches expected dot-product accumulation (0.64) across all M*N elements",
+				   s_pass, s_fail);
 
 		free_device_memory(d_A);
 		free_device_memory(d_B);
@@ -645,8 +684,20 @@ bool test_ai() {
 		bool xform_fwd_ok = xform_ai.forward_transformer(xform_states, 128);
 		test_check(xform_fwd_ok, "forward_transformer runs Pre-Norm Attention + SwiGLU Block",
 				   s_pass, s_fail);
-		test_check(std::isfinite(static_cast<float>(xform_states[0])),
-				   "Transformer block output states are finite", s_pass, s_fail);
+		bool xform_all_finite = true;
+		bool xform_any_nonzero = false;
+		for (auto bf : xform_states) {
+			float v = static_cast<float>(bf);
+			if (!std::isfinite(v)) {
+				xform_all_finite = false;
+				break;
+			}
+			if (v != 0.0f) {
+				xform_any_nonzero = true;
+			}
+		}
+		test_check(xform_all_finite && xform_any_nonzero,
+				   "All transformer block output states are finite and non-zero", s_pass, s_fail);
 
 		std::vector<float> grad_out(128 * out_dim, 0.01f);
 		std::vector<float> grad_in;
@@ -657,8 +708,20 @@ bool test_ai() {
 		test_check_eq(grad_in.size(), grad_out.size(),
 					  "Transformer backward pass produces input gradient matching shape", s_pass,
 					  s_fail);
-		test_check(std::isfinite(grad_in[0]),
-				   "Input gradient through transformer block is strictly finite", s_pass, s_fail);
+		bool grad_in_finite = true;
+		bool grad_in_nonzero = false;
+		for (float g : grad_in) {
+			if (!std::isfinite(g)) {
+				grad_in_finite = false;
+				break;
+			}
+			if (g != 0.0f) {
+				grad_in_nonzero = true;
+			}
+		}
+		test_check(grad_in_finite && grad_in_nonzero,
+				   "All input gradients through transformer block are finite and non-zero",
+				   s_pass, s_fail);
 
 		// Verify monotonic loss reduction on sequence modeling task
 		Portion xform_portion(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
@@ -709,6 +772,47 @@ bool test_ai() {
 					   final_xform_loss < step1_loss,
 				   "Gate 3: Monotonic loss reduction verified on causal sequence modeling", s_pass,
 				   s_fail);
+
+		// 11.5 Gradient Accumulation & Global L2 Clipping Verification
+		xform_ai.gradient_accumulation_steps = 2;
+		xform_ai.accumulation_micro_step = 0;
+		const uint64_t step_before_accum = xform_ai.layer_weights[0].step_count;
+		xform_ai.train(xform_opt, xform_portion);
+		test_check_eq(xform_ai.layer_weights[0].step_count, step_before_accum,
+			      "Gradient accumulation holds optimizer step after micro-step 1/2", s_pass,
+			      s_fail);
+		xform_ai.train(xform_opt, xform_portion);
+		test_check_eq(xform_ai.layer_weights[0].step_count, step_before_accum + 1ULL,
+			      "Gradient accumulation applies global clipped AdamW on micro-step 2/2",
+			      s_pass, s_fail);
+		xform_ai.gradient_accumulation_steps = 1;
+
+		// 11.6 CUDA Graph Capture & Dynamic LR Schedule on Multi-Layer Transformer
+		bool xform_graph_ok = xform_ai.build_training_graph(xform_opt, xform_portion);
+		test_check(xform_graph_ok && xform_ai.gpu_graph_execution.is_instantiated,
+			   "capture_transformer_graph captures multi-layer Transformer training step",
+			   s_pass, s_fail);
+		if (xform_graph_ok) {
+			uint64_t dev_step_before = 0;
+			download_device_buffer(&dev_step_before,
+					       xform_ai.gpu_graph_execution.device_step_counter,
+					       sizeof(uint64_t));
+			test_check(update_graph_schedule(&xform_ai.gpu_graph_execution, 0.0005f, nullptr),
+				   "update_graph_schedule updates device LR without re-capturing graph",
+				   s_pass, s_fail);
+			test_check(xform_ai.launch_training_graph_step() &&
+				   xform_ai.launch_training_graph_step(),
+				   "Transformer CUDA graph replays twice cleanly", s_pass, s_fail);
+			sync_cuda_stream(xform_ai.gpu_graph_execution.stream);
+			uint64_t dev_step_after = 0;
+			download_device_buffer(&dev_step_after,
+					       xform_ai.gpu_graph_execution.device_step_counter,
+					       sizeof(uint64_t));
+			test_check_eq(dev_step_after, dev_step_before + 2ULL,
+				      "Transformer CUDA graph increments device_step_counter on every replay",
+				      s_pass, s_fail);
+			xform_ai.free_training_graph_resources();
+		}
 
 		xform_portion.free_pinned();
 	}
@@ -955,6 +1059,44 @@ bool test_ai() {
 				   "Non-contiguous backward dB[2,1] == 11.5", s_pass, s_fail);
 
 		AutogradTape::get_instance().set_active(false);
+
+		// 12.6 Tensor View Lifetime Survival, Stride-Aware Elementwise Ops & BFloat16 Guard
+		{
+			Tensor surviving_view;
+			{
+				Tensor parent = Tensor::create_from_vector(
+					{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f}, {2, 3}, DeviceType::CPU, false);
+				surviving_view = parent.transpose_matrix(0, 1); // shape {3, 2}, non-contiguous
+			}
+			// Parent went out of scope; storage_owner must keep backing memory alive
+			std::vector<float> view_vals = surviving_view.impl()->read_float_values();
+			test_check(view_vals.size() == 6 && view_vals[0] == 1.0f && view_vals[1] == 4.0f &&
+				   view_vals[2] == 2.0f && view_vals[5] == 6.0f,
+				   "Tensor zero-copy view survives after parent Tensor goes out of scope",
+				   s_pass, s_fail);
+
+			Tensor add_rhs = Tensor::create_from_vector(
+				{10.0f, 10.0f, 10.0f, 10.0f, 10.0f, 10.0f}, {3, 2}, DeviceType::CPU, false);
+			Tensor strided_sum = tensor_add(surviving_view, add_rhs);
+			Tensor strided_scaled = tensor_scale(surviving_view, 2.0f);
+			test_check(std::abs(strided_sum.data_ptr()[1] - 14.0f) < 1e-5f &&
+				   std::abs(strided_sum.data_ptr()[2] - 12.0f) < 1e-5f &&
+				   std::abs(strided_scaled.data_ptr()[1] - 8.0f) < 1e-5f,
+				   "tensor_add and tensor_scale honor non-contiguous transposed strides",
+				   s_pass, s_fail);
+
+			bool bf16_guarded = false;
+			try {
+				auto bf16_impl = std::make_shared<TensorImplementation>(
+					std::vector<size_t> {4}, DeviceType::CPU, DataType::BFloat16);
+				(void)bf16_impl->data_as_float();
+			} catch (const std::runtime_error&) {
+				bf16_guarded = true;
+			}
+			test_check(bf16_guarded,
+				   "TensorImplementation::data_as_float throws on BFloat16 storage", s_pass,
+				   s_fail);
+		}
 	}
 
 	// ── [13] Sparse Mixture of Experts (MoE) & Top-2 Routing Load Balance ─────
@@ -1028,6 +1170,82 @@ bool test_ai() {
 		test_check(all_finite,
 				   "MoE output residual stream states are strictly finite and numerically stable",
 				   s_pass, s_fail);
+
+		// Verify histogram resets cleanly between consecutive calls (does not accumulate to 1024)
+		std::vector<int> second_histogram;
+		bool fwd_second_ok =
+			moe_ai.forward_mixture_experts(hidden_states, sequence_length, second_histogram);
+		int second_total = 0;
+		for (int c : second_histogram) {
+			second_total += c;
+		}
+		test_check(fwd_second_ok && second_total == static_cast<int>(sequence_length * 2),
+			   "MoE routing histogram resets cleanly per forward call (no cross-step accumulation)",
+			   s_pass, s_fail);
+
+		// Tiled MoE > 48 KiB FFN & analytical backward_mixture_experts verification
+		{
+			Elements large_moe_elems;
+			AI large_moe_ai(512, 4, -0.05f, 0.05f, large_moe_elems, false, false);
+			const size_t tiled_dim = 128;
+			const size_t tiled_ffn = 16384; // 16384 * 4 = 64 KiB > 48 KiB static smem limit
+			const size_t tiled_experts = 4;
+			const size_t tiled_seq = 8;
+
+			bool large_build_ok =
+				large_moe_ai.build_expert_layers(tiled_dim, tiled_ffn, tiled_experts);
+			test_check(large_build_ok,
+				   "build_expert_layers allocates FFN=16384 (>48 KiB smem) MoE stack",
+				   s_pass, s_fail);
+
+			std::vector<std::bfloat16_t> norm_in(tiled_seq * tiled_dim);
+			for (size_t i = 0; i < norm_in.size(); ++i) {
+				norm_in[i] = static_cast<std::bfloat16_t>(0.25f * std::sin(static_cast<float>(i + 1)));
+			}
+			const size_t bf_bytes = norm_in.size() * sizeof(std::bfloat16_t);
+			const size_t fp_bytes = norm_in.size() * sizeof(float);
+			void* d_in = allocate_device_memory(bf_bytes);
+			void* d_out = allocate_device_memory(bf_bytes);
+			void* d_up = allocate_device_memory(fp_bytes);
+			void* d_dx = allocate_device_memory(fp_bytes);
+			upload_device_buffer(d_in, norm_in.data(), bf_bytes);
+			std::vector<float> h_up(norm_in.size(), 0.1f);
+			upload_device_buffer(d_up, h_up.data(), fp_bytes);
+
+			bool tiled_fwd = compute_mixture_experts(d_in, d_out, &large_moe_ai.gpu_weights,
+								 &large_moe_ai.gpu_activations, tiled_seq,
+								 tiled_dim, tiled_ffn, nullptr);
+			bool tiled_bwd = tiled_fwd &&
+					 backward_mixture_experts(d_up, d_dx, d_in,
+								  &large_moe_ai.gpu_weights,
+								  &large_moe_ai.gpu_activations, tiled_seq,
+								  tiled_dim, tiled_ffn, 1.0f, nullptr);
+			std::vector<float> h_dx(norm_in.size(), 0.0f);
+			if (tiled_bwd) {
+				download_device_buffer(h_dx.data(), d_dx, fp_bytes);
+			}
+			free_device_memory(d_in);
+			free_device_memory(d_out);
+			free_device_memory(d_up);
+			free_device_memory(d_dx);
+
+			bool dx_finite = tiled_bwd;
+			bool dx_nonzero = false;
+			for (float v : h_dx) {
+				if (!std::isfinite(v)) {
+					dx_finite = false;
+					break;
+				}
+				if (v != 0.0f) {
+					dx_nonzero = true;
+				}
+			}
+			test_check(tiled_fwd, "Tiled MoE forward succeeds for FFN=16384 (>48 KiB smem)",
+				   s_pass, s_fail);
+			test_check(dx_finite && dx_nonzero,
+				   "backward_mixture_experts computes finite non-zero gradients for tiled MoE",
+				   s_pass, s_fail);
+		}
 	}
 
 	std::cout << "=== AI Engine Test Suite: " << s_pass << " passed, " << s_fail << " failed ===\n";

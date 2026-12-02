@@ -66,14 +66,26 @@ bool test_embeddings() {
 	// Main dictionary: text words and numbers unified
 	check(input.main_dictionary.size() > 0, "main_dictionary populated");
 
-	// Token ID ranges must not overlap between modalities
-	uint32_t max_main = 0;
-	for (auto& [k, v] : input.main_dictionary)
-		max_main = std::max(max_main, v);
-	uint32_t min_image = UINT32_MAX;
+	// Token ID ranges must not overlap across modalities (image < video < voice < text)
+	uint32_t max_image = 0;
 	for (auto& [k, v] : input.image_dictionary)
-		min_image = std::min(min_image, v);
-	check(max_main < min_image, "main IDs < image IDs (no overlap)");
+		max_image = std::max(max_image, v);
+	uint32_t min_video = UINT32_MAX, max_video = 0;
+	for (auto& [k, v] : input.video_dictionary) {
+		min_video = std::min(min_video, v);
+		max_video = std::max(max_video, v);
+	}
+	uint32_t min_voice = UINT32_MAX, max_voice = 0;
+	for (auto& [k, v] : input.voice_dictionary) {
+		min_voice = std::min(min_voice, v);
+		max_voice = std::max(max_voice, v);
+	}
+	uint32_t min_main = UINT32_MAX;
+	for (auto& [k, v] : input.main_dictionary)
+		min_main = std::min(min_main, v);
+	check(max_image < min_video, "image IDs < video IDs (no overlap)");
+	check(max_video < min_voice, "video IDs < voice IDs (no overlap)");
+	check(max_voice < min_main, "media IDs < main text IDs (no overlap)");
 
 	// ── [2] Embedding returns correct size ───────────────────────────────────
 	std::cout << "\n[2] Embedding size\n";
@@ -133,13 +145,15 @@ bool test_embeddings() {
 	}
 	check(all_dim_correct, "every embedding vector has token_dim elements");
 
-	// ── [4] BF16 precision: values are in [-1, 1] and non-zero ──────────────
+	// ── [4] BF16 precision: values are strictly within [-1/sqrt(D), +1/sqrt(D)] ──
 	std::cout << "\n[4] BF16 value range\n";
+	const double init_bound = 1.0 / std::sqrt(static_cast<double>(config::token_dim));
+	const double bf16_limit = init_bound + 0.002;
 	bool all_bounded = true, any_nonzero = false;
 	if (in_ram) {
 		for (auto v : emb) {
 			double d = static_cast<double>(v);
-			if (d < -1.5 || d > 1.5) {
+			if (!std::isfinite(d) || d < -bf16_limit || d > bf16_limit) {
 				all_bounded = false;
 			}
 			if (d != 0.0) {
@@ -150,7 +164,7 @@ bool test_embeddings() {
 		for (const auto& [id, vec] : input.embedding_table) {
 			for (auto v : vec) {
 				double d = static_cast<double>(v);
-				if (d < -1.5 || d > 1.5) {
+				if (!std::isfinite(d) || d < -bf16_limit || d > bf16_limit) {
 					all_bounded = false;
 				}
 				if (d != 0.0) {
@@ -159,7 +173,7 @@ bool test_embeddings() {
 			}
 		}
 	}
-	check(all_bounded, "all BF16 values in [-1.5, 1.5] (sin-based init)");
+	check(all_bounded, "all BF16 values within [-1/sqrt(D), +1/sqrt(D)] init bound");
 	check(any_nonzero, "at least one non-zero embedding value");
 
 	// ── [5] BF16 type size ───────────────────────────────────────────────────

@@ -111,6 +111,7 @@ struct Config
 	static constexpr size_t axiom_model_header_bytes = 64;
 	static constexpr uint64_t xform_magic = 0x5458464DU; // "TXFM"
 	static constexpr uint64_t xform_v2_magic = 0x54584632U; // "TXF2"
+	static constexpr uint64_t xform_v3_magic = 0x54584633U; // "TXF3"
 	static constexpr uint32_t num_layers = static_cast<uint32_t>(axiom::TRANSFORMER_LAYER_COUNT); // 24
 	static constexpr float rms_norm_eps = axiom::NORM_EPSILON;
 	static constexpr float rope_theta = AXIOM_ROPE_THETA;
@@ -190,6 +191,7 @@ constexpr uint32_t axiom_model_version = Config::axiom_model_version;
 constexpr size_t axiom_model_header_bytes = Config::axiom_model_header_bytes;
 constexpr uint64_t xform_magic = Config::xform_magic;
 constexpr uint64_t xform_v2_magic = Config::xform_v2_magic;
+constexpr uint64_t xform_v3_magic = Config::xform_v3_magic;
 constexpr uint32_t num_layers = Config::num_layers;
 constexpr float rms_norm_eps = Config::rms_norm_eps;
 constexpr float rope_theta = Config::rope_theta;

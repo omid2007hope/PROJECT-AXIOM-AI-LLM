@@ -160,39 +160,59 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 				return TrainStatus::Failed;
 			}
 
-			// Readout loss, telemetry, and upstream gradient d_dx computation; defer tied embedding optimizer step
+			// Readout loss, telemetry, and upstream gradient d_dx computation; accumulate into d_grad_table
+			const size_t accum_steps = std::max<size_t>(1, gradient_accumulation_steps);
+			const bool is_first_micro = (accumulation_micro_step == 0);
+			const float grad_scale = 1.0f / static_cast<float>(accum_steps);
+
 			if (!backward_pass_with_embeddings(&gpu_portion, &gpu_embeddings, &layer_weights[0],
 											   &gpu_activations, input_elements_x_total,
 											   target_elements_y_total, learning_rate, buffer_index,
 											   true /* use_adamw */, true /* scatter_embeddings */,
-											   true /* defer_embedding_update */)) {
+											   true /* defer_embedding_update */,
+											   !is_first_micro /* accumulate_existing */,
+											   grad_scale)) {
 				std::cerr << "[AI Brain] Backward pass with embeddings failed.\n";
 				return TrainStatus::Failed;
 			}
-			gpu_weights.step_count = layer_weights[0].step_count;
 
 			// Sequence-parallel Multi-Layer Transformer Backward Stack (l = L-1 .. 0)
-			// Backpropagates d_dx (readout gradient) through all SwiGLU and Attention layers into input embedding gradient
+			// Accumulates per-layer weight gradients for unified global L2 clipping
 			for (size_t idx = layer_weights.size(); idx-- > 0;) {
 				layer_weights[idx].step_count = gpu_weights.step_count;
 				if (!transformer_backward_block(
 						gpu_portion.d_dx[buffer_index], gpu_portion.d_dx[buffer_index],
 						nullptr, &layer_weights[idx], &layer_activations[idx],
 						sequence_length, model_dim, heads, feedforward_network_dimension,
-						learning_rate, stream, false /* advance_step */, &gpu_activations)) {
+						learning_rate, stream, false /* advance_step */, &gpu_activations,
+						true /* accumulate_gradients */, is_first_micro /* reset_accumulators */,
+						grad_scale)) {
 					std::cerr << "[AI Brain] Transformer backward block failed at layer " << idx
 							  << ".\n";
 					return TrainStatus::Failed;
 				}
 			}
 
-			// Accumulate post-transformer input gradient onto output-head gradient and run one unified AdamW step
+			// Accumulate post-transformer input gradient onto output-head gradient
 			if (!backward_scatter_embeddings(
 					&gpu_portion, &gpu_embeddings, gpu_portion.d_dx[buffer_index], sequence_length,
 					model_dim, learning_rate, buffer_index, stream, &gpu_activations, &gpu_weights,
-					true /* apply_adamw */)) {
+					false /* apply_adamw */, true /* accumulate_only */, grad_scale)) {
 				std::cerr << "[AI Brain] Backward scatter embeddings failed.\n";
 				return TrainStatus::Failed;
+			}
+
+			++accumulation_micro_step;
+			if (accumulation_micro_step >= accum_steps) {
+				if (!apply_global_adamw(&gpu_embeddings, layer_weights.data(), layer_weights.size(),
+										&gpu_activations, learning_rate, config::max_gradient_norm,
+										true /* use_adamw */, stream, &gpu_portion, buffer_index)) {
+					std::cerr << "[AI Brain] Global clipped AdamW step failed.\n";
+					return TrainStatus::Failed;
+				}
+				gpu_weights.step_count = layer_weights[0].step_count;
+				accumulation_micro_step = 0;
+				++pending_optimizer_steps;
 			}
 		} else {
 			// Launch CUDA gather kernel + CUTLASS EVT GEMM forward pass
@@ -239,6 +259,26 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 	++pending_steps;
 
 	return TrainStatus::Trained;
+}
+
+bool AI::flush_accumulated_gradients(float learning_rate) {
+	if (!enable_transformer || accumulation_micro_step == 0 || layer_weights.empty()) {
+		accumulation_micro_step = 0;
+		return true;
+	}
+	synchronize_stream(&gpu_portion, 0);
+	synchronize_stream(&gpu_portion, 1);
+	void* stream = gpu_portion.stream[0];
+	if (!apply_global_adamw(&gpu_embeddings, layer_weights.data(), layer_weights.size(),
+							&gpu_activations, learning_rate, config::max_gradient_norm,
+							true /* use_adamw */, stream, &gpu_portion, 0)) {
+		return false;
+	}
+	gpu_weights.step_count = layer_weights[0].step_count;
+	accumulation_micro_step = 0;
+	++pending_optimizer_steps;
+	synchronize_stream(&gpu_portion, 0);
+	return true;
 }
 
 bool AI::save_weights(const std::string& path) {
@@ -358,6 +398,9 @@ bool AI::save_weights(const std::string& path) {
 		std::vector<float> host_gate(df_elements);
 		std::vector<float> host_up(df_elements);
 		std::vector<float> host_down(df_elements);
+		std::vector<float> host_attn_scale(xform_dim, 1.0f);
+		std::vector<float> host_ffn_scale(xform_dim, 1.0f);
+		std::vector<float> host_final_scale(xform_dim, 1.0f);
 
 		auto check_finite = [](const std::vector<float>& vec) {
 			for (float val : vec) {
@@ -367,21 +410,29 @@ bool AI::save_weights(const std::string& path) {
 			return true;
 		};
 
+		if (gpu_embeddings.final_scale_master != nullptr &&
+		    gpu_embeddings.embedding_dim == xform_dim) {
+			if (!download_final_scale(host_final_scale.data(), &gpu_embeddings) ||
+			    !check_finite(host_final_scale)) {
+				std::cerr << "[AI Brain] Refusing to save corrupt checkpoint: final RMSNorm scale "
+						  << "download failed or contains NaN/Inf.\n";
+				out.close();
+				std::error_code ec;
+				std::filesystem::remove(temp_path, ec);
+				return false;
+			}
+		}
+
+		const uint64_t xform_v3_magic = config::xform_v3_magic;
+		const uint64_t xform_layers_u64 = xform_layers;
 		const uint64_t xform_dim_u64 = xform_dim;
 		const uint64_t xform_ffn_u64 = xform_ffn;
-		if (xform_layers == 1) {
-			const uint64_t xform_magic = config::xform_magic;
-			out.write(reinterpret_cast<const char*>(&xform_magic), sizeof(xform_magic));
-			out.write(reinterpret_cast<const char*>(&xform_dim_u64), sizeof(xform_dim_u64));
-			out.write(reinterpret_cast<const char*>(&xform_ffn_u64), sizeof(xform_ffn_u64));
-		} else {
-			const uint64_t xform_v2_magic = config::xform_v2_magic;
-			const uint64_t xform_layers_u64 = xform_layers;
-			out.write(reinterpret_cast<const char*>(&xform_v2_magic), sizeof(xform_v2_magic));
-			out.write(reinterpret_cast<const char*>(&xform_layers_u64), sizeof(xform_layers_u64));
-			out.write(reinterpret_cast<const char*>(&xform_dim_u64), sizeof(xform_dim_u64));
-			out.write(reinterpret_cast<const char*>(&xform_ffn_u64), sizeof(xform_ffn_u64));
-		}
+		out.write(reinterpret_cast<const char*>(&xform_v3_magic), sizeof(xform_v3_magic));
+		out.write(reinterpret_cast<const char*>(&xform_layers_u64), sizeof(xform_layers_u64));
+		out.write(reinterpret_cast<const char*>(&xform_dim_u64), sizeof(xform_dim_u64));
+		out.write(reinterpret_cast<const char*>(&xform_ffn_u64), sizeof(xform_ffn_u64));
+		out.write(reinterpret_cast<const char*>(host_final_scale.data()),
+				  xform_dim * sizeof(float));
 
 		for (size_t l = 0; l < xform_layers; ++l) {
 			if (!download_transformer_weights(&layer_weights[l], host_q.data(), host_k.data(),
@@ -396,9 +447,26 @@ bool AI::save_weights(const std::string& path) {
 				return false;
 			}
 
+			if (layer_weights[l].attention_scale_master != nullptr &&
+			    layer_weights[l].feedforward_scale_master != nullptr) {
+				if (!download_norm_scales(host_attn_scale.data(), host_ffn_scale.data(),
+										  &layer_weights[l], xform_dim)) {
+					std::cerr << "[AI Brain] Failed to download transformer layer " << l
+							  << " RMSNorm scales from GPU.\n";
+					out.close();
+					std::error_code ec;
+					std::filesystem::remove(temp_path, ec);
+					return false;
+				}
+			} else {
+				std::fill(host_attn_scale.begin(), host_attn_scale.end(), 1.0f);
+				std::fill(host_ffn_scale.begin(), host_ffn_scale.end(), 1.0f);
+			}
+
 			if (!check_finite(host_q) || !check_finite(host_k) || !check_finite(host_v) ||
 				!check_finite(host_o) || !check_finite(host_gate) || !check_finite(host_up) ||
-				!check_finite(host_down)) {
+				!check_finite(host_down) || !check_finite(host_attn_scale) ||
+				!check_finite(host_ffn_scale)) {
 				std::cerr << "[AI Brain] Refusing to save corrupt checkpoint: transformer layer "
 						  << l << " weights contain NaN or Inf.\n";
 				out.close();
@@ -414,6 +482,10 @@ bool AI::save_weights(const std::string& path) {
 			out.write(reinterpret_cast<const char*>(host_gate.data()), df_elements * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_up.data()), df_elements * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_down.data()), df_elements * sizeof(float));
+			out.write(reinterpret_cast<const char*>(host_attn_scale.data()),
+					  xform_dim * sizeof(float));
+			out.write(reinterpret_cast<const char*>(host_ffn_scale.data()),
+					  xform_dim * sizeof(float));
 		}
 	}
 
@@ -432,15 +504,17 @@ bool AI::save_weights(const std::string& path) {
 	if (std::filesystem::exists(path, ec)) {
 		std::filesystem::remove(path, ec);
 	}
+	ec.clear();
 	std::filesystem::rename(temp_path, path, ec);
 	if (ec) {
-		ec.clear();
+		std::error_code copy_ec;
 		std::filesystem::copy_file(temp_path, path,
-								   std::filesystem::copy_options::overwrite_existing, ec);
-		std::filesystem::remove(temp_path, ec);
-		if (ec) {
+								   std::filesystem::copy_options::overwrite_existing, copy_ec);
+		std::error_code remove_ec;
+		std::filesystem::remove(temp_path, remove_ec);
+		if (copy_ec) {
 			std::cerr << "[AI Brain] Failed to rename/copy " << temp_path << " to " << path << ": "
-					  << ec.message() << "\n";
+					  << copy_ec.message() << "\n";
 			return false;
 		}
 	}
@@ -488,9 +562,13 @@ bool AI::read_telemetry(TrainingTelemetry& telemetry) {
 	}
 
 	telemetry.steps = pending_steps;
+	const size_t opt_steps = pending_optimizer_steps;
 	pending_steps = 0;
+	pending_optimizer_steps = 0;
 
 	const double step_count = (telemetry.steps > 0) ? static_cast<double>(telemetry.steps) : 1.0;
+	const double grad_divisor =
+		(opt_steps > 0) ? static_cast<double>(opt_steps) : step_count;
 
 	const double output_count =
 		static_cast<double>((telemetry.steps > 0 ? telemetry.steps : 1) *
@@ -500,7 +578,7 @@ bool AI::read_telemetry(TrainingTelemetry& telemetry) {
 		(telemetry.steps > 0) ? static_cast<double>(slots[telemetry_loss]) / step_count : 0.0;
 
 	telemetry.gradient_norm =
-		std::sqrt(static_cast<double>(slots[telemetry_gradient_square]) / step_count);
+		std::sqrt(static_cast<double>(slots[telemetry_gradient_square]) / grad_divisor);
 	telemetry.nonfinite_count = static_cast<size_t>(slots[telemetry_nonfinite]);
 	telemetry.dead_fraction = static_cast<double>(slots[telemetry_dead_output]) / output_count;
 	telemetry.activation_magnitude =
@@ -579,7 +657,7 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens, siz
 			break;
 		}
 		const uint32_t target_id = validation_tokens[start + window_size];
-		if (target_id == 0 || target_id >= vocab_bound) {
+		if (target_id == vocab::PAD || target_id == vocab::UNK || target_id >= vocab_bound) {
 			continue;
 		}
 		if (dummy_target.size() * sizeof(std::bfloat16_t) >= sizeof(uint32_t)) {

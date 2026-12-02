@@ -250,7 +250,7 @@ bool test_decompressor() {
 			original_pixels[i] = static_cast<uint8_t>((i * 17 + 31) % 256);
 		}
 
-		// Convert RGB bytes to discrete visual tokens [64,512..64,767]
+		// Convert RGB bytes to discrete visual tokens [VISUAL_START_ID..VISUAL_END_ID]
 		std::vector<uint32_t> visual_tokens = CompressImage::pixels_to_tokens(original_pixels);
 		test_check_eq(visual_tokens.size(), original_pixels.size(), "pixels_to_tokens preserves element count", pass_count, fail_count);
 
@@ -261,7 +261,7 @@ bool test_decompressor() {
 				break;
 			}
 		}
-		test_check(all_tokens_in_vocab, "All visual tokens reside in designated visual range [64512..64767]", pass_count, fail_count);
+		test_check(all_tokens_in_vocab, "All visual tokens reside in designated visual range [VISUAL_START_ID..VISUAL_END_ID]", pass_count, fail_count);
 
 		std::filesystem::path output_bmp = temp_dir / "encoded_output.bmp";
 		bool encode_ok = CompressImage::tokens_to_bmp(visual_tokens, width, height, output_bmp);
@@ -289,7 +289,7 @@ bool test_decompressor() {
 			original_pcm[i] = static_cast<uint8_t>((i * 13 + 7) % 256);
 		}
 
-		// Convert linear PCM bytes to discrete acoustic tokens [64,768..65,023]
+		// Convert linear PCM bytes to discrete acoustic tokens [ACOUSTIC_START_ID..ACOUSTIC_END_ID]
 		std::vector<uint32_t> acoustic_tokens = CompressAudio::pcm_to_tokens(original_pcm);
 		test_check_eq(acoustic_tokens.size(), original_pcm.size(), "pcm_to_tokens preserves element count", pass_count, fail_count);
 
@@ -300,7 +300,7 @@ bool test_decompressor() {
 				break;
 			}
 		}
-		test_check(all_tokens_in_vocab, "All acoustic tokens reside in designated acoustic range [64768..65023]", pass_count, fail_count);
+		test_check(all_tokens_in_vocab, "All acoustic tokens reside in designated acoustic range [ACOUSTIC_START_ID..ACOUSTIC_END_ID]", pass_count, fail_count);
 
 		std::filesystem::path output_wav = temp_dir / "encoded_output.wav";
 		bool encode_ok = CompressAudio::tokens_to_wav(acoustic_tokens, sample_rate, channels, bits_per_sample, output_wav);
@@ -475,6 +475,97 @@ bool test_decompressor() {
 		write_file(temp_dir / "dims.mp4", file_type + movie_box + media_data);
 		DecodedVideo video = DecompressVideo::decompress_mp4(temp_dir / "dims.mp4");
 		test_check(video.is_valid && video.width == 1280 && video.height == 720, "decompress_mp4 reads width/height from the tkhd 16.16 fields", pass_count, fail_count);
+	}
+
+	// 6.9 Synthetic valid PNG decode (IHDR + zlib IDAT with Sub/Up scanline filters)
+	{
+		auto big_endian_32 = [](uint32_t value) {
+			std::string bytes(4, '\0');
+			bytes[0] = static_cast<char>(value >> 24);
+			bytes[1] = static_cast<char>(value >> 16);
+			bytes[2] = static_cast<char>(value >> 8);
+			bytes[3] = static_cast<char>(value);
+			return bytes;
+		};
+		auto png_chunk = [&](const char type[4], const std::string& payload) {
+			std::string body(type, 4);
+			body += payload;
+			uLong crc = crc32(0L, Z_NULL, 0);
+			crc = crc32(crc, reinterpret_cast<const Bytef*>(body.data()),
+				    static_cast<uInt>(body.size()));
+			return big_endian_32(static_cast<uint32_t>(payload.size())) + body +
+			       big_endian_32(static_cast<uint32_t>(crc));
+		};
+
+		// 2x2 8-bit RGB image:
+		// Row 0: (10,20,30), (40,50,60) -> Filter 1 (Sub): [1, 10,20,30, 30,30,30]
+		// Row 1: (15,25,35), (55,65,75) -> Filter 2 (Up):  [2,  5, 5, 5, 15,15,15]
+		std::string ihdr = big_endian_32(2) + big_endian_32(2) + std::string("\x08\x02\x00\x00\x00", 5);
+		std::string scanlines;
+		const uint8_t raw_rows[] = {1, 10, 20, 30, 30, 30, 30, 2, 5, 5, 5, 15, 15, 15};
+		scanlines.assign(reinterpret_cast<const char*>(raw_rows), sizeof(raw_rows));
+		std::string png = std::string("\x89PNG\r\n\x1A\n", 8) +
+				  png_chunk("IHDR", ihdr) +
+				  png_chunk("IDAT", deflate_bytes(scanlines)) +
+				  png_chunk("IEND", "");
+		write_file(temp_dir / "valid_rgb.png", png);
+
+		DecodedImage decoded = DecompressImage::decompress_png(temp_dir / "valid_rgb.png");
+		const std::vector<uint8_t> expected_rgb = {10, 20, 30, 40, 50, 60, 15, 25, 35, 55, 65, 75};
+		test_check(decoded.is_valid && !decoded.compressed_bitstream,
+			   "decompress_png decodes zlib IDAT into raw uncompressed RGB pixels", pass_count, fail_count);
+		test_check(decoded.width == 2 && decoded.height == 2 && decoded.channels == 3,
+			   "decompress_png extracts exact 2x2x3 dimensions", pass_count, fail_count);
+		test_check(decoded.pixels == expected_rgb,
+			   "decompress_png reconstructs exact RGB pixels through Sub & Up filters", pass_count, fail_count);
+	}
+
+	// 6.10 Non-media files rejected cleanly by decode_image / decode_audio / decode_video
+	{
+		std::filesystem::path plain_file = temp_dir / "plain_reject.txt";
+		write_file(plain_file, "Plain text is neither image, audio, nor video.");
+		test_check(!DecompressImage::decode_image(plain_file).is_valid,
+			   "decode_image rejects non-image text files", pass_count, fail_count);
+		test_check(!DecompressAudio::decode_audio(plain_file).is_valid,
+			   "decode_audio rejects non-audio text files", pass_count, fail_count);
+		test_check(!DecompressVideo::decode_video(plain_file).is_valid,
+			   "decode_video rejects non-video text files", pass_count, fail_count);
+	}
+
+	// 6.11 PDF <hex> strings + /ToUnicode CMap decoding
+	{
+		std::string cmap_body =
+			"begincmap\n"
+			"8 beginbfchar\n"
+			"<0001> <0048>\n<0002> <0069>\n<0003> <0020>\n<0004> <0041>\n"
+			"<0005> <0078>\n<0006> <0069>\n<0007> <006F>\n<0008> <006D>\n"
+			"endbfchar\nendcmap\n";
+		std::string text_body = "BT\n/F1 12 Tf\n<00010002000300040005000600070008> Tj\nET\n";
+		std::string pdf_cmap =
+			"%PDF-1.4\n"
+			"4 0 obj << /Length " + std::to_string(cmap_body.size()) + " >> stream\n" +
+			cmap_body + "endstream endobj\n"
+			"5 0 obj << /Length " + std::to_string(text_body.size()) + " >> stream\n" +
+			text_body + "endstream endobj\n%%EOF";
+		write_file(temp_dir / "cmap_hex.pdf", pdf_cmap);
+		std::string decoded_pdf = DecompressDocument::decompress_pdf(temp_dir / "cmap_hex.pdf");
+		test_check(decoded_pdf.find("Hi Axiom") != std::string::npos,
+			   "decompress_pdf resolves <hex> strings via /ToUnicode CMap", pass_count, fail_count);
+	}
+
+	// 6.12 DOCX XML entities & mid-word <w:t> run concatenation
+	{
+		std::filesystem::path entity_docx = temp_dir / "entities.docx";
+		write_file(entity_docx,
+			   "PK\x03\x04<w:document><w:body>"
+			   "<w:p><w:r><w:t>Ax</w:t></w:r><w:r><w:t>iom</w:t></w:r>"
+			   "<w:r><w:t> &amp; &lt;Core&gt; &#x27;OK&#x27;</w:t></w:r></w:p>"
+			   "</w:body></w:document>");
+		std::string docx_out = DecompressDocument::decompress_docx(entity_docx);
+		test_check(docx_out.find("Axiom") != std::string::npos,
+			   "decompress_docx joins split <w:t> runs without inserting mid-word spaces", pass_count, fail_count);
+		test_check(docx_out.find("& <Core> 'OK'") != std::string::npos,
+			   "decompress_docx decodes XML named and numeric entities", pass_count, fail_count);
 	}
 
 	// Clean up temp directory

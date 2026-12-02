@@ -57,6 +57,23 @@ bool test_optimizer() {
 	// Expected windows per chunk: floor((RAM_BUFFER - WINDOW_ELEMENTS - TARGET_ELEMENTS) / TOKEN_DIM) + 1
 	const size_t EXPECTED_WINDOWS = (RAM_BUFFER - WINDOW_ELEMENTS - TARGET_ELEMENTS) / TOKEN_DIM + 1;
 
+	// Generate a self-contained deterministic BF16 fixture decoupled from test_embeddings
+	const std::filesystem::path fixture_path =
+		test_core_dir() / config::database_folder / "test_optimizer_fixture.bin";
+	std::error_code fixture_ec;
+	std::filesystem::create_directories(fixture_path.parent_path(), fixture_ec);
+	const size_t fixture_elements = 2 * RAM_BUFFER + WINDOW_ELEMENTS;
+	std::vector<std::bfloat16_t> fixture_data(fixture_elements);
+	for (size_t i = 0; i < fixture_elements; ++i) {
+		fixture_data[i] = static_cast<std::bfloat16_t>(static_cast<float>((i % 251) + 1) * 0.01f);
+	}
+	{
+		std::ofstream fixture_out(fixture_path, std::ios::binary | std::ios::trunc);
+		fixture_out.write(reinterpret_cast<const char*>(fixture_data.data()),
+				  static_cast<std::streamsize>(fixture_data.size() * sizeof(std::bfloat16_t)));
+	}
+	check(std::filesystem::exists(fixture_path), "Self-contained BF16 optimizer fixture written");
+
 	// ── [1] Initial Portion state ────────────────────────────────────────────
 	std::cout << "\n[1] Initial Portion state\n";
 	Portion portion(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
@@ -76,7 +93,7 @@ bool test_optimizer() {
 	check(portion.context_window_tokens[0] != nullptr, "context_window_tokens allocated");
 	check(portion.target_tokens[0] != nullptr, "target_tokens allocated");
 
-	Optimizer optimizer(test_embedded_path(), c.learning_rate);
+	Optimizer optimizer(fixture_path, c.learning_rate);
 
 	// ── [2] disk_to_ram — first load ─────────────────────────────────────────
 	std::cout << "\n[2] disk_to_ram — first load\n";
@@ -102,9 +119,8 @@ bool test_optimizer() {
 
 	// ── [4] disk_to_ram — second load (carry-forward) ────────────────────────
 	std::cout << "\n[4] disk_to_ram — second load (carry-forward)\n";
-	// ram_buffer_tokens still holds the old 100 elements.
-	// disk_to_ram must: read carry (last WINDOW_ELEMENTS=16), clear, prepend carry,
-	// then fill so total == RAM_BUFFER again.
+	// ram_buffer_tokens still holds the old chunk.
+	// disk_to_ram must: prepend carry (last WINDOW_ELEMENTS), then fill so total == RAM_BUFFER again.
 	check_eq(portion.ram_buffer_tokens.size(),
 		 RAM_BUFFER,
 		 "buffer still holds data (not cleared by load_context_window)");
@@ -115,24 +131,31 @@ bool test_optimizer() {
 	check(portion.buffer_in_use.load() == false, "buffer lock released 2nd load");
 
 	// ── [5] Carry-forward correctness ────────────────────────────────────────
-	std::cout << "\n[5] Carry-forward sanity\n";
+	std::cout << "\n[5] Carry-forward exact verification\n";
 	check(portion.ram_buffer_tokens.size() == RAM_BUFFER, "carry prepended + disk fill = RAM_BUFFER");
-	// Every element at the carry positions should be a valid BF16 value
-	bool carry_nonzero = false;
+	bool carry_exact = true;
 	for (size_t i = 0; i < WINDOW_ELEMENTS; ++i) {
-		if (static_cast<double>(portion.ram_buffer_tokens[i]) != 0.0) {
-			carry_nonzero = true;
+		if (portion.ram_buffer_tokens[i] != fixture_data[RAM_BUFFER - WINDOW_ELEMENTS + i]) {
+			carry_exact = false;
 			break;
 		}
 	}
-	check(carry_nonzero, "carry-forward region contains non-zero values");
+	check(carry_exact, "carry-forward region matches previous chunk tail bit-for-bit");
+	bool refill_exact = true;
+	for (size_t i = 0; i < RAM_BUFFER - WINDOW_ELEMENTS; ++i) {
+		if (portion.ram_buffer_tokens[WINDOW_ELEMENTS + i] != fixture_data[RAM_BUFFER + i]) {
+			refill_exact = false;
+			break;
+		}
+	}
+	check(refill_exact, "post-carry region matches next disk slice bit-for-bit");
 
 	// ── [6] Lock safety — buffer_in_use blocks disk_to_ram ───────────────────
 	std::cout << "\n[6] Lock safety\n";
 	{
 		Portion locked(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
 		locked.buffer_in_use.store(true, std::memory_order_relaxed);
-		Optimizer opt2(test_embedded_path(), c.learning_rate);
+		Optimizer opt2(fixture_path, c.learning_rate);
 		opt2.disk_to_ram(locked); // must be a no-op
 		check_eq(locked.ram_buffer_tokens.size(),
 			 size_t {0},
@@ -141,7 +164,7 @@ bool test_optimizer() {
 	{
 		Portion locked(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
 		locked.context_in_use.store(true, std::memory_order_relaxed);
-		Optimizer opt3(test_embedded_path(), c.learning_rate);
+		Optimizer opt3(fixture_path, c.learning_rate);
 		opt3.disk_to_ram(locked); // must be a no-op
 		check_eq(locked.ram_buffer_tokens.size(),
 			 size_t {0},
@@ -195,7 +218,7 @@ bool test_optimizer() {
 		check_eq(ring_buffer.available_chunks(), size_t {0}, "0 available chunks after pop");
 
 		// Test Optimizer prefetch controls
-		Optimizer prefetch_opt(test_embedded_path(), c.learning_rate);
+		Optimizer prefetch_opt(fixture_path, c.learning_rate);
 		Portion test_portion(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
 		check(!prefetch_opt.is_prefetch_running(), "Prefetch not running initially");
 		prefetch_opt.start_prefetch(test_portion);
@@ -203,7 +226,10 @@ bool test_optimizer() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		prefetch_opt.stop_prefetch();
 		check(!prefetch_opt.is_prefetch_running(), "Prefetch stopped after stop_prefetch");
+		prefetch_opt.close_stream();
 	}
+	optimizer.close_stream();
+	std::filesystem::remove(fixture_path, fixture_ec);
 
 	// ── [9] Token-ID Ocean -> Pool -> Glass Streaming Cycle ──────────────────
 	std::cout << "\n[9] Token-ID Ocean -> Pool -> Glass Streaming Cycle\n";

@@ -293,7 +293,8 @@ public:
 					 float mfu_pct,
 					 size_t vram_alloc_bytes = 0,
 					 size_t vram_safety_margin_bytes = 0,
-					 const std::string& arch_tag = "sm_89") {
+					 const std::string& arch_tag = "sm_89",
+					 double stability_pct = 100.0) {
 		std::string header =
 			"  PROJECT AXIOM v1.0 • HARDWARE BENCHMARK & SATURATION [" + arch_tag + "]";
 
@@ -347,7 +348,10 @@ public:
 		print_box_line(l5.str());
 
 		std::ostringstream l6;
-		l6 << "  6. HARDWARE STABILITY      :  100.0% Pass   (Locked Boost Frequency)";
+		l6 << std::fixed << std::setprecision(1);
+		l6 << "  6. HARDWARE STABILITY      : " << std::right << std::setw(5) << stability_pct
+		   << "% Pass   ("
+		   << (stability_pct >= 90.0 ? "Steady Boost Clock" : "Clock Variance Detected") << ")";
 		print_box_line(l6.str());
 
 		std::cout

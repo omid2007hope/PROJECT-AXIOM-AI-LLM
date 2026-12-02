@@ -147,6 +147,17 @@ private:
 		return true;
 	}
 
+	static bool is_capturing_stream(cudaStream_t stream) {
+		if (!stream)
+			return false;
+		cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+		if (cudaStreamIsCapturing(stream, &status) != cudaSuccess) {
+			cudaGetLastError();
+			return false;
+		}
+		return status != cudaStreamCaptureStatusNone;
+	}
+
 public:
 	CachingAllocator() = default;
 
@@ -159,15 +170,18 @@ public:
 			return nullptr;
 		}
 
+		const bool capturing = is_capturing_stream(stream);
 		size_t aligned_bytes = (bytes + MEMORY_ALIGNMENT - 1) & ~(MEMORY_ALIGNMENT - 1);
 		std::lock_guard<std::mutex> lock(allocator_mutex);
 
-		if (arena_base == nullptr) {
+		if (arena_base == nullptr && !capturing) {
 			initialize_arena(aligned_bytes);
 		}
 
 		if (arena_base != nullptr) {
-			reclaim_completed_blocks();
+			if (!capturing) {
+				reclaim_completed_blocks();
+			}
 
 			MemoryBlock* best_fit = nullptr;
 			// Pass 1: Prefer blocks whose release event has already completed on GPU
@@ -288,6 +302,13 @@ public:
 					}
 					block->is_free = true;
 					allocated_bytes -= block->size;
+
+					if (is_capturing_stream(stream)) {
+						block->event_pending = false;
+						block->release_stream = nullptr;
+						coalesce_free_neighbors(block);
+						return;
+					}
 
 					if (block->release_event == nullptr) {
 						if (cudaEventCreateWithFlags(&block->release_event,

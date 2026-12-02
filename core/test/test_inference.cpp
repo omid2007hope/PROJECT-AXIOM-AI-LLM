@@ -92,7 +92,7 @@ bool test_inference() {
 		   s_pass,
 		   s_fail);
 
-	// 1.5 Modality Boundary Check: Text/Number IDs must strictly reside in [4, 64,511]
+	// 1.5 Modality Boundary Check: Text/Number IDs must strictly reside in [TEXT_START_ID, TEXT_MAX_ID]
 	bool text_ids_in_bounds = true;
 	for (const auto& [word, id] : input.main_dictionary) {
 		if (id < vocab::TEXT_START_ID || id > vocab::TEXT_MAX_ID) {
@@ -101,7 +101,7 @@ bool test_inference() {
 		}
 	}
 	test_check(text_ids_in_bounds,
-		   "All allocated main IDs strictly within [4, 64,511]",
+		   "All allocated main IDs strictly within [TEXT_START_ID, TEXT_MAX_ID]",
 		   s_pass,
 		   s_fail);
 
@@ -216,25 +216,36 @@ bool test_inference() {
 		      s_pass,
 		      s_fail);
 
-	// 3.3 Image Modality (Discrete visual bytes: 64,512 to 64,767)
+	// 3.3 Image Modality (Discrete visual bytes: [VISUAL_START_ID..VISUAL_END_ID])
 	uint32_t img_token_255 = vocab::VISUAL_START_ID + 255;
+	uint32_t img_token_128 = vocab::VISUAL_START_ID + 128;
 	input.image_dictionary[static_cast<uint8_t>(255)] = img_token_255;
+	input.image_dictionary[static_cast<uint8_t>(128)] = img_token_128;
 	test_check_eq(parser.token_to_string(input, img_token_255),
 		      std::string("[Image byte: 255]"),
 		      "Image token decodes to '[Image byte: 255]'",
 		      s_pass,
 		      s_fail);
 
-	// 3.4 Video Modality (Discrete visual bytes: 64,512 to 64,767)
-	uint32_t vid_token_128 = vocab::VISUAL_START_ID + 128;
+	// 3.4 Video Modality (Distinct video bytes: [VIDEO_START_ID..VIDEO_END_ID], disjoint from Image)
+	uint32_t vid_token_128 = vocab::VIDEO_START_ID + 128;
 	input.video_dictionary[static_cast<uint8_t>(128)] = vid_token_128;
+	test_check(img_token_128 != vid_token_128,
+		   "Image byte 128 and Video byte 128 occupy disjoint token IDs",
+		   s_pass,
+		   s_fail);
+	test_check_eq(parser.token_to_string(input, img_token_128),
+		      std::string("[Image byte: 128]"),
+		      "Image byte 128 still decodes unambiguously alongside Video byte 128",
+		      s_pass,
+		      s_fail);
 	test_check_eq(parser.token_to_string(input, vid_token_128),
 		      std::string("[Video byte: 128]"),
 		      "Video token decodes to '[Video byte: 128]'",
 		      s_pass,
 		      s_fail);
 
-	// 3.5 Voice Modality (Discrete acoustic bytes: 64,768 to 65,023)
+	// 3.5 Voice Modality (Discrete acoustic bytes: [ACOUSTIC_START_ID..ACOUSTIC_END_ID])
 	uint32_t voice_token_64 = vocab::ACOUSTIC_START_ID + 64;
 	input.voice_dictionary[static_cast<uint8_t>(64)] = voice_token_64;
 	test_check_eq(parser.token_to_string(input, voice_token_64),
@@ -309,6 +320,7 @@ bool test_inference() {
 
 	size_t vram_free_start = 0, vram_total_start = 0;
 	get_gpu_telemetry(&vram_free_start, &vram_total_start);
+	const size_t alloc_start = get_allocated_vram();
 
 	const size_t STRESS_PASSES = 100;
 	bool all_inference_finite = true;
@@ -353,16 +365,17 @@ bool test_inference() {
 
 	size_t vram_free_end = 0, vram_total_end = 0;
 	get_gpu_telemetry(&vram_free_end, &vram_total_end);
+	const size_t alloc_end = get_allocated_vram();
 	std::cout << "  [VRAM Check] start=" << vram_free_start << " end=" << vram_free_end
 		  << " diff="
 		  << (static_cast<long long>(vram_free_start) -
 		      static_cast<long long>(vram_free_end))
-		  << " allocator_used=" << get_allocated_vram() << "\n";
+		  << " allocator_start=" << alloc_start << " allocator_end=" << alloc_end << "\n";
 
-	// VRAM must not decrease over the 100 iterations (zero memory leakage)
-	test_check(vram_free_end >= vram_free_start ||
-			   (vram_free_start - vram_free_end) < 1024 * 1024 ||
-			   get_allocated_vram() < 1024 * 1024,
+	// Strict VRAM leak guard: allocator usage cannot grow and free VRAM must not drop > 2 MiB
+	test_check(alloc_end <= alloc_start &&
+			   (vram_free_end >= vram_free_start ||
+			    (vram_free_start - vram_free_end) < 2 * 1024 * 1024),
 		   "Zero VRAM leakage detected across 100 consecutive Tensor Core inferences",
 		   s_pass,
 		   s_fail);
@@ -545,14 +558,17 @@ bool test_inference() {
 		   s_pass,
 		   s_fail);
 
-	// 9.2 Quality check: multi-token generation diversity (not all identical tokens)
+	// 9.2 Quality check: multi-token generation diversity, zero unmapped holes, zero <UNK>
 	std::unordered_set<std::string> unique_tokens;
 	size_t unk_count = 0;
+	size_t unmapped_count = 0;
 	std::cout << "  [DEBUG bench_tokens]: ";
 	for (const auto& tok : bench_tokens) {
 		std::cout << tok << " ";
-		if (tok == "<UNK>")
+		if (tok == "<UNK>" || tok == "<PAD>")
 			++unk_count;
+		if (tok.rfind("[Token #", 0) == 0 || tok.rfind("[Unknown #", 0) == 0)
+			++unmapped_count;
 		unique_tokens.insert(tok);
 	}
 	std::cout << "\n  [DEBUG unique_tokens count]: " << unique_tokens.size() << "\n";
@@ -560,10 +576,67 @@ bool test_inference() {
 		   "Gate 1: Stochastic sampling produces diverse tokens (unique > 1)",
 		   s_pass,
 		   s_fail);
-	test_check(unk_count < bench_tokens.size(),
-		   "Gate 1: No <UNK> saturation during generation (not 100% UNK)",
-		   s_pass,
-		   s_fail);
+	test_check_eq(unk_count,
+		      static_cast<size_t>(0),
+		      "Gate 1: Zero <UNK>/<PAD> tokens sampled during generation",
+		      s_pass,
+		      s_fail);
+	test_check_eq(unmapped_count,
+		      static_cast<size_t>(0),
+		      "Gate 1: Zero unmapped [Token #...] holes sampled during generation",
+		      s_pass,
+		      s_fail);
+
+	// 9.3 KV-Cached 4-Layer Trained Transformer Generation Benchmark
+	{
+		Elements xform_gen_elems {};
+		AI xform_gen_ai(in_dim, out_dim, w_min, w_max, xform_gen_elems, false);
+		test_check(xform_gen_ai.build_transformer_block(out_dim, axiom::NUM_HEADS, 64, 4, 42),
+			   "Gate 1 (Transformer): Allocated 4-layer Transformer for KV-cached decode",
+			   s_pass,
+			   s_fail);
+		xform_gen_ai.enable_transformer = true;
+		xform_gen_ai.upload_weights();
+
+		// Warm-up allocates KV-cache buffers once
+		xform_gen_ai.generate("The quick brown fox", parser, input, 2,
+				      SamplingConfig {0.7f, 40, 0.9f, 1234ULL}, nullptr);
+
+		std::vector<std::string> xform_tokens;
+		auto xf_start = std::chrono::high_resolution_clock::now();
+		bool xf_ok = xform_gen_ai.generate("The quick brown fox",
+						   parser,
+						   input,
+						   32,
+						   SamplingConfig {0.7f, 40, 0.9f, 424242ULL},
+						   [&](const std::string& tok) { xform_tokens.push_back(tok); });
+		auto xf_end = std::chrono::high_resolution_clock::now();
+		double xf_sec = std::chrono::duration<double>(xf_end - xf_start).count();
+		double xf_tps = (xf_sec > 0.0) ? (xform_tokens.size() / xf_sec) : 0.0;
+		size_t xf_invalid = 0;
+		for (const auto& tok : xform_tokens) {
+			if (tok == "<UNK>" || tok == "<PAD>" || tok.rfind("[Token #", 0) == 0) {
+				++xf_invalid;
+			}
+		}
+		std::cout << "  [Gate 1 Transformer KV-Cache] Throughput: "
+			  << static_cast<int>(xf_tps) << " tokens/sec (" << xform_tokens.size()
+			  << " tokens)\n";
+		test_check(xf_ok && !xform_tokens.empty(),
+			   "Gate 1 (Transformer): KV-cached 4-layer generate succeeds",
+			   s_pass,
+			   s_fail);
+		test_check_eq(xf_invalid,
+			      static_cast<size_t>(0),
+			      "Gate 1 (Transformer): Zero <UNK>/<PAD>/unmapped tokens sampled",
+			      s_pass,
+			      s_fail);
+		test_check(xf_tps > 20.0,
+			   "Gate 1 (Transformer): KV-cached 4-layer decode sustains > 20 tok/s",
+			   s_pass,
+			   s_fail);
+		xform_gen_ai.release_trained_cache();
+	}
 
 	// ── [10] Gate 4 Verification: PagedAttention KV-Cache & COW Prefix Sharing ───
 	std::cout << "\n[10] Gate 4 Verification: PagedAttention KV-Cache & COW Prefix Sharing\n";

@@ -53,6 +53,7 @@ private:
 
 	// Training steps launched since the last read_loss()
 	size_t pending_steps = 0;
+	size_t pending_optimizer_steps = 0;
 
 	// Copies the last forward pass output and the GPU-argmax token to the host
 	bool read_prediction(std::vector<float>& output_prediction);
@@ -62,10 +63,12 @@ public:
 
 	AI& operator=(const AI&) = delete;
 
-	size_t vocab_size = axiom::VOCAB_SIZE;
+	size_t vocab_size = config::default_vocab_size;
 	size_t embedding_dim = axiom::TOKEN_DIM;
 	size_t active_vocab_size = 0;
 	uint32_t random_seed = config::random_seed;
+	size_t gradient_accumulation_steps = 1;
+	size_t accumulation_micro_step = 0;
 
 	// Milestone 3: Discrete Autoregressive Token Classification
 	uint32_t last_predicted_token_id = 0;
@@ -127,6 +130,7 @@ public:
 
 	// Allocate or release training embedding table on demand
 	bool ensure_training_embeddings(bool populate_host = true);
+	bool resize_vocabulary(size_t new_vocab_size);
 	void release_training_embeddings();
 
 	// Canonical transformer dimensions shared across training, validation, and inference
@@ -134,6 +138,19 @@ public:
 
 	// Free mmap GQA inference arena, activation buffers, and KV cache
 	void release_inference_model();
+
+	// KV cache for trained AXIOM_V1 transformer decoding
+	std::vector<void*> trained_key_caches;
+	std::vector<void*> trained_value_caches;
+	size_t trained_cache_capacity = 0;
+	size_t trained_cache_dim = 0;
+	void* trained_logits_buffer = nullptr;
+	size_t trained_logits_capacity = 0;
+	bool ensure_trained_cache(size_t max_seq_len);
+	void release_trained_cache();
+	bool step_trained_transformer(uint32_t token_id,
+	                              size_t token_pos,
+	                              std::vector<float>* out_logits = nullptr);
 
 	// Method to reset all parameters/weights back to chaotic state
 	void reset_weights(Elements& elements);
@@ -144,6 +161,7 @@ public:
 
 	// The Training Loop Orchestrator
 	TrainStatus train(Optimizer& optimizer, Portion& portion);
+	bool flush_accumulated_gradients(float learning_rate);
 
 	// Mean training loss (0.5 * squared error per step, measured before each update)
 	// over the steps since the previous call. `steps` receives how many that was.

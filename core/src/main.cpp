@@ -76,6 +76,7 @@ inline int _fileno(FILE* stream)
 #include "../include/telemetry.hpp"
 #include "../src/CUDA/kernel/forward_pass.cuh"
 
+#ifdef AXIOM_TEST_RUNNER
 bool test_path();
 bool test_ifstream();
 bool test_embeddings();
@@ -87,8 +88,7 @@ bool test_ai();
 bool test_inference();
 bool test_identifier();
 bool test_decompressor();
-
-bool test_all_backward_pass_individually();
+#endif
 
 // *****************************************************************************
 // Configuration: the single source of truth for everything the backend uses
@@ -120,6 +120,76 @@ std::filesystem::path locate_core_dir()
 	}
 	std::filesystem::path p = std::filesystem::absolute(__FILE__).parent_path().parent_path();
 	return p.empty() ? cur : p;
+}
+
+void ensure_runtime_directories(const std::filesystem::path& core_dir)
+{
+	std::error_code dir_ec;
+	std::filesystem::create_directories(core_dir / config::training_folder, dir_ec);
+	dir_ec.clear();
+	std::filesystem::create_directories(core_dir / config::models_folder, dir_ec);
+}
+
+void resolve_chat_paths(const std::filesystem::path& core_dir,
+                        const std::filesystem::path& custom_weights,
+                        const std::filesystem::path& custom_vocab,
+                        std::filesystem::path& out_weights,
+                        std::filesystem::path& out_vocab)
+{
+	const std::filesystem::path training_dir = core_dir / config::training_folder;
+	const std::filesystem::path model_dir = core_dir / config::models_folder;
+	const std::filesystem::path parent_models = core_dir.parent_path() / config::models_folder;
+	const std::filesystem::path parent_training = core_dir.parent_path() / config::training_folder;
+
+	if (!custom_weights.empty())
+	{
+		out_weights = custom_weights;
+	}
+	else
+	{
+		out_weights = model_dir / config::llm_weights_file;
+		const std::vector<std::filesystem::path> weight_candidates = {
+		    model_dir / config::llm_weights_file,
+		    parent_models / config::llm_weights_file,
+		    model_dir / config::llm_weights_3b_file,
+		    parent_models / config::llm_weights_3b_file,
+		    training_dir / config::weights_file,
+		    parent_training / config::weights_file,
+		    model_dir / config::weights_file,
+		    parent_models / config::weights_file};
+		for (const auto& candidate : weight_candidates)
+		{
+			if (std::filesystem::exists(candidate))
+			{
+				out_weights = candidate;
+				break;
+			}
+		}
+	}
+
+	if (!custom_vocab.empty())
+	{
+		out_vocab = custom_vocab;
+	}
+	else
+	{
+		out_vocab = model_dir / config::llm_vocab_file;
+		const std::vector<std::filesystem::path> vocab_candidates = {
+		    model_dir / config::llm_vocab_file,
+		    parent_models / config::llm_vocab_file,
+		    training_dir / config::vocab_file,
+		    parent_training / config::vocab_file,
+		    model_dir / config::vocab_file,
+		    parent_models / config::vocab_file};
+		for (const auto& candidate : vocab_candidates)
+		{
+			if (std::filesystem::exists(candidate))
+			{
+				out_vocab = candidate;
+				break;
+			}
+		}
+	}
 }
 
 // *****************************************************************************
@@ -425,24 +495,32 @@ void run_chat_engine(AI& ai,
 	}
 #endif
 
+	const std::filesystem::path core_dir = locate_core_dir();
+	const std::filesystem::path training_dir = core_dir / config::training_folder;
+	const std::filesystem::path model_dir = core_dir / config::models_folder;
+	const std::filesystem::path parent_models = core_dir.parent_path() / config::models_folder;
+	const std::filesystem::path parent_training = core_dir.parent_path() / config::training_folder;
+
 	std::filesystem::path target_weights = weights_path;
 	std::filesystem::path target_vocab = vocab_path;
 
-	const std::vector<std::filesystem::path> weights_candidates = {"models/axiom.axiom",
-	                                                               "../models/axiom.axiom",
-	                                                               "models/axiom3b.axiom",
-	                                                               "../models/axiom3b.axiom",
-	                                                               "training/weights.axiom",
-	                                                               "../training/weights.axiom",
-	                                                               "models/weights.axiom",
-	                                                               "../models/weights.axiom"};
+	const std::vector<std::filesystem::path> weights_candidates = {
+	    model_dir / config::llm_weights_file,
+	    parent_models / config::llm_weights_file,
+	    model_dir / config::llm_weights_3b_file,
+	    parent_models / config::llm_weights_3b_file,
+	    training_dir / config::weights_file,
+	    parent_training / config::weights_file,
+	    model_dir / config::weights_file,
+	    parent_models / config::weights_file};
 
-	const std::vector<std::filesystem::path> vocab_candidates = {"models/axiom_vocab.axiom",
-	                                                             "../models/axiom_vocab.axiom",
-	                                                             "training/vocab.axiom",
-	                                                             "../training/vocab.axiom",
-	                                                             "models/vocab.axiom",
-	                                                             "../models/vocab.axiom"};
+	const std::vector<std::filesystem::path> vocab_candidates = {
+	    model_dir / config::llm_vocab_file,
+	    parent_models / config::llm_vocab_file,
+	    training_dir / config::vocab_file,
+	    parent_training / config::vocab_file,
+	    model_dir / config::vocab_file,
+	    parent_models / config::vocab_file};
 
 	if (!std::filesystem::exists(target_weights))
 	{
@@ -525,7 +603,7 @@ void run_chat_engine(AI& ai,
 		    << ai.config_.num_kv_heads << " KV-Heads\033[0m (Head Dim: " << ai.config_.head_dim
 		    << ")\n"
 		    << "  Context Window     : \033[1;33m" << ai.config_.max_seq_len
-		    << " tokens\033[0m (Paged Dynamic KV-Cache)\n"
+		    << " tokens\033[0m (Contiguous KV-Cache)\n"
 		    << "  Compute Hardware   : \033[1;32m128-Bit uint4 Coalesced Memory + GPU Softmax/Argmax\033[0m\n"
 		    << "  Vocabulary Size    : \033[1;33m" << ai.config_.vocab_size
 		    << " tokens\033[0m (BPE Exact Code Preserved)\n"
@@ -549,12 +627,11 @@ void run_chat_engine(AI& ai,
 		if (!std::filesystem::exists(target_vocab))
 		{
 			const std::vector<std::filesystem::path> perceptron_vocab_candidates = {
-			    "training/vocab.axiom",
-			    "../training/vocab.axiom",
-			    "vocab.axiom",
-			    "../vocab.axiom",
-			    "models/vocab.axiom",
-			    "../models/vocab.axiom"};
+			    training_dir / config::vocab_file,
+			    parent_training / config::vocab_file,
+			    core_dir / config::vocab_file,
+			    model_dir / config::vocab_file,
+			    parent_models / config::vocab_file};
 			for (const auto& cand : perceptron_vocab_candidates)
 			{
 				if (std::filesystem::exists(cand))
@@ -591,19 +668,30 @@ void run_chat_engine(AI& ai,
 		    << "\033[1;36m========================================================================\033[0m\n";
 		if (is_trained_transformer)
 		{
+			const size_t layer_params =
+			    active_layout.layer_count *
+			    (4U * active_layout.model_dimension * active_layout.model_dimension +
+			     3U * active_layout.model_dimension * active_layout.feedforward_dimension +
+			     2U * active_layout.model_dimension);
+			const size_t embedding_params =
+			    ai.vocab_size * active_layout.model_dimension + active_layout.model_dimension;
 			std::cout << "  Model Architecture : \033[1;32mMulti-Layer Causal Transformer ("
 			          << active_layout.layer_count << " layers, D=" << active_layout.model_dimension
 			          << ", FFN=" << active_layout.feedforward_dimension
-			          << ", H=" << active_layout.head_count << ")\033[0m\n";
+			          << ", H=" << active_layout.head_count << ")\033[0m\n"
+			          << "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string()
+			          << " (" << layer_params << " transformer + " << embedding_params
+			          << " tied embedding params)\033[0m\n";
 		}
 		else
 		{
 			std::cout
-			    << "  Model Architecture : \033[1;32mSingle Dedicated Multimodal Perceptron\033[0m\n";
+			    << "  Model Architecture : \033[1;32mSingle Dedicated Multimodal Perceptron\033[0m\n"
+			    << "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string() << " ("
+			    << ai.host_weights.size() << " weights | " << ai.host_bias.size()
+			    << " biases)\033[0m\n";
 		}
 		std::cout
-		    << "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string() << " ("
-		    << ai.host_weights.size() << " weights | " << ai.host_bias.size() << " biases)\033[0m\n"
 		    << "  Context Window     : \033[1;33m" << config::context_window_size
 		    << " tokens\033[0m ("
 		    << (config::context_window_size * config::token_dim * sizeof(std::bfloat16_t))
@@ -781,20 +869,28 @@ void run_inference_engine(AI& ai,
 	}
 	else
 	{
-		const std::vector<std::filesystem::path> weights_candidates = {"models/axiom.axiom",
-		                                                               "../models/axiom.axiom",
-		                                                               "models/axiom3b.axiom",
-		                                                               "../models/axiom3b.axiom",
-		                                                               "training/weights.axiom",
-		                                                               "../training/weights.axiom",
-		                                                               "models/weights.axiom",
-		                                                               "../models/weights.axiom"};
-		const std::vector<std::filesystem::path> vocab_candidates = {"models/axiom_vocab.axiom",
-		                                                             "../models/axiom_vocab.axiom",
-		                                                             "training/vocab.axiom",
-		                                                             "../training/vocab.axiom",
-		                                                             "models/vocab.axiom",
-		                                                             "../models/vocab.axiom"};
+		const std::filesystem::path core_dir = locate_core_dir();
+		const std::filesystem::path training_dir = core_dir / config::training_folder;
+		const std::filesystem::path model_dir = core_dir / config::models_folder;
+		const std::filesystem::path parent_models = core_dir.parent_path() / config::models_folder;
+		const std::filesystem::path parent_training =
+		    core_dir.parent_path() / config::training_folder;
+		const std::vector<std::filesystem::path> weights_candidates = {
+		    model_dir / config::llm_weights_file,
+		    parent_models / config::llm_weights_file,
+		    model_dir / config::llm_weights_3b_file,
+		    parent_models / config::llm_weights_3b_file,
+		    training_dir / config::weights_file,
+		    parent_training / config::weights_file,
+		    model_dir / config::weights_file,
+		    parent_models / config::weights_file};
+		const std::vector<std::filesystem::path> vocab_candidates = {
+		    model_dir / config::llm_vocab_file,
+		    parent_models / config::llm_vocab_file,
+		    training_dir / config::vocab_file,
+		    parent_training / config::vocab_file,
+		    model_dir / config::vocab_file,
+		    parent_models / config::vocab_file};
 		for (const auto& candidate : weights_candidates)
 		{
 			if (std::filesystem::exists(candidate))
@@ -1010,16 +1106,19 @@ void run_inference_engine(AI& ai,
 		std::string predicted_token_string = parser.token_to_string(input, predicted_token_id);
 		telemetry.end_inference(ai.host_weights.size());
 
-		std::cout << std::fixed << std::setprecision(4) << "[Tensor Output] [";
-		for (size_t idx = 0; idx < std::min<size_t>(prediction.size(), 4); ++idx)
 		{
-			if (idx > 0)
-				std::cout << ", ";
-			std::cout << prediction[idx];
+			FormatGuard fmt(std::cout);
+			std::cout << std::fixed << std::setprecision(4) << "[Tensor Output] [";
+			for (size_t idx = 0; idx < std::min<size_t>(prediction.size(), 4); ++idx)
+			{
+				if (idx > 0)
+					std::cout << ", ";
+				std::cout << prediction[idx];
+			}
+			std::cout << "]\n"
+			          << "[Next Token ID] #" << predicted_token_id << "\n"
+			          << "[Prediction]    \"" << predicted_token_string << "\"\n";
 		}
-		std::cout << "]\n"
-		          << "[Next Token ID] #" << predicted_token_id << "\n"
-		          << "[Prediction]    \"" << predicted_token_string << "\"\n";
 
 		std::cout << "[Autoregressive Stream]: ";
 		ai.generate(line,
@@ -1092,91 +1191,73 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 	}
 	else
 	{
-		const bool created_bench_layer = ai.layer_weights.empty();
+		const bool created_bench_layers = ai.layer_weights.empty();
+		const bool created_bench_embeddings = (ai.gpu_embeddings.d_table == nullptr);
 		const TransformerLayout bench_layout = ai.resolve_transformer_layout();
 		const size_t bench_dim = bench_layout.model_dimension;
 		const size_t bench_heads = bench_layout.head_count;
 		const size_t bench_ffn = bench_layout.feedforward_dimension;
+		const size_t bench_layers =
+		    created_bench_layers ? config::default_training_layers : ai.layer_weights.size();
+
 		bool bench_ready =
-		    !created_bench_layer ||
-		    ai.build_transformer_block(
-		        bench_dim, bench_heads, bench_ffn, 1, config::default_transformer_randomizer_seed);
+		    (!created_bench_layers ||
+		     ai.build_transformer_block(bench_dim,
+		                                bench_heads,
+		                                bench_ffn,
+		                                bench_layers,
+		                                config::default_transformer_randomizer_seed)) &&
+		    ai.ensure_training_embeddings(false /* populate_host */) &&
+		    ai.ensure_trained_cache(static_cast<size_t>(bench_passes + 16));
 		if (!bench_ready)
 		{
-			std::cerr << "[!] Failed to allocate benchmark transformer block in VRAM.\n";
+			std::cerr << "[!] Failed to allocate benchmark transformer stack & KV cache in VRAM.\n";
 		}
 		else
 		{
-			constexpr size_t bench_seq = 1;
-			const size_t bench_bytes = bench_seq * bench_dim * sizeof(std::bfloat16_t);
-			const std::vector<std::bfloat16_t> init_states(bench_seq * bench_dim,
-			                                               static_cast<std::bfloat16_t>(0.05f));
-			void* d_bench_states = allocate_device_memory(bench_bytes);
-			if (!d_bench_states)
+			std::vector<float> bench_logits;
+			for (int i = 0; i < 10; ++i)
 			{
-				std::cerr << "[!] Failed to allocate benchmark activation buffer in VRAM.\n";
+				ai.step_trained_transformer(vocab::TEXT_START_ID + static_cast<uint32_t>(i),
+				                            static_cast<size_t>(i),
+				                            &bench_logits);
 			}
-			else
-			{
-				upload_device_buffer(d_bench_states, init_states.data(), bench_bytes);
 
-				for (int i = 0; i < 10; ++i)
+			std::cout << "[..] Executing " << bench_passes
+			          << " Hardware-Timed KV-Cached Decode Steps (" << ai.layer_weights.size()
+			          << "-Layer Transformer + Readout + Tied LM Head, D=" << bench_dim
+			          << ", FFN=" << bench_ffn << ", V=" << ai.vocab_size << ")...\n";
+
+			telemetry.begin_inference();
+			for (int i = 0; i < bench_passes; ++i)
+			{
+				const uint32_t tok = vocab::TEXT_START_ID + static_cast<uint32_t>(i % 64);
+				ai.step_trained_transformer(tok, static_cast<size_t>(i), &bench_logits);
+				if (i == 0)
 				{
-					for (size_t l = 0; l < ai.layer_weights.size(); ++l)
-					{
-						transformer_forward_block(d_bench_states,
-						                          &ai.layer_weights[l],
-						                          &ai.layer_activations[l],
-						                          bench_seq,
-						                          bench_dim,
-						                          bench_heads,
-						                          bench_ffn,
-						                          0);
-					}
+					telemetry.record_first_token();
 				}
-				sync_cuda_stream(0);
-
-				std::cout << "[..] Executing " << bench_passes
-				          << " Hardware-Timed Tensor Core Inferences (" << ai.layer_weights.size()
-				          << "-Layer Transformer, S=" << bench_seq << ", D=" << bench_dim
-				          << ", FFN=" << bench_ffn << ")...\n";
-
-				telemetry.begin_inference();
-				for (int i = 0; i < bench_passes; ++i)
+				else
 				{
-					for (size_t l = 0; l < ai.layer_weights.size(); ++l)
-					{
-						transformer_forward_block(d_bench_states,
-						                          &ai.layer_weights[l],
-						                          &ai.layer_activations[l],
-						                          bench_seq,
-						                          bench_dim,
-						                          bench_heads,
-						                          bench_ffn,
-						                          0);
-					}
-					if (i == 0)
-					{
-						sync_cuda_stream(0);
-						telemetry.record_first_token();
-					}
-					else
-					{
-						telemetry.record_token();
-					}
+					telemetry.record_token();
 				}
-				sync_cuda_stream(0);
-				const size_t active_params = ai.layer_weights.size() * (4 * bench_dim * bench_dim +
-				                                                        3 * bench_dim * bench_ffn);
-				telemetry.end_inference(active_params, "INFERENCE DISPATCH LATENCY");
-				free_device_memory(d_bench_states);
 			}
+			const size_t active_params =
+			    ai.layer_weights.size() *
+			        (4U * bench_dim * bench_dim + 3U * bench_dim * bench_ffn + 2U * bench_dim) +
+			    (ai.vocab_size * bench_dim) + bench_dim;
+			telemetry.end_inference(active_params, "INFERENCE DISPATCH LATENCY");
+			ai.release_trained_cache();
+		}
 
-			if (created_bench_layer)
-			{
-				ai.free_training_layers();
-				ai.enable_transformer = false;
-			}
+		if (created_bench_layers)
+		{
+			ai.free_training_layers();
+			ai.enable_transformer = false;
+		}
+		if (created_bench_embeddings)
+		{
+			ai.release_training_embeddings();
 		}
 	}
 
@@ -1187,35 +1268,40 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 
 	constexpr size_t SAFETY_HEADROOM_BYTES = 2048ULL * 1024 * 1024; // 2.0 GB Headroom for OS & DWM
 	size_t vram_alloc_bytes = 0;
+	size_t vram_remaining_bytes = SAFETY_HEADROOM_BYTES;
 	double vram_bw_gb_s = 0.0;
 	float vram_elapsed_ms = 0.0f;
 
-	if (run_vram_saturation_benchmark(
-	        SAFETY_HEADROOM_BYTES, &vram_alloc_bytes, &vram_bw_gb_s, &vram_elapsed_ms))
+	if (run_vram_saturation_benchmark(SAFETY_HEADROOM_BYTES,
+	                                  &vram_alloc_bytes,
+	                                  &vram_bw_gb_s,
+	                                  &vram_elapsed_ms,
+	                                  &vram_remaining_bytes))
 	{
 		double alloc_gb = static_cast<double>(vram_alloc_bytes) / (1024.0 * 1024.0 * 1024.0);
+		double remain_gb = static_cast<double>(vram_remaining_bytes) / (1024.0 * 1024.0 * 1024.0);
 		double bw_pct = (specs.peak_bandwidth_gb_s > 0.0)
 		                    ? (vram_bw_gb_s / specs.peak_bandwidth_gb_s) * 100.0
 		                    : 0.0;
 		FormatGuard fmt(std::cout);
 		std::cout << "[OK] Dynamically allocated " << std::fixed << std::setprecision(2) << alloc_gb
-		          << " GB synthetic tensors in VRAM (leaving 2.00 GB OS safety headroom)\n"
+		          << " GB synthetic tensors in VRAM (leaving " << remain_gb
+		          << " GB free VRAM headroom)\n"
 		          << "[OK] Vectorized GDDR6 memory streaming bandwidth: " << std::setprecision(1)
 		          << vram_bw_gb_s << " GB/s (" << std::setprecision(1) << bw_pct
 		          << "% of physical bus)\n"
-		          << "[OK] 100% memory integrity verified; VRAM cleanly deallocated.\n";
+		          << "[OK] 100% GPU memory copy integrity verified; VRAM cleanly deallocated.\n";
 	}
 	else
 	{
 		std::cout
-		    << "[!] Insufficient free VRAM for massive allocation test (fallback to safe operational limit).\n";
+		    << "[!] VRAM saturation test failed or insufficient free VRAM for allocation.\n";
 	}
 
-	// Stage 3: Ada Lovelace Tensor Core Saturation Sweep
+	// Stage 3: Tensor Core Saturation Sweep
 	std::cout << "--------------------------------------------------------\n"
-	          << "[STAGE 3/3] Ada Lovelace Tensor Core Saturation Sweep\n"
+	          << "[STAGE 3/3] Tensor Core Saturation Sweep (" << specs.gpu_name << ")\n"
 	          << "            Configuration: M=2048, N=4096, K=4096 (68.7 GFLOPs/sweep)\n"
-	          << "[..] Saturating all 58 Streaming Multiprocessors across 2,048 thread blocks...\n"
 	          << "[..] Locking GPU into P0 Boost Clock and executing 1,000 sustained sweeps...\n"
 	          << std::flush;
 
@@ -1227,9 +1313,16 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 	double sat_tflops = 0.0;
 	double sat_bw = 0.0;
 	float sat_avg_ms = 0.0f;
+	double sat_stability_pct = 0.0;
 
-	if (run_cutlass_saturation_benchmark(
-	        sat_M, sat_N, sat_K, sat_iters, &sat_tflops, &sat_bw, &sat_avg_ms))
+	if (run_cutlass_saturation_benchmark(sat_M,
+	                                     sat_N,
+	                                     sat_K,
+	                                     sat_iters,
+	                                     &sat_tflops,
+	                                     &sat_bw,
+	                                     &sat_avg_ms,
+	                                     &sat_stability_pct))
 	{
 		double best_bw = (vram_bw_gb_s > sat_bw) ? vram_bw_gb_s : sat_bw;
 		float best_bw_pct = (specs.peak_bandwidth_gb_s > 0.0)
@@ -1247,8 +1340,9 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 		                                     best_bw_pct,
 		                                     sat_mfu_pct,
 		                                     vram_alloc_bytes,
-		                                     SAFETY_HEADROOM_BYTES,
-		                                     arch_tag);
+		                                     vram_remaining_bytes,
+		                                     arch_tag,
+		                                     sat_stability_pct);
 	}
 	else
 	{
@@ -1324,10 +1418,10 @@ bool run_training_loop(AI& ai,
 	          << "  [Q] Save and quit training loop\n\n"
 	          << std::flush;
 
-	const float peak_learning_rate =
+	float peak_learning_rate =
 	    (optimizer.learning_rate > 0.0f) ? optimizer.learning_rate : config::learning_rate;
-	const float minimum_learning_rate = peak_learning_rate * 0.10f;
-	const float initial_learning_rate = peak_learning_rate * 0.10f;
+	float minimum_learning_rate = peak_learning_rate * 0.10f;
+	float initial_learning_rate = peak_learning_rate * 0.10f;
 	const size_t warmup_steps =
 	    (target_steps >= 100) ? (target_steps * 2 / 100) : (target_steps / 4);
 
@@ -1338,9 +1432,40 @@ bool run_training_loop(AI& ai,
 	bool has_rolling_loss = false;
 	double last_validation_loss = 0.0;
 	bool has_last_validation = false;
+	TrainingTelemetry last_telemetry {};
+	size_t last_epoch_logged = 0;
+	size_t divergence_retries = 0;
+	constexpr size_t max_divergence_retries = 3;
 	double validation_seconds = 0.0;
 	auto session_start_time = std::chrono::steady_clock::now();
 	bool checkpoint_saved = false;
+	bool training_aborted = false;
+
+	auto save_checkpoint = [&](bool mark_saved) -> bool
+	{
+		if (!ai.flush_accumulated_gradients(optimizer.learning_rate))
+		{
+			std::cerr << "[!] Failed to flush accumulated gradients before saving.\n";
+			return false;
+		}
+		const bool weights_ok = ai.save_weights(weights_path.string());
+		if (!weights_ok)
+		{
+			std::cerr << "[!] Failed to save weights to " << weights_path.string() << "\n";
+			return false;
+		}
+		const bool vocab_ok = parser.save_vocabulary(vocab_path, input);
+		if (!vocab_ok)
+		{
+			std::cerr << "[!] Failed to save vocabulary to " << vocab_path.string() << "\n";
+			return false;
+		}
+		if (mark_saved)
+		{
+			checkpoint_saved = true;
+		}
+		return true;
+	};
 
 	auto rewind_and_reset_brain = [&]() -> bool
 	{
@@ -1364,6 +1489,8 @@ bool run_training_loop(AI& ai,
 		rolling_loss = 0.0;
 		last_validation_loss = 0.0;
 		has_last_validation = false;
+		last_telemetry = {};
+		last_epoch_logged = 0;
 		validation_seconds = 0.0;
 		session_start_time = std::chrono::steady_clock::now();
 		return true;
@@ -1425,24 +1552,19 @@ bool run_training_loop(AI& ai,
 			else if (ch == 's' || ch == 'S')
 			{
 				std::cout << "\n[!] Manual Checkpoint Triggered! Saving weights...\n";
-				if (ai.save_weights(weights_path.string()))
+				if (save_checkpoint(false))
 				{
-					parser.save_vocabulary(vocab_path, input);
 					std::cout << "[OK] Model checkpoint saved to "
 					          << weights_path.filename().string() << "\n\n";
-				}
-				else
-				{
-					std::cerr << "[!] Failed to save weights.\n\n";
 				}
 			}
 			else if (ch == 'q' || ch == 'Q')
 			{
 				std::cout << "\n[!] Stopping training loop. Saving checkpoint...\n";
-				ai.save_weights(weights_path.string());
-				parser.save_vocabulary(vocab_path, input);
-				checkpoint_saved = true;
-				std::cout << "[OK] Checkpoint saved. Exiting training.\n";
+				if (save_checkpoint(true))
+				{
+					std::cout << "[OK] Checkpoint saved. Exiting training.\n";
+				}
 				break;
 			}
 		}
@@ -1478,6 +1600,7 @@ bool run_training_loop(AI& ai,
 		if (status == TrainStatus::Failed)
 		{
 			std::cerr << "\n[!] Training stopped: a GPU step failed.\n";
+			training_aborted = true;
 			break;
 		}
 
@@ -1490,12 +1613,15 @@ bool run_training_loop(AI& ai,
 			    (config::loss_report_interval > 0 && config::loss_report_interval < target_steps)
 			        ? config::loss_report_interval
 			        : std::max<size_t>(1, std::min<size_t>(20, target_steps));
+			const bool at_epoch_boundary =
+			    (steps_per_epoch > 0 && (step % steps_per_epoch == 0) && step < target_steps);
 
-			if (step == 1 || step % report_interval == 0 || step >= target_steps)
+			if (step == 1 || step % report_interval == 0 || at_epoch_boundary || step >= target_steps)
 			{
 				TrainingTelemetry telemetry {};
 				if (ai.read_telemetry(telemetry))
 				{
+					last_telemetry = telemetry;
 					current_loss = telemetry.mean_loss;
 
 					if (!first_loss)
@@ -1516,7 +1642,8 @@ bool run_training_loop(AI& ai,
 					const size_t validation_interval = std::max<size_t>(report_interval * 5U, 100U);
 					const bool run_validation =
 					    !portion.validation_token_ids.empty() &&
-					    (step == 1 || step % validation_interval == 0 || step >= target_steps);
+					    (step == 1 || step % validation_interval == 0 || at_epoch_boundary ||
+					     step >= target_steps);
 					if (run_validation)
 					{
 						const auto val_start = std::chrono::steady_clock::now();
@@ -1535,19 +1662,40 @@ bool run_training_loop(AI& ai,
 					const bool has_validation = has_last_validation;
 					const double validation_loss = last_validation_loss;
 
-					// Divergence guard during training: check non-finite or loss exceeding 16.0 after initial steps
+					// Divergence guard with bounded retry budget & LR halving
 					if (!std::isfinite(current_loss) ||
 					    (has_validation && !std::isfinite(validation_loss)) ||
 					    (step > 20 &&
 					     (current_loss > 16.0 || (has_validation && validation_loss > 16.0))))
 					{
+						++divergence_retries;
+						if (divergence_retries > max_divergence_retries)
+						{
+							std::cerr << "\n[!] Divergence persisted after "
+							          << max_divergence_retries
+							          << " retries (Loss: " << current_loss
+							          << "). Aborting training without overwriting checkpoint.\n"
+							          << std::flush;
+							training_aborted = true;
+							break;
+						}
+						peak_learning_rate *= 0.5f;
+						minimum_learning_rate = peak_learning_rate * 0.10f;
+						initial_learning_rate = peak_learning_rate * 0.10f;
 						std::cout << "\n[!] Divergence detected at Step " << step
 						          << " (Loss: " << current_loss
 						          << (has_validation ? ", Val: " + std::to_string(validation_loss)
 						                             : "")
-						          << " > 16.0). Resetting brain & rewinding ocean...\n"
+						          << "). Retry " << divergence_retries << "/"
+						          << max_divergence_retries << " with peak LR="
+						          << peak_learning_rate << "...\n"
 						          << std::flush;
-						rewind_and_reset_brain();
+						if (!rewind_and_reset_brain())
+						{
+							std::cerr << "[!] Brain reset failed after divergence. Aborting.\n";
+							training_aborted = true;
+							break;
+						}
 						continue;
 					}
 
@@ -1616,6 +1764,33 @@ bool run_training_loop(AI& ai,
 						std::cout << (is_tty ? "" : "\n") << std::flush;
 					}
 
+					if (at_epoch_boundary)
+					{
+						const size_t completed_epoch = step / steps_per_epoch;
+						if (completed_epoch > last_epoch_logged)
+						{
+							last_epoch_logged = completed_epoch;
+							FormatGuard fmt(std::cout);
+							std::cout << (is_tty ? "\r\033[K" : "") << "  [Epoch "
+							          << completed_epoch << "/" << total_epochs_planned
+							          << "] Step " << step << "/" << target_steps << " | Loss "
+							          << std::fixed << std::setprecision(4) << current_loss
+							          << " | Rolling " << rolling_loss;
+							if (has_validation)
+							{
+								std::cout << " | Val " << validation_loss;
+							}
+							std::cout << " | |G| " << std::setprecision(2)
+							          << telemetry.gradient_norm << " | Dead "
+							          << std::setprecision(1)
+							          << (telemetry.dead_fraction * 100.0) << "% | "
+							          << std::setprecision(0) << tokens_per_second << " tok/s ("
+							          << format_duration(static_cast<uint64_t>(elapsed_seconds))
+							          << ")\n"
+							          << std::flush;
+						}
+					}
+
 					// Stabilized stop condition: Halt training only when rolling average stabilizes below target
 					const double effective_target =
 					    (target_stop_loss > 0.0) ? target_stop_loss : 3.0;
@@ -1626,14 +1801,22 @@ bool run_training_loop(AI& ai,
 						FormatGuard fmt(std::cout);
 						std::cout << "\n\n[SUCCESS] Rolling loss stabilized at " << std::fixed
 						          << std::setprecision(4) << rolling_loss
-						          << " (Current: " << current_loss
-						          << ", Target <= " << effective_target
+						          << " (Current: " << current_loss;
+						if (has_validation)
+						{
+							std::cout << ", Val: " << validation_loss;
+						}
+						std::cout << ", Target <= " << effective_target
 						          << "). Training successfully completed!\n";
-						ai.save_weights(weights_path.string());
-						parser.save_vocabulary(vocab_path, input);
-						checkpoint_saved = true;
-						std::cout << "[OK] Model checkpoint saved to "
-						          << weights_path.filename().string() << "\n";
+						if (save_checkpoint(true))
+						{
+							std::cout << "[OK] Model checkpoint saved to "
+							          << weights_path.filename().string() << "\n";
+						}
+						else
+						{
+							training_aborted = true;
+						}
 						break;
 					}
 				}
@@ -1641,28 +1824,55 @@ bool run_training_loop(AI& ai,
 
 			if (step >= target_steps)
 			{
-				FormatGuard fmt(std::cout);
-				const bool is_tty = _isatty(_fileno(stdout)) != 0;
-				std::cout << (is_tty ? "\r\033[K" : "")
-				          << "  [OK] Done [================] 100% | Step " << step << "/"
-				          << target_steps << " | Loss: " << std::fixed << std::setprecision(4)
-				          << current_loss;
-				if (first_loss && *first_loss > 0.0)
-				{
-					double delta_pct = (current_loss - *first_loss) / *first_loss * 100.0;
-					std::cout << " (" << std::showpos << std::setprecision(1) << delta_pct
-					          << "% vs 1st)" << std::noshowpos;
-				}
-				std::cout
-				    << "\n\n[OK] 100% of dataset learned: all embedded data on disk consumed.\n"
-				    << "[!] Automatically saving model checkpoint...\n"
-				    << std::flush;
+				const auto done_time = std::chrono::steady_clock::now();
+				const double total_elapsed_s =
+				    std::chrono::duration<double>(done_time - session_start_time).count();
+				const double train_elapsed_s =
+				    std::max(1e-6, total_elapsed_s - validation_seconds);
+				const double avg_tok_s =
+				    (static_cast<double>(step) * static_cast<double>(window_stride)) /
+				    train_elapsed_s;
 
-				ai.save_weights(weights_path.string());
-				parser.save_vocabulary(vocab_path, input);
-				checkpoint_saved = true;
-				std::cout << "[OK] Model checkpoint saved to " << weights_path.filename().string()
-				          << "\n";
+				{
+					FormatGuard fmt(std::cout);
+					const bool is_tty = _isatty(_fileno(stdout)) != 0;
+					std::cout << (is_tty ? "\r\033[K" : "")
+					          << "  [OK] Done [================] 100% | Step " << step << "/"
+					          << target_steps << " | Loss " << std::fixed << std::setprecision(4)
+					          << current_loss;
+					if (has_rolling_loss)
+					{
+						std::cout << " | Rolling " << rolling_loss;
+					}
+					if (first_loss && *first_loss > 0.0)
+					{
+						double delta_pct = (current_loss - *first_loss) / *first_loss * 100.0;
+						std::cout << " (" << std::showpos << std::setprecision(1) << delta_pct
+						          << "% vs 1st)" << std::noshowpos;
+					}
+					if (has_last_validation)
+					{
+						std::cout << " | Val " << std::setprecision(4) << last_validation_loss;
+					}
+					std::cout << " | |G| " << std::setprecision(2) << last_telemetry.gradient_norm
+					          << " | Dead " << std::setprecision(1)
+					          << (last_telemetry.dead_fraction * 100.0) << "% | "
+					          << std::setprecision(0) << avg_tok_s << " tok/s | Elapsed "
+					          << format_duration(static_cast<uint64_t>(total_elapsed_s))
+					          << "\n\n[OK] 100% of dataset learned: all embedded data on disk consumed.\n"
+					          << "[!] Automatically saving model checkpoint...\n"
+					          << std::flush;
+				}
+
+				if (save_checkpoint(true))
+				{
+					std::cout << "[OK] Model checkpoint saved to "
+					          << weights_path.filename().string() << "\n";
+				}
+				else
+				{
+					training_aborted = true;
+				}
 				break;
 			}
 		}
@@ -1718,31 +1928,47 @@ bool run_training_loop(AI& ai,
 	}
 
 	// OUTSIDE THE LOOP (Shutdown Logic)
-	if (!checkpoint_saved)
+	if (!checkpoint_saved && !training_aborted)
 	{
-		ai.save_weights(weights_path.string());
-		parser.save_vocabulary(vocab_path, input);
-		std::cout << "[OK] Model weights safely saved to: " << weights_path.filename().string()
-		          << "\n";
+		if (save_checkpoint(true))
+		{
+			std::cout << "[OK] Model weights safely saved to: " << weights_path.filename().string()
+			          << "\n";
+		}
+		else
+		{
+			return false;
+		}
 	}
-	return true;
+	return !training_aborted && checkpoint_saved;
 }
 
 // After the tests, put the live brain back on its saved checkpoint, or into a
 // pristine chaotic state when no usable checkpoint exists yet.
 void restore_brain(AI& ai, Elements& elements, const std::filesystem::path& weights_path)
 {
-	if (std::filesystem::exists(weights_path) && ai.load_weights(weights_path.string()))
+	std::error_code ec;
+	const bool checkpoint_exists = std::filesystem::exists(weights_path, ec);
+	if (checkpoint_exists)
 	{
-		std::cout << "[OK] Live brain restored from checkpoint: "
-		          << weights_path.filename().string() << "\n";
-		return;
+		if (ai.load_weights(weights_path.string()))
+		{
+			std::cout << "[OK] Live brain restored from checkpoint: "
+			          << weights_path.filename().string() << "\n";
+			return;
+		}
+		std::cerr << "[!] Checkpoint exists at " << weights_path.string()
+		          << " but failed to load (corrupt, incompatible, or OOM). Resetting live brain.\n";
 	}
 
 	ai.reset_weights(elements);
 	if (ai.upload_weights())
 	{
-		std::cout << "[OK] No checkpoint found: live brain reset to a pristine chaotic state.\n";
+		if (!checkpoint_exists)
+		{
+			std::cout
+			    << "[OK] No checkpoint found: live brain reset to a pristine chaotic state.\n";
+		}
 	}
 	else
 	{
@@ -1753,6 +1979,7 @@ void restore_brain(AI& ai, Elements& elements, const std::filesystem::path& weig
 // embedded_path is the temporary file the tests generate; it is removed at the end.
 bool run_tests(const std::filesystem::path& embedded_path)
 {
+#ifdef AXIOM_TEST_RUNNER
 	bool all_ok = true;
 
 	std::cout << "--- test_path AI ---\n";
@@ -1807,6 +2034,19 @@ bool run_tests(const std::filesystem::path& embedded_path)
 	std::cout << "============================================\n\n";
 
 	return all_ok;
+#else
+	(void)embedded_path;
+	const std::filesystem::path test_binary = locate_core_dir() / "test.exe";
+	std::error_code ec;
+	if (!std::filesystem::exists(test_binary, ec))
+	{
+		std::cerr << "[!] Test runner binary not found: " << test_binary.string()
+		          << "\n[i] Build it with 'mingw32-make test.exe' in core/.\n";
+		return false;
+	}
+	const std::string command = "\"" + test_binary.string() + "\" --test";
+	return std::system(command.c_str()) == 0;
+#endif
 }
 
 // embedded_data.bin is only a bridge between the raw assets and the GPU. Once the
@@ -1875,6 +2115,29 @@ bool execute_training_session(AI& ai,
 	const std::filesystem::path staging_path = embedded_path.string() + ".staging.tmp";
 	size_t ingested_tokens = 0;
 
+	// Continual-training safety: freeze existing vocab IDs BEFORE tokenizing if weights exist
+	std::error_code ckpt_ec;
+	const bool resuming_checkpoint = std::filesystem::exists(weights_path, ckpt_ec);
+	if (resuming_checkpoint)
+	{
+		if (!std::filesystem::exists(vocab_path, ckpt_ec))
+		{
+			std::cerr << "[!] Pre-existing weights found at " << weights_path.string()
+			          << " without matching vocabulary at " << vocab_path.string()
+			          << ". Refusing to build a desynchronized vocabulary.\n";
+			return false;
+		}
+		if (!parser.load_vocabulary(vocab_path, input))
+		{
+			std::cerr << "[!] Failed to load existing vocabulary from " << vocab_path.string()
+			          << " for continual training.\n";
+			return false;
+		}
+		std::cout << "[OK] Loaded existing vocabulary (" << input.main_dictionary.size()
+		          << " tokens) to preserve token-ID alignment with "
+		          << weights_path.filename().string() << ".\n";
+	}
+
 	{
 		std::error_code ec;
 		if (!std::filesystem::exists(asset_dir, ec))
@@ -1896,7 +2159,8 @@ bool execute_training_session(AI& ai,
 		                                                        staging_path,
 		                                                        true,
 		                                                        portion.shuffle_seed,
-		                                                        &ingested_tokens);
+		                                                        &ingested_tokens,
+		                                                        resuming_checkpoint);
 		if (processed == 0 || ingested_tokens == 0)
 		{
 			std::cerr << "\n[!] No training files could be parsed from " << asset_dir.string()
@@ -1966,18 +2230,13 @@ bool execute_training_session(AI& ai,
 		          << std::flush;
 	}
 
-	parser.save_vocabulary(vocab_path, input);
 	std::cout << "[OK] Vocabulary prepared: "
 	          << (input.main_dictionary.size() + input.image_dictionary.size() +
 	              input.video_dictionary.size() + input.voice_dictionary.size())
 	          << " tokens mapped.\n"
 	          << std::flush;
 
-	const size_t active_bound = compute_active_vocabulary(input, ai.vocab_size);
-	if (active_bound > 0)
-	{
-		ai.active_vocab_size = active_bound;
-	}
+	const size_t needed_vocab = compute_active_vocabulary(input, axiom::VOCAB_SIZE);
 
 	// Streamed stratified validation split + globally block-shuffled Train Ocean on disk
 	size_t train_tokens = 0;
@@ -2020,8 +2279,8 @@ bool execute_training_session(AI& ai,
 		return false;
 	}
 
-	// If pre-existing weights exist on disk, load them into VRAM before training
-	if (std::filesystem::exists(weights_path))
+	// If pre-existing weights exist on disk, load them into VRAM BEFORE updating vocab.axiom
+	if (resuming_checkpoint)
 	{
 		std::cout << "[..] Pre-existing weights found at " << weights_path.filename().string()
 		          << ". Loading checkpoint...\n"
@@ -2033,6 +2292,15 @@ bool execute_training_session(AI& ai,
 			portion.free_pinned();
 			return false;
 		}
+		if (needed_vocab > ai.vocab_size && !ai.resize_vocabulary(needed_vocab))
+		{
+			std::cerr << "[!] Failed to expand embedding table to " << needed_vocab
+			          << " tokens.\n";
+			portion.free_pinned();
+			return false;
+		}
+		ai.active_vocab_size = compute_active_vocabulary(input, ai.vocab_size);
+
 		double initial_val_loss = 0.0;
 		if (!portion.validation_token_ids.empty() &&
 		    ai.evaluate_validation(
@@ -2050,10 +2318,53 @@ bool execute_training_session(AI& ai,
 			ai.upload_weights();
 		}
 	}
+	else
+	{
+		const size_t target_vocab =
+		    std::max<size_t>(config::default_vocab_size, needed_vocab);
+		if (!ai.resize_vocabulary(target_vocab))
+		{
+			std::cerr << "[!] Failed to allocate training embeddings in VRAM.\n";
+			portion.free_pinned();
+			return false;
+		}
+		ai.active_vocab_size = compute_active_vocabulary(input, ai.vocab_size);
+	}
 
 	if (!ai.ensure_training_embeddings(false /* populate_host */))
 	{
 		std::cerr << "[!] Failed to allocate training embeddings in VRAM.\n";
+		portion.free_pinned();
+		return false;
+	}
+
+	// Ensure transformer layers are allocated BEFORE printing hardware telemetry VRAM headroom
+	const TransformerLayout train_layout = ai.resolve_transformer_layout();
+	if (ai.layer_weights.size() != train_layout.layer_count || ai.layer_weights.empty() ||
+	    ai.layer_weights[0].d_query_weights == nullptr)
+	{
+		if (!ai.build_transformer_block(train_layout.model_dimension,
+		                                train_layout.head_count,
+		                                train_layout.feedforward_dimension,
+		                                train_layout.layer_count,
+		                                config::default_transformer_randomizer_seed))
+		{
+			std::cerr << "[!] Failed to allocate " << train_layout.layer_count
+			          << "-layer transformer stack in VRAM.\n";
+			portion.free_pinned();
+			return false;
+		}
+	}
+
+	ai.gradient_accumulation_steps =
+	    (max_steps > 0 && max_steps < config::default_grad_accum)
+	        ? std::max<size_t>(1, max_steps)
+	        : config::default_grad_accum;
+	ai.accumulation_micro_step = 0;
+
+	if (!parser.save_vocabulary(vocab_path, input))
+	{
+		std::cerr << "[!] Failed to persist vocabulary to " << vocab_path.string() << "\n";
 		portion.free_pinned();
 		return false;
 	}
@@ -2300,9 +2611,9 @@ int main(int argc, char* argv[])
 		}
 		if (a == "--test")
 		{
-			return run_tests(locate_core_dir() / config::database_folder / config::embedded_file)
-			           ? 0
-					   : 1;
+			const std::filesystem::path core_dir = locate_core_dir();
+			ensure_runtime_directories(core_dir);
+			return run_tests(core_dir / config::database_folder / config::embedded_file) ? 0 : 1;
 		}
 		if (a == "--help" || a == "-h")
 		{
@@ -2624,59 +2935,14 @@ int main(int argc, char* argv[])
 	const std::filesystem::path embedded_path =
 	    core_dir / config::database_folder / config::embedded_file;
 
-	// Error handling
-	std::error_code dir_ec;
-
-	// Dedicated training directory (keeps training artifacts isolated from LLM models)
+	ensure_runtime_directories(core_dir);
 	const std::filesystem::path training_dir = core_dir / config::training_folder;
-	std::filesystem::create_directories(training_dir, dir_ec);
 
-	// Dedicated model directory
-	const std::filesystem::path model_dir = core_dir / config::models_folder;
-	std::filesystem::create_directories(model_dir, dir_ec);
-
-	// 1. LLM Model Paths (strictly used by Chat)
-	const std::filesystem::path parent_models_dir =
-	    core_dir.parent_path() / config::models_folder;
-	std::filesystem::path llm_weights_path = model_dir / config::llm_weights_file;
-	const std::vector<std::filesystem::path> llm_weights_candidates = {
-	    model_dir / config::llm_weights_file,
-	    parent_models_dir / config::llm_weights_file,
-	    model_dir / config::llm_weights_3b_file,
-	    parent_models_dir / config::llm_weights_3b_file,
-	    training_dir / config::weights_file,
-	    model_dir / config::weights_file};
-	for (const auto& candidate : llm_weights_candidates)
-	{
-		if (std::filesystem::exists(candidate))
-		{
-			llm_weights_path = candidate;
-			break;
-		}
-	}
-	if (!custom_weights_path.empty())
-	{
-		llm_weights_path = custom_weights_path;
-	}
-
-	std::filesystem::path llm_vocab_path = model_dir / config::llm_vocab_file;
-	const std::vector<std::filesystem::path> llm_vocab_candidates = {
-	    model_dir / config::llm_vocab_file,
-	    parent_models_dir / config::llm_vocab_file,
-	    training_dir / config::vocab_file,
-	    model_dir / config::vocab_file};
-	for (const auto& candidate : llm_vocab_candidates)
-	{
-		if (std::filesystem::exists(candidate))
-		{
-			llm_vocab_path = candidate;
-			break;
-		}
-	}
-	if (!custom_vocab_path.empty())
-	{
-		llm_vocab_path = custom_vocab_path;
-	}
+	// 1. LLM Model Paths (resolved dynamically for Chat)
+	std::filesystem::path llm_weights_path;
+	std::filesystem::path llm_vocab_path;
+	resolve_chat_paths(
+	    core_dir, custom_weights_path, custom_vocab_path, llm_weights_path, llm_vocab_path);
 
 	// 2. Training Paths (strictly used by Training sessions and Perceptron)
 	std::filesystem::path training_weights_path = training_dir / config::weights_file;
@@ -2791,10 +3057,10 @@ int main(int argc, char* argv[])
 		return 0;
 	}
 
-	// Interactive Menu Loop
+	// Interactive Menu Loop (shared session_input preserves trained vocab across modes)
+	Input session_input;
 	while (true)
 	{
-		Input session_input;
 		AppMode selected_mode = collect_user_input();
 
 		if (selected_mode == AppMode::Exit)
@@ -2804,7 +3070,9 @@ int main(int argc, char* argv[])
 
 		if (selected_mode == AppMode::Chat)
 		{
-			run_chat_engine(ai, parser, input, llm_weights_path, llm_vocab_path);
+			resolve_chat_paths(
+			    core_dir, custom_weights_path, custom_vocab_path, llm_weights_path, llm_vocab_path);
+			run_chat_engine(ai, parser, session_input, llm_weights_path, llm_vocab_path);
 			pause_menu();
 			continue;
 		}

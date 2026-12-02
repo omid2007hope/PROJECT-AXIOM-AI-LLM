@@ -38,7 +38,9 @@ CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_portion,
 					    int buffer_index,
 					    bool use_adamw,
 					    bool scatter_embeddings = true,
-					    bool defer_embedding_update = false);
+					    bool defer_embedding_update = false,
+					    bool accumulate_existing = false,
+					    float gradient_scale = 1.0f);
 
 CUDA_API bool backward_scatter_embeddings(const GpuPortion* gpu_portion,
 					  GpuEmbeddings* gpu_embeddings,
@@ -50,7 +52,9 @@ CUDA_API bool backward_scatter_embeddings(const GpuPortion* gpu_portion,
 					  void* stream,
 					  GpuActivations* gpu_activations = nullptr,
 					  const GpuWeights* gpu_weights = nullptr,
-					  bool apply_adamw = false);
+					  bool apply_adamw = false,
+					  bool accumulate_only = false,
+					  float gradient_scale = 1.0f);
 
 CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 				     const GpuEmbeddings* gpu_embeddings,
@@ -93,7 +97,21 @@ CUDA_API bool transformer_backward_block(const void* grad_output,
 					 float learning_rate,
 					 void* stream,
 					 bool advance_step = true,
-					 GpuActivations* scratch_owner = nullptr);
+					 GpuActivations* scratch_owner = nullptr,
+					 bool accumulate_gradients = false,
+					 bool reset_accumulators = false,
+					 float gradient_scale = 1.0f);
+
+CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
+				 GpuWeights* layers,
+				 size_t layer_count,
+				 GpuActivations* readout_act,
+				 float learning_rate,
+				 float max_grad_norm,
+				 bool use_adamw,
+				 void* stream,
+				 const GpuPortion* gpu_portion = nullptr,
+				 int buffer_index = -1);
 
 #ifdef __cplusplus
 }

@@ -28,6 +28,12 @@ __global__ static void advance_graph_step(uint64_t* step_counter) {
 	}
 }
 
+__global__ static void write_graph_rate(float* device_rate, float learning_rate) {
+	if (threadIdx.x == 0 && blockIdx.x == 0 && device_rate != nullptr) {
+		*device_rate = learning_rate;
+	}
+}
+
 static bool initialize_graph_scalars(GpuGraphExecution* graph_engine,
 				     uint64_t initial_step,
 				     float initial_rate) {
@@ -340,11 +346,9 @@ extern "C" CUDA_API bool update_graph_schedule(GpuGraphExecution* graph_engine,
 		return false;
 	}
 	if (stream != nullptr) {
-		return CUDA_CHECK(cudaMemcpyAsync(graph_engine->device_learning_rate,
-						  &learning_rate,
-						  sizeof(float),
-						  cudaMemcpyHostToDevice,
-						  static_cast<cudaStream_t>(stream)));
+		write_graph_rate<<<1, 1, 0, static_cast<cudaStream_t>(stream)>>>(
+			static_cast<float*>(graph_engine->device_learning_rate), learning_rate);
+		return CUDA_CHECK(cudaGetLastError());
 	}
 	return CUDA_CHECK(cudaMemcpy(graph_engine->device_learning_rate,
 				     &learning_rate,

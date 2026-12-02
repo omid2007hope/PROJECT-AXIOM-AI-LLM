@@ -147,45 +147,60 @@ bool test_identifier() {
 	test_check(non_existent.format == FileFormat::UNKNOWN, "Non-existent file format is UNKNOWN", s_pass, s_fail);
 	test_check(non_existent.modality == ModalityCategory::UNKNOWN, "Non-existent file modality is UNKNOWN", s_pass, s_fail);
 
-	// 4. Directory Scanning (Bulk identification across multimodal corpora)
-	std::cout << "\n[4] Directory Scanning (multimodal asset directories)\n";
-	auto identified_files = Identifier::identify_directory(asset_dir, false);
-	if (identified_files.size() < 3000) {
-		std::filesystem::path train_dir = test_core_dir() / "training_data" / "Data";
-		if (std::filesystem::exists(train_dir)) {
-			auto train_files = Identifier::identify_directory(train_dir, false);
-			identified_files.insert(identified_files.end(), train_files.begin(), train_files.end());
-		}
-		std::filesystem::path sandbox_dir = test_core_dir() / "test_sandbox_assets";
-		if (std::filesystem::exists(sandbox_dir)) {
-			auto sandbox_files = Identifier::identify_directory(sandbox_dir, false);
-			identified_files.insert(identified_files.end(), sandbox_files.begin(), sandbox_files.end());
-		}
-		std::filesystem::path pdfs_dir = test_core_dir() / "pdfs";
-		if (std::filesystem::exists(pdfs_dir)) {
-			auto pdf_files = Identifier::identify_directory(pdfs_dir, false);
-			identified_files.insert(identified_files.end(), pdf_files.begin(), pdf_files.end());
-		}
-	}
-	test_check(!identified_files.empty(), "identify_directory finds files across asset directories", s_pass, s_fail);
-	test_check(identified_files.size() >= 70, "identify_directory indexed at least 70 assets", s_pass, s_fail);
+	// 4. Deterministic Directory Scanning (non-recursive & recursive modes)
+	std::cout << "\n[4] Deterministic Directory Scanning (non-recursive & recursive)\n";
+	std::filesystem::path scan_dir = test_core_dir() / "test_temp_identifier_scan";
+	std::filesystem::path nested_dir = scan_dir / "nested";
+	std::filesystem::create_directories(nested_dir);
+	{
+		std::ofstream(scan_dir / "top_doc.txt") << "Deterministic corpus document text.\n";
+		const uint8_t png_sig[] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00};
+		std::ofstream(scan_dir / "top_img.png", std::ios::binary)
+			.write(reinterpret_cast<const char*>(png_sig), sizeof(png_sig));
+		const uint8_t mkv_sig[] = {0x1A, 0x45, 0xDF, 0xA3, 0x93, 0x42};
+		std::ofstream(scan_dir / "top_vid.mkv", std::ios::binary)
+			.write(reinterpret_cast<const char*>(mkv_sig), sizeof(mkv_sig));
+		const char wav_hdr[] = "RIFF\x24\x00\x00\x00WAVEfmt ";
+		std::ofstream(scan_dir / "top_aud.wav", std::ios::binary).write(wav_hdr, 16);
 
-	size_t doc_count = 0;
-	size_t img_count = 0;
-	size_t vid_count = 0;
-	size_t aud_count = 0;
-
-	for (const auto& f : identified_files) {
-		if (f.modality == ModalityCategory::DOCUMENT) doc_count++;
-		else if (f.modality == ModalityCategory::IMAGE) img_count++;
-		else if (f.modality == ModalityCategory::VIDEO) vid_count++;
-		else if (f.modality == ModalityCategory::AUDIO) aud_count++;
+		std::ofstream(nested_dir / "nested_doc.pdf", std::ios::binary)
+			<< "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF";
+		std::ofstream(nested_dir / "nested_notes.md") << "# Nested Markdown\nBody text.\n";
+		std::ofstream(nested_dir / "nested_img.png", std::ios::binary)
+			.write(reinterpret_cast<const char*>(png_sig), sizeof(png_sig));
 	}
 
-	test_check(doc_count >= 70, "Documents count >= 70", s_pass, s_fail);
-	test_check(img_count >= 1, "Image count >= 1", s_pass, s_fail);
-	test_check(vid_count >= 1, "Video count >= 1", s_pass, s_fail);
-	test_check(aud_count >= 1, "Audio count >= 1", s_pass, s_fail);
+	auto count_modalities = [](const std::vector<IdentifiedFile>& files,
+				   size_t& docs, size_t& imgs, size_t& vids, size_t& auds) {
+		docs = imgs = vids = auds = 0;
+		for (const auto& f : files) {
+			if (f.modality == ModalityCategory::DOCUMENT) docs++;
+			else if (f.modality == ModalityCategory::IMAGE) imgs++;
+			else if (f.modality == ModalityCategory::VIDEO) vids++;
+			else if (f.modality == ModalityCategory::AUDIO) auds++;
+		}
+	};
+
+	auto shallow_files = Identifier::identify_directory(scan_dir, false);
+	size_t doc_count = 0, img_count = 0, vid_count = 0, aud_count = 0;
+	count_modalities(shallow_files, doc_count, img_count, vid_count, aud_count);
+	test_check_eq(shallow_files.size(), static_cast<size_t>(4),
+		      "Non-recursive identify_directory finds exact 4 top-level files", s_pass, s_fail);
+	test_check_eq(doc_count, static_cast<size_t>(1), "Non-recursive document count == 1", s_pass, s_fail);
+	test_check_eq(img_count, static_cast<size_t>(1), "Non-recursive image count == 1", s_pass, s_fail);
+	test_check_eq(vid_count, static_cast<size_t>(1), "Non-recursive video count == 1", s_pass, s_fail);
+	test_check_eq(aud_count, static_cast<size_t>(1), "Non-recursive audio count == 1", s_pass, s_fail);
+
+	auto deep_files = Identifier::identify_directory(scan_dir, true);
+	count_modalities(deep_files, doc_count, img_count, vid_count, aud_count);
+	test_check_eq(deep_files.size(), static_cast<size_t>(7),
+		      "Recursive identify_directory finds exact 7 total files", s_pass, s_fail);
+	test_check_eq(doc_count, static_cast<size_t>(3), "Recursive document count == 3", s_pass, s_fail);
+	test_check_eq(img_count, static_cast<size_t>(2), "Recursive image count == 2", s_pass, s_fail);
+	test_check_eq(vid_count, static_cast<size_t>(1), "Recursive video count == 1", s_pass, s_fail);
+	test_check_eq(aud_count, static_cast<size_t>(1), "Recursive audio count == 1", s_pass, s_fail);
+
+	std::filesystem::remove_all(scan_dir, ec);
 
 	std::cout << "=== Identifier Test Suite: " << s_pass << " passed, " << s_fail << " failed ===\n";
 	return (s_fail == 0);

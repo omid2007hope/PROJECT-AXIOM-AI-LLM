@@ -47,7 +47,7 @@ AI::AI()
       weight_min(config::weight_min),
       weight_max(config::weight_max)
 {
-	vocab_size = axiom::VOCAB_SIZE;
+	vocab_size = config::default_vocab_size;
 	embedding_dim = axiom::TOKEN_DIM;
 	num_heads = axiom::NUM_HEADS;
 	ffn_dimension = axiom::FFN_DIM;
@@ -79,7 +79,7 @@ AI::AI(size_t input_elements_x_total,
 		elements.bias_elements = 0;
 	}
 
-	vocab_size = axiom::VOCAB_SIZE;
+	vocab_size = config::default_vocab_size;
 	embedding_dim = target_elements_y_total;
 	if (embedding_dim == 0)
 		embedding_dim = axiom::TOKEN_DIM;
@@ -152,32 +152,54 @@ void AI::reset_weights(Elements& elements, bool verbose)
 		          0.0f); // PAD row
 	}
 
-	if (enable_transformer && !layer_weights.empty())
+	accumulation_micro_step = 0;
+	pending_optimizer_steps = 0;
+
+	if (enable_transformer)
 	{
-		const size_t layer_count = layer_weights.size();
-		const uint32_t seed_base = config::default_transformer_randomizer_seed +
-		                           (random_seed++ * 257U);
-		for (size_t l = 0; l < layer_count; ++l)
+		if (layer_weights.empty())
 		{
-			if (layer_weights[l].d_query_weights != nullptr)
+			const TransformerLayout layout = resolve_transformer_layout();
+			uint32_t seed_base =
+			    config::default_transformer_randomizer_seed + (random_seed++ * 257U);
+			if (seed_base == 0U)
+				seed_base = 1U;
+			if (!build_transformer_block(layout.model_dimension,
+			                             layout.head_count,
+			                             layout.feedforward_dimension,
+			                             layout.layer_count,
+			                             seed_base))
 			{
-				uint32_t layer_seed = seed_base + static_cast<uint32_t>(l);
-				if (layer_seed == 0U)
-					layer_seed = 1U;
-				if (!allocate_transformer_weights(
-				        &layer_weights[l],
-				        layer_weights[l].transformer_dim,
-				        layer_weights[l].transformer_ffn,
-				        layer_count,
-				        layer_seed))
+				std::cerr << "[AI Brain] Warning: failed to rebuild transformer layers on reset.\n";
+			}
+		}
+		else
+		{
+			const size_t layer_count = layer_weights.size();
+			const uint32_t seed_base =
+			    config::default_transformer_randomizer_seed + (random_seed++ * 257U);
+			for (size_t l = 0; l < layer_count; ++l)
+			{
+				if (layer_weights[l].d_query_weights != nullptr)
 				{
-					std::cerr << "[AI Brain] Warning: failed to reset transformer layer " << l
-					          << " weights.\n";
+					uint32_t layer_seed = seed_base + static_cast<uint32_t>(l);
+					if (layer_seed == 0U)
+						layer_seed = 1U;
+					if (!allocate_transformer_weights(&layer_weights[l],
+					                                  layer_weights[l].transformer_dim,
+					                                  layer_weights[l].transformer_ffn,
+					                                  layer_count,
+					                                  layer_seed))
+					{
+						std::cerr << "[AI Brain] Warning: failed to reset transformer layer " << l
+						          << " weights.\n";
+					}
+					layer_weights[l].step_count = 0;
 				}
-				layer_weights[l].step_count = 0;
 			}
 		}
 		gpu_weights.step_count = 0;
+		release_trained_cache();
 	}
 
 	if (verbose)
@@ -189,6 +211,7 @@ void AI::reset_weights(Elements& elements, bool verbose)
 
 void AI::free_training_layers()
 {
+	release_trained_cache();
 	for (auto& w : layer_weights)
 	{
 		free_gpu_weights(&w);
@@ -278,6 +301,7 @@ AI::~AI()
 {
 	free_training_graph_resources();
 	free_paged_cache_memory();
+	release_trained_cache();
 	free_gpu(&gpu_portion);
 	free_gpu_weights(&gpu_weights);
 	free_gpu_activations(&gpu_activations);
@@ -349,6 +373,8 @@ void AI::release_legacy_weights()
 bool AI::ensure_training_embeddings(bool populate_host)
 {
 	if (vocab_size == 0)
+		vocab_size = config::default_vocab_size;
+	if (vocab_size > axiom::VOCAB_SIZE)
 		vocab_size = axiom::VOCAB_SIZE;
 	if (embedding_dim == 0)
 		embedding_dim = (target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM;
@@ -388,10 +414,244 @@ bool AI::ensure_training_embeddings(bool populate_host)
 	return true;
 }
 
+bool AI::resize_vocabulary(size_t new_vocab_size)
+{
+	if (new_vocab_size == 0)
+		return false;
+	const size_t aligned_vocab = std::min<size_t>(
+	    axiom::VOCAB_SIZE,
+	    std::max<size_t>(config::default_vocab_size, ((new_vocab_size + 7U) / 8U) * 8U));
+	if (embedding_dim == 0)
+		embedding_dim = (target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM;
+
+	if (vocab_size == aligned_vocab && gpu_embeddings.d_table != nullptr &&
+	    gpu_embeddings.vocab_size == aligned_vocab && gpu_embeddings.embedding_dim == embedding_dim)
+	{
+		return true;
+	}
+
+	synchronize_stream(&gpu_portion, 0);
+	synchronize_stream(&gpu_portion, 1);
+
+	const size_t old_vocab =
+	    (gpu_embeddings.d_table_master != nullptr) ? gpu_embeddings.vocab_size : vocab_size;
+	std::vector<float> old_table;
+	std::vector<float> old_final_scale(embedding_dim, 1.0f);
+	bool had_old_data = false;
+
+	if (gpu_embeddings.d_table_master != nullptr && old_vocab > 0 &&
+	    gpu_embeddings.embedding_dim == embedding_dim)
+	{
+		old_table.resize(old_vocab * embedding_dim);
+		if (download_embeddings(old_table.data(), &gpu_embeddings))
+		{
+			had_old_data = true;
+		}
+		if (gpu_embeddings.final_scale_master != nullptr)
+		{
+			download_final_scale(old_final_scale.data(), &gpu_embeddings);
+		}
+	}
+	else if (!host_embeddings.empty() && host_embeddings.size() == old_vocab * embedding_dim)
+	{
+		old_table = host_embeddings;
+		had_old_data = true;
+	}
+
+	GpuEmbeddings staged {};
+	if (!allocate_gpu_embeddings(&staged, aligned_vocab, embedding_dim))
+	{
+		return false;
+	}
+
+	if (had_old_data)
+	{
+		std::vector<float> merged(aligned_vocab * embedding_dim);
+		if (!download_embeddings(merged.data(), &staged))
+		{
+			free_gpu_embeddings(&staged);
+			return false;
+		}
+		const size_t copy_rows = std::min(old_vocab, aligned_vocab);
+		std::memcpy(
+		    merged.data(), old_table.data(), copy_rows * embedding_dim * sizeof(float));
+		std::fill(merged.begin(), merged.begin() + embedding_dim, 0.0f); // PAD row stays zero
+		if (!upload_embeddings(merged.data(), &staged) ||
+		    !upload_final_scale(old_final_scale.data(), &staged))
+		{
+			free_gpu_embeddings(&staged);
+			return false;
+		}
+		if (!host_embeddings.empty())
+		{
+			host_embeddings = std::move(merged);
+		}
+	}
+	else if (!host_embeddings.empty())
+	{
+		host_embeddings.resize(aligned_vocab * embedding_dim);
+		if (!download_embeddings(host_embeddings.data(), &staged))
+		{
+			free_gpu_embeddings(&staged);
+			return false;
+		}
+	}
+
+	free_gpu_embeddings(&gpu_embeddings);
+	gpu_embeddings = staged;
+	vocab_size = aligned_vocab;
+	accumulation_micro_step = 0;
+	release_trained_cache();
+	return true;
+}
+
 void AI::release_training_embeddings()
 {
 	std::vector<float>().swap(host_embeddings);
 	free_gpu_embeddings(&gpu_embeddings);
+	release_trained_cache();
+}
+
+bool AI::ensure_trained_cache(size_t max_seq_len)
+{
+	if (!enable_transformer || layer_weights.empty() || gpu_embeddings.d_table == nullptr ||
+	    max_seq_len == 0)
+	{
+		return false;
+	}
+
+	const size_t layer_count = layer_weights.size();
+	const size_t dim = layer_weights[0].transformer_dim;
+	const size_t vocab_bound = (active_vocab_size > 0 && active_vocab_size <= vocab_size)
+	                               ? active_vocab_size
+	                               : vocab_size;
+	if (dim == 0 || vocab_bound == 0)
+	{
+		return false;
+	}
+
+	const bool kv_ready = (trained_key_caches.size() == layer_count &&
+	                       trained_value_caches.size() == layer_count &&
+	                       trained_cache_capacity >= max_seq_len && trained_cache_dim == dim);
+	if (!kv_ready)
+	{
+		release_trained_cache();
+		const size_t cache_bytes = max_seq_len * dim * sizeof(uint16_t);
+		trained_key_caches.assign(layer_count, nullptr);
+		trained_value_caches.assign(layer_count, nullptr);
+		for (size_t l = 0; l < layer_count; ++l)
+		{
+			trained_key_caches[l] = allocate_device_memory(cache_bytes);
+			trained_value_caches[l] = allocate_device_memory(cache_bytes);
+			if (!trained_key_caches[l] || !trained_value_caches[l])
+			{
+				release_trained_cache();
+				return false;
+			}
+		}
+		trained_cache_capacity = max_seq_len;
+		trained_cache_dim = dim;
+	}
+
+	if (!trained_logits_buffer || trained_logits_capacity < vocab_bound)
+	{
+		if (trained_logits_buffer)
+		{
+			free_device_memory(trained_logits_buffer);
+			trained_logits_buffer = nullptr;
+			trained_logits_capacity = 0;
+		}
+		trained_logits_buffer = allocate_device_memory(vocab_bound * sizeof(float));
+		if (!trained_logits_buffer)
+		{
+			release_trained_cache();
+			return false;
+		}
+		trained_logits_capacity = vocab_bound;
+	}
+
+	return true;
+}
+
+void AI::release_trained_cache()
+{
+	for (void* ptr : trained_key_caches)
+	{
+		if (ptr)
+			free_device_memory(ptr);
+	}
+	for (void* ptr : trained_value_caches)
+	{
+		if (ptr)
+			free_device_memory(ptr);
+	}
+	trained_key_caches.clear();
+	trained_value_caches.clear();
+	trained_cache_capacity = 0;
+	trained_cache_dim = 0;
+
+	if (trained_logits_buffer)
+	{
+		free_device_memory(trained_logits_buffer);
+		trained_logits_buffer = nullptr;
+		trained_logits_capacity = 0;
+	}
+}
+
+bool AI::step_trained_transformer(uint32_t token_id,
+                                  size_t token_pos,
+                                  std::vector<float>* out_logits)
+{
+	if (!enable_transformer || layer_weights.empty() || gpu_embeddings.d_table == nullptr)
+	{
+		return false;
+	}
+	if (token_pos >= trained_cache_capacity)
+	{
+		return false;
+	}
+
+	const TransformerLayout layout = resolve_transformer_layout();
+	const size_t vocab_bound = (active_vocab_size > 0 && active_vocab_size <= vocab_size)
+	                               ? active_vocab_size
+	                               : vocab_size;
+	gpu_embeddings.active_vocab_size = vocab_bound;
+	gpu_embeddings.temperature = 1.0f;
+
+	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
+	if (out_logits && (!logits_ptr || trained_logits_capacity < vocab_bound))
+	{
+		return false;
+	}
+
+	if (!forward_trained_step(token_id,
+	                          static_cast<int>(token_pos),
+	                          &gpu_embeddings,
+	                          layer_weights.data(),
+	                          layer_weights.size(),
+	                          layout.head_count,
+	                          layout.feedforward_dimension,
+	                          trained_key_caches.data(),
+	                          trained_value_caches.data(),
+	                          trained_cache_capacity,
+	                          &gpu_activations,
+	                          logits_ptr,
+	                          compute_stream_))
+	{
+		return false;
+	}
+
+	if (out_logits)
+	{
+		sync_cuda_stream(compute_stream_);
+		out_logits->resize(vocab_bound);
+		if (!download_device_buffer(
+		        out_logits->data(), trained_logits_buffer, vocab_bound * sizeof(float)))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 void AI::release_inference_model()
@@ -480,6 +740,12 @@ bool AI::load_weights(const std::string& path)
 
 		return false;
 	}
+	if (header.vocab_size > axiom::VOCAB_SIZE)
+	{
+		std::cerr << "[AI Brain] Vocabulary size " << header.vocab_size << " exceeds maximum "
+		          << axiom::VOCAB_SIZE << " in " << path << "\n";
+		return false;
+	}
 
 	std::vector<float> loaded_weights(header.weight_count);
 	std::vector<float> loaded_bias(header.bias_count);
@@ -553,6 +819,7 @@ bool AI::load_weights(const std::string& path)
 
 	// Read and validate optional transformer payload before mutating live weights
 	bool has_xform_payload = false;
+	bool has_norm_scales = false;
 	uint64_t xform_layers = 0;
 	uint64_t xform_dim = 0;
 	uint64_t xform_ffn = 0;
@@ -560,8 +827,11 @@ bool AI::load_weights(const std::string& path)
 	{
 		std::vector<float> q, k, v, o;
 		std::vector<float> gate, up, down;
+		std::vector<float> attention_scale;
+		std::vector<float> feedforward_scale;
 	};
 	std::vector<LayerPayload> loaded_layers;
+	std::vector<float> loaded_final_scale;
 
 	uint64_t xform_magic = 0;
 	if (in.read(reinterpret_cast<char*>(&xform_magic), sizeof(xform_magic)))
@@ -570,12 +840,13 @@ bool AI::load_weights(const std::string& path)
 		{
 			xform_layers = 1;
 		}
-		else if (xform_magic == config::xform_v2_magic)
+		else if (xform_magic == config::xform_v2_magic || xform_magic == config::xform_v3_magic)
 		{
+			has_norm_scales = (xform_magic == config::xform_v3_magic);
 			if (!in.read(reinterpret_cast<char*>(&xform_layers), sizeof(xform_layers)) ||
 			    xform_layers == 0 || xform_layers > 256)
 			{
-				std::cerr << "[AI Brain] Corrupt transformer v2 layer count in " << path << "\n";
+				std::cerr << "[AI Brain] Corrupt transformer layer count in " << path << "\n";
 				return false;
 			}
 		}
@@ -603,6 +874,16 @@ bool AI::load_weights(const std::string& path)
 			return in.gcount() == bytes;
 		};
 
+		loaded_final_scale.assign(static_cast<size_t>(xform_dim), 1.0f);
+		if (has_norm_scales)
+		{
+			if (!read_vec(loaded_final_scale) || !check_finite(loaded_final_scale))
+			{
+				std::cerr << "[AI Brain] Corrupt final RMSNorm scale in " << path << "\n";
+				return false;
+			}
+		}
+
 		loaded_layers.resize(static_cast<size_t>(xform_layers));
 		for (size_t l = 0; l < static_cast<size_t>(xform_layers); ++l)
 		{
@@ -614,6 +895,8 @@ bool AI::load_weights(const std::string& path)
 			lp.gate.resize(df_elements);
 			lp.up.resize(df_elements);
 			lp.down.resize(df_elements);
+			lp.attention_scale.assign(static_cast<size_t>(xform_dim), 1.0f);
+			lp.feedforward_scale.assign(static_cast<size_t>(xform_dim), 1.0f);
 
 			if (!read_vec(lp.q) || !read_vec(lp.k) || !read_vec(lp.v) || !read_vec(lp.o) ||
 			    !read_vec(lp.gate) || !read_vec(lp.up) || !read_vec(lp.down))
@@ -622,9 +905,17 @@ bool AI::load_weights(const std::string& path)
 				          << path << "\n";
 				return false;
 			}
+			if (has_norm_scales &&
+			    (!read_vec(lp.attention_scale) || !read_vec(lp.feedforward_scale)))
+			{
+				std::cerr << "[AI Brain] Incomplete transformer RMSNorm scales (layer " << l
+				          << ") in " << path << "\n";
+				return false;
+			}
 			if (!check_finite(lp.q) || !check_finite(lp.k) || !check_finite(lp.v) ||
 			    !check_finite(lp.o) || !check_finite(lp.gate) || !check_finite(lp.up) ||
-			    !check_finite(lp.down))
+			    !check_finite(lp.down) || !check_finite(lp.attention_scale) ||
+			    !check_finite(lp.feedforward_scale))
 			{
 				std::cerr << "[AI Brain] Corrupt transformer weights (layer " << l << ") in "
 				          << path << ": contains NaN or Inf. Rejecting load.\n";
@@ -648,92 +939,75 @@ bool AI::load_weights(const std::string& path)
 		return false;
 	}
 
-	// Ensure GPU embeddings allocation succeeds before mutating live host weights
+	// Stage all GPU allocations & uploads BEFORE mutating live host/GPU state (atomic commit)
+	GpuEmbeddings staged_embeddings {};
+	bool used_staged_embeddings = false;
+	std::vector<GpuWeights> staged_layers;
+	std::vector<GpuActivations> staged_acts;
+
+	auto rollback_staged = [&]()
+	{
+		if (used_staged_embeddings)
+		{
+			free_gpu_embeddings(&staged_embeddings);
+		}
+		for (auto& w : staged_layers)
+		{
+			free_gpu_weights(&w);
+		}
+		for (auto& a : staged_acts)
+		{
+			free_gpu_activations(&a);
+		}
+	};
+
 	if (!loaded_embeddings.empty())
 	{
-		if (gpu_embeddings.d_table == nullptr || gpu_embeddings.vocab_size != header.vocab_size ||
-		    gpu_embeddings.embedding_dim != header.embedding_dim)
+		if (!allocate_gpu_embeddings(&staged_embeddings, header.vocab_size, header.embedding_dim))
 		{
-			if (!allocate_gpu_embeddings(&gpu_embeddings, header.vocab_size, header.embedding_dim))
+			std::cerr << "[AI Brain] Failed to allocate GPU embeddings for checkpoint.\n";
+			return false;
+		}
+		used_staged_embeddings = true;
+		if (!upload_embeddings(loaded_embeddings.data(), &staged_embeddings))
+		{
+			std::cerr << "[AI Brain] Failed to upload checkpoint embeddings to GPU VRAM.\n";
+			rollback_staged();
+			return false;
+		}
+		if (has_xform_payload && !loaded_final_scale.empty() &&
+		    staged_embeddings.embedding_dim == loaded_final_scale.size())
+		{
+			if (!upload_final_scale(loaded_final_scale.data(), &staged_embeddings))
 			{
-				std::cerr << "[AI Brain] Failed to allocate GPU embeddings for checkpoint.\n";
+				std::cerr << "[AI Brain] Failed to upload final RMSNorm scale to GPU VRAM.\n";
+				rollback_staged();
 				return false;
 			}
 		}
-	}
-
-	// Atomic update of host parameters
-	if (has_legacy_payload)
-	{
-		host_weights = std::move(loaded_weights);
-		host_bias = std::move(loaded_bias);
-	}
-	else
-	{
-		release_legacy_weights();
-	}
-
-	if (!loaded_embeddings.empty())
-	{
-		vocab_size = header.vocab_size;
-		embedding_dim = header.embedding_dim;
-		host_embeddings = std::move(loaded_embeddings);
-	}
-
-	// Synchronize and push directly to GPU VRAM
-	if (!upload_weights())
-	{
-		std::cerr << "[AI Brain] Failed to upload loaded weights to GPU VRAM.\n";
-		return false;
 	}
 
 	if (has_xform_payload)
 	{
 		const size_t layer_count = static_cast<size_t>(xform_layers);
-		embedding_dim = static_cast<size_t>(xform_dim);
-		ffn_dimension = static_cast<size_t>(xform_ffn);
-		training_layers = layer_count;
-		const TransformerLayout layout = resolve_transformer_layout();
-		num_heads = layout.head_count;
-
-		bool layers_match = (layer_weights.size() == layer_count);
-		for (size_t l = 0; layers_match && l < layer_count; ++l)
-		{
-			if (layer_weights[l].d_query_weights == nullptr ||
-			    layer_weights[l].transformer_dim != xform_dim ||
-			    layer_weights[l].transformer_ffn != xform_ffn)
-			{
-				layers_match = false;
-			}
-		}
-
-		if (!layers_match)
-		{
-			if (!build_transformer_block(xform_dim,
-			                             num_heads,
-			                             xform_ffn,
-			                             layer_count,
-			                             config::default_transformer_randomizer_seed))
-			{
-				std::cerr << "[AI Brain] Failed to allocate transformer block for checkpoint.\n";
-				return false;
-			}
-		}
-		else
-		{
-			enable_transformer = true;
-			training_layers = layer_count;
-			for (size_t l = 0; l < layer_count; ++l)
-			{
-				layer_weights[l].step_count = 0;
-			}
-		}
-		gpu_weights.step_count = 0;
-
+		staged_layers.resize(layer_count);
+		staged_acts.resize(layer_count);
 		for (size_t l = 0; l < layer_count; ++l)
 		{
+			if (!allocate_transformer_weights(
+			        &staged_layers[l],
+			        static_cast<size_t>(xform_dim),
+			        static_cast<size_t>(xform_ffn),
+			        layer_count,
+			        config::default_transformer_randomizer_seed + static_cast<uint32_t>(l)))
+			{
+				std::cerr << "[AI Brain] Failed to allocate transformer layer " << l
+				          << " for checkpoint.\n";
+				rollback_staged();
+				return false;
+			}
 			const auto& lp = loaded_layers[l];
-			if (!upload_transformer_weights(&layer_weights[l],
+			if (!upload_transformer_weights(&staged_layers[l],
 			                                lp.q.data(),
 			                                lp.k.data(),
 			                                lp.v.data(),
@@ -741,22 +1015,77 @@ bool AI::load_weights(const std::string& path)
 			                                lp.gate.data(),
 			                                lp.up.data(),
 			                                lp.down.data(),
-			                                xform_dim,
-			                                xform_ffn))
+			                                static_cast<size_t>(xform_dim),
+			                                static_cast<size_t>(xform_ffn)) ||
+			    !upload_norm_scales(lp.attention_scale.data(),
+			                        lp.feedforward_scale.data(),
+			                        &staged_layers[l],
+			                        static_cast<size_t>(xform_dim)))
 			{
 				std::cerr << "[AI Brain] Failed to upload transformer layer " << l
 				          << " weights from checkpoint.\n";
+				rollback_staged();
 				return false;
 			}
+			staged_layers[l].step_count = 0;
 		}
+	}
+
+	// Upload legacy flat weights if present (still before releasing live transformer/embedding state)
+	if (has_legacy_payload)
+	{
+		if (!Transfer::upload_weights(
+		        loaded_weights, loaded_bias, pending_steps, gpu_weights, gpu_activations))
+		{
+			std::cerr << "[AI Brain] Failed to upload loaded flat weights to GPU VRAM.\n";
+			rollback_staged();
+			return false;
+		}
+		host_weights = std::move(loaded_weights);
+		host_bias = std::move(loaded_bias);
+	}
+	else
+	{
+		release_legacy_weights();
+		float stale_loss = 0.0f;
+		download_loss(&gpu_activations, &stale_loss);
+		pending_steps = 0;
+	}
+
+	// Commit staged GPU embeddings & transformer layers atomically
+	if (used_staged_embeddings)
+	{
+		free_gpu_embeddings(&gpu_embeddings);
+		gpu_embeddings = staged_embeddings;
+		vocab_size = header.vocab_size;
+		embedding_dim = header.embedding_dim;
+		host_embeddings = std::move(loaded_embeddings);
+	}
+
+	free_training_layers();
+	if (has_xform_payload)
+	{
+		const size_t layer_count = static_cast<size_t>(xform_layers);
+		embedding_dim = static_cast<size_t>(xform_dim);
+		ffn_dimension = static_cast<size_t>(xform_ffn);
+		training_layers = layer_count;
+		enable_transformer = true;
+		layer_weights = std::move(staged_layers);
+		layer_activations = std::move(staged_acts);
+		const TransformerLayout layout = resolve_transformer_layout();
+		num_heads = layout.head_count;
+		gpu_weights.step_count = 0;
 		std::cout << "[AI Brain] Loaded " << layer_count
 		          << "-layer transformer attention & SwiGLU weights from checkpoint.\n";
 	}
 	else
 	{
-		free_training_layers();
 		enable_transformer = false;
 	}
+
+	accumulation_micro_step = 0;
+	pending_optimizer_steps = 0;
+	release_trained_cache();
 
 	std::cout << "[AI Brain] Successfully loaded weights and embeddings from " << path
 	          << " and synced to GPU.\n"
@@ -1054,9 +1383,8 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 
 	if (std::memcmp(mapped_base, "AXIOM_V1", 8) == 0)
 	{
-		std::cerr
-		    << "[Axiom Engine] Checkpoint " << filepath
-		    << " is an AXIOM_V1 Multimodal Perceptron model (GQA Transformer expects 0x4D4F4958).\n";
+		std::cerr << "[Axiom Engine] Checkpoint " << filepath
+		          << " is an AXIOM_V1 training checkpoint (GQA mmap format expects 0x4D4F4958).\n";
 		UnmapViewOfFile(mapped_base);
 		CloseHandle(hMap);
 		CloseHandle(hFile);
@@ -1291,18 +1619,12 @@ void AI::forward_transformer_step(int token_id, int token_pos, float* d_out_logi
 	const uint32_t KVd = config_.num_kv_heads * config_.head_dim;
 	const uint32_t FFN = config_.feedforward_network_dimension;
 
-	uint32_t u_token_id = static_cast<uint32_t>(token_id);
-	int32_t s_token_pos = static_cast<int32_t>(token_pos);
-	upload_device_buffer_async(d_curr_token_, &u_token_id, sizeof(uint32_t), stream);
-	upload_device_buffer_async(d_curr_pos_, &s_token_pos, sizeof(int32_t), stream);
-
-	launch_gather_embeddings_batched(static_cast<const uint32_t*>(d_curr_token_),
-	                                 d_embed_tokens_,
-	                                 d_residual_stream_,
-	                                 1,
-	                                 D,
-	                                 config_.vocab_size,
-	                                 stream);
+	gather_single_token(static_cast<uint32_t>(token_id),
+	                    d_embed_tokens_,
+	                    d_residual_stream_,
+	                    D,
+	                    config_.vocab_size,
+	                    stream);
 
 	for (uint32_t l = 0; l < config_.num_layers; ++l)
 	{
@@ -1323,15 +1645,14 @@ void AI::forward_transformer_step(int token_id, int token_pos, float* d_out_logi
 		launch_cutlass_gemm_bf16(
 		    1, KVd, D, d_normed_x_, w.d_v_proj_weight, w.d_v_proj_bias, d_v_, stream);
 
-		launch_rope_inplace_bf16(d_q_,
-		                         d_k_,
-		                         static_cast<const int32_t*>(d_curr_pos_),
-		                         1,
-		                         config_.num_q_heads,
-		                         config_.num_kv_heads,
-		                         config_.head_dim,
-		                         config_.rope_theta,
-		                         stream);
+		rotate_single_position(d_q_,
+		                       d_k_,
+		                       token_pos,
+		                       static_cast<int>(config_.num_q_heads),
+		                       static_cast<int>(config_.num_kv_heads),
+		                       static_cast<int>(config_.head_dim),
+		                       config_.rope_theta,
+		                       stream);
 
 		launch_append_paged_kv(d_k_,
 		                       d_v_,

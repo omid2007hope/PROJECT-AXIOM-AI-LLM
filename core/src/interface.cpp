@@ -200,9 +200,9 @@ bool AI::generate(const std::string& prompt,
 		float saved;
 		~TemperatureGuard() { target = saved; }
 	} temperature_guard {gpu_embeddings.temperature, gpu_embeddings.temperature};
-	gpu_embeddings.temperature = config.temperature;
+	gpu_embeddings.temperature = (config.temperature > 1e-4f) ? config.temperature : 1.0f;
 
-	if (prompt.empty()) {
+	if (prompt.empty() || max_new_tokens == 0) {
 		return false;
 	}
 
@@ -215,148 +215,313 @@ bool AI::generate(const std::string& prompt,
 	if (active_bound > 0) {
 		active_vocab_size = active_bound;
 	}
+	const size_t vocab_sz =
+		(active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size
+									   : vocab_size;
+	if (vocab_sz <= 1) {
+		return false;
+	}
+
+	// Build allowed-token mask from active dictionaries so PAD, UNK, and unmapped holes never emit
+	std::vector<uint8_t> allowed_token(vocab_sz, 0U);
+	size_t allowed_count = 0;
+	auto allow_id = [&](uint32_t id) {
+		if (id < vocab_sz && id != vocab::PAD && id != vocab::UNK && id != vocab::BOS &&
+		    allowed_token[id] == 0U) {
+			allowed_token[id] = 1U;
+			++allowed_count;
+		}
+	};
+	for (const auto& [id, word] : input.reverse_main_dictionary) {
+		(void)word;
+		allow_id(id);
+	}
+	for (const auto& [word, id] : input.main_dictionary) {
+		(void)word;
+		allow_id(id);
+	}
+	for (const auto& [byte_val, id] : input.image_dictionary) {
+		(void)byte_val;
+		allow_id(id);
+	}
+	for (const auto& [byte_val, id] : input.video_dictionary) {
+		(void)byte_val;
+		allow_id(id);
+	}
+	for (const auto& [byte_val, id] : input.voice_dictionary) {
+		(void)byte_val;
+		allow_id(id);
+	}
+	if (allowed_count == 0) {
+		for (size_t id = 2; id < vocab_sz; ++id) {
+			if (id != vocab::BOS) {
+				allowed_token[id] = 1U;
+				++allowed_count;
+			}
+		}
+	}
+	const bool allow_eos = (vocab::EOS < vocab_sz);
+
+	// Hoist PRNG once outside the token loop so draws are properly independent
+	std::mt19937_64 rng(config.seed != 0 ? config.seed : std::random_device {}());
+	constexpr float repetition_penalty = 1.35f;
+
+	auto sample_from_scores = [&](const std::vector<float>& scores,
+				      bool is_logits,
+				      size_t step_index,
+				      const std::unordered_set<uint32_t>& recent_tokens) -> uint32_t {
+		const float inv_temp =
+			(config.temperature > 1e-4f) ? (1.0f / config.temperature) : 1.0f;
+		const bool eos_allowed_now = (allow_eos && step_index >= 4);
+
+		if (config.temperature <= 1e-4f) {
+			float best_score = -1e30f;
+			uint32_t best_id = 0;
+			for (uint32_t id = 1; id < vocab_sz; ++id) {
+				const bool valid = (id == vocab::EOS) ? eos_allowed_now
+								      : (allowed_token[id] != 0U);
+				if (!valid)
+					continue;
+				float val = scores[id];
+				if (!std::isfinite(val))
+					continue;
+				if (recent_tokens.find(id) != recent_tokens.end()) {
+					if (is_logits) {
+						val = (val > 0.0f) ? (val / repetition_penalty)
+								   : (val * repetition_penalty);
+					} else {
+						val /= repetition_penalty;
+					}
+				}
+				if (val > best_score) {
+					best_score = val;
+					best_id = id;
+				}
+			}
+			return best_id;
+		}
+
+		std::vector<std::pair<float, uint32_t>> candidates;
+		candidates.reserve(std::min<size_t>(vocab_sz, allowed_count + 1));
+
+		if (is_logits) {
+			float max_scaled = -1e30f;
+			for (uint32_t id = 1; id < vocab_sz; ++id) {
+				const bool valid = (id == vocab::EOS) ? eos_allowed_now
+								      : (allowed_token[id] != 0U);
+				if (!valid || !std::isfinite(scores[id]))
+					continue;
+				float val = scores[id];
+				if (recent_tokens.find(id) != recent_tokens.end()) {
+					val = (val > 0.0f) ? (val / repetition_penalty)
+							   : (val * repetition_penalty);
+				}
+				float scaled = val * inv_temp;
+				if (scaled > max_scaled)
+					max_scaled = scaled;
+				candidates.emplace_back(scaled, id);
+			}
+			if (candidates.empty())
+				return 0;
+
+			if (config.top_k > 0 &&
+			    static_cast<size_t>(config.top_k) < candidates.size()) {
+				std::partial_sort(candidates.begin(),
+						  candidates.begin() + config.top_k,
+						  candidates.end(),
+						  [](const auto& a, const auto& b) {
+							  return a.first > b.first;
+						  });
+				candidates.resize(config.top_k);
+			} else {
+				std::sort(candidates.begin(),
+					  candidates.end(),
+					  [](const auto& a, const auto& b) {
+						  return a.first > b.first;
+					  });
+			}
+
+			// Re-normalize Top-K probabilities BEFORE Top-P nucleus cutoff
+			float sum_topk = 0.0f;
+			for (auto& c : candidates) {
+				c.first = std::exp(std::max(-80.0f, c.first - max_scaled));
+				sum_topk += c.first;
+			}
+			if (sum_topk <= 0.0f) {
+				return candidates.front().second;
+			}
+			for (auto& c : candidates) {
+				c.first /= sum_topk;
+			}
+		} else {
+			for (uint32_t id = 1; id < vocab_sz; ++id) {
+				const bool valid = (id == vocab::EOS) ? eos_allowed_now
+								      : (allowed_token[id] != 0U);
+				if (!valid)
+					continue;
+				float p = scores[id];
+				if (std::isfinite(p) && p > 0.0f) {
+					if (recent_tokens.find(id) != recent_tokens.end()) {
+						p /= repetition_penalty;
+					}
+					candidates.emplace_back(p, id);
+				}
+			}
+			if (candidates.empty())
+				return 0;
+
+			if (config.top_k > 0 &&
+			    static_cast<size_t>(config.top_k) < candidates.size()) {
+				std::partial_sort(candidates.begin(),
+						  candidates.begin() + config.top_k,
+						  candidates.end(),
+						  [](const auto& a, const auto& b) {
+							  return a.first > b.first;
+						  });
+				candidates.resize(config.top_k);
+			} else {
+				std::sort(candidates.begin(),
+					  candidates.end(),
+					  [](const auto& a, const auto& b) {
+						  return a.first > b.first;
+					  });
+			}
+
+			// Re-normalize Top-K probabilities BEFORE Top-P nucleus cutoff
+			float sum_topk = 0.0f;
+			for (const auto& c : candidates) {
+				sum_topk += c.first;
+			}
+			if (sum_topk <= 0.0f) {
+				return candidates.front().second;
+			}
+			for (auto& c : candidates) {
+				c.first /= sum_topk;
+			}
+		}
+
+		// Top-P nucleus truncation on re-normalized Top-K distribution
+		if (config.top_p > 0.0f && config.top_p < 1.0f) {
+			float cumulative = 0.0f;
+			size_t nucleus_size = 0;
+			for (const auto& c : candidates) {
+				cumulative += c.first;
+				++nucleus_size;
+				if (cumulative >= config.top_p && nucleus_size >= 1) {
+					break;
+				}
+			}
+			candidates.resize(nucleus_size);
+		}
+
+		float sum_prob = 0.0f;
+		for (const auto& c : candidates) {
+			sum_prob += c.first;
+		}
+		if (sum_prob <= 0.0f) {
+			return candidates.front().second;
+		}
+
+		std::uniform_real_distribution<float> dist(0.0f, sum_prob);
+		const float r = dist(rng);
+		float running_sum = 0.0f;
+		for (const auto& c : candidates) {
+			running_sum += c.first;
+			if (r <= running_sum) {
+				return c.second;
+			}
+		}
+		return candidates.front().second;
+	};
+
+	const bool use_trained_kv_cache =
+		(enable_transformer && !layer_weights.empty() &&
+		 layer_weights[0].d_query_weights != nullptr && gpu_embeddings.d_table != nullptr);
+
+	if (use_trained_kv_cache) {
+		const size_t max_cache_len = std::min<size_t>(
+			config::max_seq_len_cap, tokens.size() + max_new_tokens + 1U);
+		if (!ensure_trained_cache(max_cache_len)) {
+			return false;
+		}
+
+		std::vector<uint32_t> history = tokens;
+		if (history.size() >= max_cache_len) {
+			history.erase(history.begin(),
+				      history.begin() + (history.size() - (max_cache_len - 1U)));
+		}
+
+		std::vector<float> logits(vocab_sz, 0.0f);
+		for (size_t pos = 0; pos < history.size(); ++pos) {
+			std::vector<float>* target_logits =
+				(pos + 1 == history.size()) ? &logits : nullptr;
+			if (!step_trained_transformer(history[pos], pos, target_logits)) {
+				return false;
+			}
+		}
+
+		size_t current_pos = history.size();
+		for (size_t step = 0; step < max_new_tokens; ++step) {
+			std::unordered_set<uint32_t> recent_tokens;
+			const size_t lookback = std::min<size_t>(history.size(), 64);
+			for (size_t k = history.size() - lookback; k < history.size(); ++k) {
+				if (history[k] != vocab::PAD) {
+					recent_tokens.insert(history[k]);
+				}
+			}
+
+			uint32_t token_id = sample_from_scores(logits, true, step, recent_tokens);
+			if (token_id == 0 || (token_id == vocab::EOS && step >= 4)) {
+				break;
+			}
+			last_predicted_token_id = token_id;
+
+			if (token_callback) {
+				token_callback(parser.token_to_string(input, token_id));
+			}
+
+			history.push_back(token_id);
+			if (step + 1 < max_new_tokens && current_pos < max_cache_len) {
+				if (!step_trained_transformer(token_id, current_pos, &logits)) {
+					return false;
+				}
+				++current_pos;
+			}
+		}
+		return true;
+	}
 
 	const size_t context_token_count = input_elements_x_total / embedding_dim;
-
-	// Right-aligned: the newest token sits in the last slot, exactly as in training
 	std::vector<uint32_t> context_ids = parser.build_context_ids(tokens, context_token_count);
-
 	std::vector<float> prediction(target_elements_y_total, 0.0f);
+	std::vector<float> probabilities(vocab_sz, 0.0f);
 
 	for (size_t step = 0; step < max_new_tokens; ++step) {
 		if (!predict_tokens(context_ids, prediction)) {
 			return false;
 		}
 
-		uint32_t token_id = 0;
-
-		// Repetition penalty window: tracks recently emitted tokens to prevent absorbing Markov loops
 		std::unordered_set<uint32_t> recent_tokens;
 		const size_t lookback = std::min<size_t>(context_ids.size(), 64);
 		for (size_t k = context_ids.size() - lookback; k < context_ids.size(); ++k) {
-			if (context_ids[k] != 0 && context_ids[k] != vocab::PAD) {
+			if (context_ids[k] != vocab::PAD) {
 				recent_tokens.insert(context_ids[k]);
 			}
 		}
-		constexpr float repetition_penalty = 1.35f;
 
-		if (config.temperature <= 1e-4f) {
-			size_t vocab_sz = (active_vocab_size > 0) ? active_vocab_size : vocab_size;
-			std::vector<float> probabilities(vocab_sz, 0.0f);
-			if (download_probabilities(&gpu_activations, probabilities.data(), vocab_sz)) {
-				float best_prob = -1.0f;
-				for (uint32_t id = 1; id < vocab_sz; ++id) {
-					float p = probabilities[id];
-					if (recent_tokens.find(id) != recent_tokens.end()) {
-						p /= repetition_penalty;
-					}
-					if (p > best_prob) {
-						best_prob = p;
-						token_id = id;
-					}
-				}
-			}
-			if (token_id == 0) {
-				token_id = last_predicted_token_id;
-			}
-		} else {
-			size_t vocab_sz = (active_vocab_size > 0) ? active_vocab_size : vocab_size;
-			std::vector<float> probabilities(vocab_sz, 0.0f);
-			if (download_probabilities(
-				    &gpu_activations, probabilities.data(), vocab_sz)) {
-				std::vector<std::pair<float, uint32_t>> candidates;
-				candidates.reserve(vocab_sz);
-				for (uint32_t id = 1; id < vocab_sz; ++id) {
-					float p = probabilities[id];
-					if (p > 0.0f) {
-						if (recent_tokens.find(id) != recent_tokens.end()) {
-							p /= repetition_penalty;
-						}
-						candidates.emplace_back(p, id);
-					}
-				}
-
-				if (!candidates.empty()) {
-					// 1. Top-K Truncation: Isolate K highest probability tokens
-					if (config.top_k > 0 &&
-					    static_cast<size_t>(config.top_k) < candidates.size()) {
-						std::partial_sort(candidates.begin(),
-								  candidates.begin() + config.top_k,
-								  candidates.end(),
-								  [](const auto& a, const auto& b) {
-									  return a.first > b.first;
-								  });
-						candidates.resize(config.top_k);
-					} else {
-						std::sort(candidates.begin(),
-							  candidates.end(),
-							  [](const auto& a, const auto& b) {
-								  return a.first > b.first;
-							  });
-					}
-
-					// 2. Top-P (Nucleus) Truncation: Cutoff cumulative mass at P
-					float cumulative = 0.0f;
-					size_t nucleus_size = 0;
-					for (const auto& c : candidates) {
-						cumulative += c.first;
-						nucleus_size++;
-						if (cumulative >= config.top_p &&
-						    nucleus_size >= 1) {
-							break;
-						}
-					}
-					candidates.resize(nucleus_size);
-
-					// 3. Re-normalize & Categorical Random Draw
-					float sum_prob = 0.0f;
-					for (const auto& c : candidates) {
-						sum_prob += c.first;
-					}
-
-					if (sum_prob > 0.0f) {
-						std::mt19937_64 rng(
-							config.seed != 0 ? (config.seed + step)
-									 : std::random_device {}());
-						std::uniform_real_distribution<float> dist(
-							0.0f, sum_prob);
-						float r = dist(rng);
-						float running_sum = 0.0f;
-						token_id = candidates.front().second;
-						for (const auto& c : candidates) {
-							running_sum += c.first;
-							if (r <= running_sum) {
-								token_id = c.second;
-								break;
-							}
-						}
-					}
-				}
-			}
+		uint32_t token_id = 0;
+		if (download_probabilities(&gpu_activations, probabilities.data(), vocab_sz)) {
+			token_id = sample_from_scores(probabilities, false, step, recent_tokens);
 		}
-
-		if (token_id == 0) {
-			token_id = last_predicted_token_id;
-			if (token_id == 0 && !input.embedding_table.empty()) {
-				token_id = parser.decode_token(input, prediction);
-			}
-			if (token_id == 0) {
-				token_id = vocab::UNK;
-			}
+		if (token_id == 0 && !input.embedding_table.empty()) {
+			token_id = parser.decode_token(input, prediction);
 		}
-
-		if (token_id == vocab::EOS) {
-			if (step < 4) {
-				token_id = vocab::UNK;
-			} else {
-				break;
-			}
+		if (token_id == 0 || (token_id == vocab::EOS && step >= 4)) {
+			break;
 		}
-
-		std::string token_string = parser.token_to_string(input, token_id);
 
 		if (token_callback) {
-			token_callback(token_string);
+			token_callback(parser.token_to_string(input, token_id));
 		}
 
 		std::rotate(context_ids.begin(), context_ids.begin() + 1, context_ids.end());
