@@ -123,6 +123,10 @@ struct Config
 	static constexpr float default_temperature = 0.7f;
 	static constexpr int default_top_k = 40;
 	static constexpr float default_top_p = 0.9f;
+	static constexpr size_t default_vocab_size = 32768;
+	static constexpr size_t default_grad_accum = 16;
+	static constexpr float max_gradient_norm = 1.0f;
+	static constexpr float adamw_beta2 = 0.95f;
 	static constexpr size_t default_num_experts = 8;
 	static constexpr int default_graph_benchmark_iterations = 100;
 
@@ -197,6 +201,10 @@ constexpr size_t default_max_new_tokens = Config::default_max_new_tokens;
 constexpr float default_temperature = Config::default_temperature;
 constexpr int default_top_k = Config::default_top_k;
 constexpr float default_top_p = Config::default_top_p;
+constexpr size_t default_vocab_size = Config::default_vocab_size;
+constexpr size_t default_grad_accum = Config::default_grad_accum;
+constexpr float max_gradient_norm = Config::max_gradient_norm;
+constexpr float adamw_beta2 = Config::adamw_beta2;
 constexpr size_t default_num_experts = Config::default_num_experts;
 constexpr int default_graph_benchmark_iterations = Config::default_graph_benchmark_iterations;
 
@@ -231,17 +239,21 @@ constexpr uint32_t UNK = 1;
 constexpr uint32_t BOS = 2;
 constexpr uint32_t EOS = 3;
 
-// Slots [4 .. 150,527]: Text words, subwords, code tokens, numbers, and math symbols
-constexpr uint32_t TEXT_START_ID = 4;
-constexpr uint32_t TEXT_MAX_ID = 150527;
+// Slots [4 .. 259]: Discrete image bytes (256 slots for 0x00..0xFF, packed right above special IDs)
+constexpr uint32_t VISUAL_START_ID = 4;
+constexpr uint32_t VISUAL_END_ID = 259;
 
-// Slots [150,528 .. 150,783]: Discrete visual bytes (256 slots for 0x00..0xFF)
-constexpr uint32_t VISUAL_START_ID = 150528;
-constexpr uint32_t VISUAL_END_ID = 150783;
+// Slots [260 .. 515]: Discrete video bytes (256 disjoint slots for 0x00..0xFF)
+constexpr uint32_t VIDEO_START_ID = 260;
+constexpr uint32_t VIDEO_END_ID = 515;
 
-// Slots [150,784 .. 151,039]: Discrete acoustic bytes (256 slots for 0x00..0xFF)
-constexpr uint32_t ACOUSTIC_START_ID = 150784;
-constexpr uint32_t ACOUSTIC_END_ID = 151039;
+// Slots [516 .. 771]: Discrete acoustic bytes (256 slots for 0x00..0xFF)
+constexpr uint32_t ACOUSTIC_START_ID = 516;
+constexpr uint32_t ACOUSTIC_END_ID = 771;
+
+// Slots [772 .. 151,039]: Text words, subwords, code tokens, numbers, and math symbols
+constexpr uint32_t TEXT_START_ID = 772;
+constexpr uint32_t TEXT_MAX_ID = 151039;
 
 // Slots [151,040 .. 151,551]: Reserved expansion slots (512 slots for future modality codebooks)
 constexpr uint32_t EXPANSION_START_ID = 151040;
@@ -252,11 +264,14 @@ constexpr uint32_t ENDOFTEXT_TOKEN_ID = 151643;
 constexpr uint32_t IM_START_TOKEN_ID = 151644;
 constexpr uint32_t IM_END_TOKEN_ID = 151645;
 
-static_assert(TEXT_MAX_ID + 1 == VISUAL_START_ID, "TEXT and VISUAL vocab ranges must be contiguous");
+static_assert(EOS + 1 == VISUAL_START_ID, "Special and VISUAL vocab ranges must be contiguous");
 static_assert(VISUAL_END_ID - VISUAL_START_ID + 1 == 256, "VISUAL codebook must have 256 byte slots");
-static_assert(VISUAL_END_ID + 1 == ACOUSTIC_START_ID, "VISUAL and ACOUSTIC ranges must be contiguous");
+static_assert(VISUAL_END_ID + 1 == VIDEO_START_ID, "VISUAL and VIDEO ranges must be contiguous");
+static_assert(VIDEO_END_ID - VIDEO_START_ID + 1 == 256, "VIDEO codebook must have 256 byte slots");
+static_assert(VIDEO_END_ID + 1 == ACOUSTIC_START_ID, "VIDEO and ACOUSTIC ranges must be contiguous");
 static_assert(ACOUSTIC_END_ID - ACOUSTIC_START_ID + 1 == 256, "ACOUSTIC codebook must have 256 byte slots");
-static_assert(ACOUSTIC_END_ID + 1 == EXPANSION_START_ID, "ACOUSTIC and EXPANSION ranges must be contiguous");
+static_assert(ACOUSTIC_END_ID + 1 == TEXT_START_ID, "ACOUSTIC and TEXT ranges must be contiguous");
+static_assert(TEXT_MAX_ID + 1 == EXPANSION_START_ID, "TEXT and EXPANSION ranges must be contiguous");
 static_assert(EXPANSION_MAX_ID - EXPANSION_START_ID + 1 == 512, "EXPANSION range must preserve 512 slots");
 static_assert(EXPANSION_MAX_ID < ENDOFTEXT_TOKEN_ID, "EXPANSION slots must not collide with chat tokens");
 static_assert(IM_END_TOKEN_ID < VOCAB_SIZE, "Chat template token IDs must fit within VOCAB_SIZE");

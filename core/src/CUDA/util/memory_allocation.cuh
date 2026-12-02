@@ -41,8 +41,20 @@ CUDA_API bool upload_embeddings(const float* h_embeddings, GpuEmbeddings* gpu_em
 
 CUDA_API bool download_embeddings(float* h_embeddings, const GpuEmbeddings* gpu_emb);
 
+CUDA_API bool upload_norm_scales(const float* attention_scale, const float* feedforward_scale,
+								 GpuWeights* gpu, size_t hidden_dim);
+
+CUDA_API bool download_norm_scales(float* attention_scale, float* feedforward_scale,
+								   const GpuWeights* gpu, size_t hidden_dim);
+
+CUDA_API bool upload_final_scale(const float* final_scale, GpuEmbeddings* gpu_emb);
+
+CUDA_API bool download_final_scale(float* final_scale, const GpuEmbeddings* gpu_emb);
+
 
 CUDA_API void* pinned_alloc(size_t bytes);
+
+CUDA_API void* allocate_readback_memory(size_t bytes);
 
 CUDA_API void pinned_free(void* ptr);
 

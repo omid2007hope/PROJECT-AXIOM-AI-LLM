@@ -27,6 +27,15 @@
 extern "C" {
 #endif
 
+CUDA_API bool compute_mixture_experts(const void* normalized_input,
+				      void* expert_output,
+				      const GpuWeights* gpu_weights,
+				      GpuActivations* gpu_activations,
+				      size_t sequence_length,
+				      size_t embedding_dim,
+				      size_t feedforward_network_dimension,
+				      void* stream);
+
 CUDA_API bool forward_mixture_experts(void* hidden_states,
 				      const GpuWeights* gpu_weights,
 				      GpuActivations* gpu_activations,
@@ -34,6 +43,17 @@ CUDA_API bool forward_mixture_experts(void* hidden_states,
 				      size_t embedding_dim,
 				      size_t feedforward_network_dimension,
 				      void* stream);
+
+CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
+				       void* input_gradient,
+				       const void* normalized_input,
+				       GpuWeights* gpu_weights,
+				       const GpuActivations* gpu_activations,
+				       size_t sequence_length,
+				       size_t embedding_dim,
+				       size_t feedforward_network_dimension,
+				       float gradient_scale,
+				       void* stream);
 
 CUDA_API bool download_expert_counts(const GpuActivations* gpu_activations,
 				     int32_t* h_histogram,

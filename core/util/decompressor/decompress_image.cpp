@@ -15,9 +15,42 @@
 #include "Identifier.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <zlib.h>
+
+namespace {
+uint16_t read_little_u16(const uint8_t* bytes) {
+	uint16_t value = 0;
+	std::memcpy(&value, bytes, sizeof(uint16_t));
+	return value;
+}
+uint32_t read_little_u32(const uint8_t* bytes) {
+	uint32_t value = 0;
+	std::memcpy(&value, bytes, sizeof(uint32_t));
+	return value;
+}
+int32_t read_little_i32(const uint8_t* bytes) {
+	int32_t value = 0;
+	std::memcpy(&value, bytes, sizeof(int32_t));
+	return value;
+}
+uint8_t paeth_predictor(int left, int above, int upper_left) {
+	int estimate = left + above - upper_left;
+	int dist_left = std::abs(estimate - left);
+	int dist_above = std::abs(estimate - above);
+	int dist_diag = std::abs(estimate - upper_left);
+	if (dist_left <= dist_above && dist_left <= dist_diag) {
+		return static_cast<uint8_t>(left);
+	}
+	if (dist_above <= dist_diag) {
+		return static_cast<uint8_t>(above);
+	}
+	return static_cast<uint8_t>(upper_left);
+}
+} // namespace
 
 DecodedImage DecompressImage::decompress_bmp(const std::filesystem::path& file_path) {
 	DecodedImage img;
@@ -32,7 +65,7 @@ DecodedImage DecompressImage::decompress_bmp(const std::filesystem::path& file_p
 		return img;
 	}
 
-	uint32_t pixel_offset = *reinterpret_cast<uint32_t*>(&file_header[10]);
+	uint32_t pixel_offset = read_little_u32(&file_header[10]);
 
 	uint8_t info_header[40];
 	in.read(reinterpret_cast<char*>(info_header), 40);
@@ -40,11 +73,11 @@ DecodedImage DecompressImage::decompress_bmp(const std::filesystem::path& file_p
 		return img;
 	}
 
-	uint32_t dib_size = *reinterpret_cast<uint32_t*>(&info_header[0]);
-	int32_t width = *reinterpret_cast<int32_t*>(&info_header[4]);
-	int32_t height = *reinterpret_cast<int32_t*>(&info_header[8]);
-	uint16_t bpp = *reinterpret_cast<uint16_t*>(&info_header[14]);
-	uint32_t compression = *reinterpret_cast<uint32_t*>(&info_header[16]);
+	uint32_t dib_size = read_little_u32(&info_header[0]);
+	int32_t width = read_little_i32(&info_header[4]);
+	int32_t height = read_little_i32(&info_header[8]);
+	uint16_t bpp = read_little_u16(&info_header[14]);
+	uint32_t compression = read_little_u32(&info_header[16]);
 
 	// Only uncompressed BITMAPINFOHEADER-or-later pixel data is decoded: RLE/bitfield
 	// payloads or OS/2 headers would be misread as pixels
@@ -188,7 +221,8 @@ DecodedImage DecompressImage::decompress_jpeg(const std::filesystem::path& file_
 		return DecodedImage {};
 	}
 
-	// Store raw image scan data (pixels / quantized DCT coefficients)
+	// Store raw image scan data (compressed bitstream flagged explicitly)
+	img.compressed_bitstream = true;
 	img.pixels = std::move(buffer);
 	img.is_valid = true;
 	return img;
@@ -203,7 +237,7 @@ DecodedImage DecompressImage::decompress_png(const std::filesystem::path& file_p
 
 	std::vector<uint8_t> buffer((std::istreambuf_iterator<char>(in)),
 				    std::istreambuf_iterator<char>());
-	if (buffer.size() < 24) {
+	if (buffer.size() < 33) {
 		return img;
 	}
 
@@ -224,13 +258,114 @@ DecodedImage DecompressImage::decompress_png(const std::filesystem::path& file_p
 				   (buffer[18] << 8) | buffer[19];
 	const uint32_t png_height = (static_cast<uint32_t>(buffer[20]) << 24) | (buffer[21] << 16) |
 				    (buffer[22] << 8) | buffer[23];
-	if (png_width == 0 || png_height == 0 || png_width > 0x7FFFFFFFu || png_height > 0x7FFFFFFFu) {
+	const uint8_t bit_depth = buffer[24];
+	const uint8_t color_type = buffer[25];
+	const uint8_t interlace_method = buffer[28];
+	if (png_width == 0 || png_height == 0 || png_width > 32768u || png_height > 32768u) {
 		return img;
 	}
 	img.width = static_cast<int>(png_width);
 	img.height = static_cast<int>(png_height);
 	img.channels = 3;
 
+	// Concatenate IDAT compressed stream chunks and inflate into raw scanlines when non-interlaced 8-bit
+	std::vector<uint8_t> idat_stream;
+	size_t chunk_pos = 8;
+	while (chunk_pos + 12 <= buffer.size()) {
+		const uint32_t chunk_len = (static_cast<uint32_t>(buffer[chunk_pos]) << 24) |
+					   (static_cast<uint32_t>(buffer[chunk_pos + 1]) << 16) |
+					   (static_cast<uint32_t>(buffer[chunk_pos + 2]) << 8) |
+					   buffer[chunk_pos + 3];
+		if (chunk_len > buffer.size() - chunk_pos - 12) {
+			break;
+		}
+		const uint8_t* type_ptr = buffer.data() + chunk_pos + 4;
+		if (std::memcmp(type_ptr, "IDAT", 4) == 0 && chunk_len > 0) {
+			idat_stream.insert(idat_stream.end(),
+					   buffer.begin() + static_cast<std::ptrdiff_t>(chunk_pos + 8),
+					   buffer.begin() + static_cast<std::ptrdiff_t>(chunk_pos + 8 + chunk_len));
+		} else if (std::memcmp(type_ptr, "IEND", 4) == 0) {
+			break;
+		}
+		chunk_pos += 12 + static_cast<size_t>(chunk_len);
+	}
+
+	int sample_channels = 0;
+	if (bit_depth == 8 && interlace_method == 0) {
+		if (color_type == 0) sample_channels = 1;
+		else if (color_type == 2) sample_channels = 3;
+		else if (color_type == 4) sample_channels = 2;
+		else if (color_type == 6) sample_channels = 4;
+	}
+
+	if (sample_channels > 0 && !idat_stream.empty()) {
+		const size_t row_bytes = static_cast<size_t>(png_width) * sample_channels;
+		const size_t expected_inflated = (row_bytes + 1) * static_cast<size_t>(png_height);
+		if (expected_inflated <= 256ULL * 1024ULL * 1024ULL) {
+			std::vector<uint8_t> raw_scanlines(expected_inflated);
+			uLongf dest_len = static_cast<uLongf>(expected_inflated);
+			if (uncompress(raw_scanlines.data(),
+				       &dest_len,
+				       idat_stream.data(),
+				       static_cast<uLong>(idat_stream.size())) == Z_OK &&
+			    dest_len == expected_inflated) {
+				std::vector<uint8_t> prev_row(row_bytes, 0);
+				std::vector<uint8_t> curr_row(row_bytes, 0);
+				img.pixels.resize(static_cast<size_t>(png_width) * png_height * 3);
+
+				for (uint32_t y = 0; y < png_height; ++y) {
+					const uint8_t* src = raw_scanlines.data() + y * (row_bytes + 1);
+					const uint8_t filter = src[0];
+					const uint8_t* filtered = src + 1;
+
+					for (size_t x = 0; x < row_bytes; ++x) {
+						const int left = (x >= static_cast<size_t>(sample_channels))
+									 ? curr_row[x - sample_channels]
+									 : 0;
+						const int above = prev_row[x];
+						const int upper_left =
+							(x >= static_cast<size_t>(sample_channels))
+								? prev_row[x - sample_channels]
+								: 0;
+						uint8_t recon = filtered[x];
+						if (filter == 1) {
+							recon = static_cast<uint8_t>(recon + left);
+						} else if (filter == 2) {
+							recon = static_cast<uint8_t>(recon + above);
+						} else if (filter == 3) {
+							recon = static_cast<uint8_t>(recon + ((left + above) >> 1));
+						} else if (filter == 4) {
+							recon = static_cast<uint8_t>(
+								recon + paeth_predictor(left, above, upper_left));
+						}
+						curr_row[x] = recon;
+					}
+
+					uint8_t* dst = img.pixels.data() +
+						       static_cast<size_t>(y) * png_width * 3;
+					for (uint32_t px = 0; px < png_width; ++px) {
+						if (sample_channels == 1 || sample_channels == 2) {
+							uint8_t gray = curr_row[px * sample_channels];
+							dst[px * 3 + 0] = gray;
+							dst[px * 3 + 1] = gray;
+							dst[px * 3 + 2] = gray;
+						} else {
+							dst[px * 3 + 0] = curr_row[px * sample_channels + 0];
+							dst[px * 3 + 1] = curr_row[px * sample_channels + 1];
+							dst[px * 3 + 2] = curr_row[px * sample_channels + 2];
+						}
+					}
+					prev_row.swap(curr_row);
+				}
+
+				img.compressed_bitstream = false;
+				img.is_valid = true;
+				return img;
+			}
+		}
+	}
+
+	img.compressed_bitstream = true;
 	img.pixels = std::move(buffer);
 	img.is_valid = true;
 	return img;
@@ -250,7 +385,34 @@ DecodedImage DecompressImage::decompress_webp(const std::filesystem::path& file_
 		return img;
 	}
 
+	if (std::memcmp(buffer.data() + 12, "VP8 ", 4) == 0 && buffer.size() >= 30) {
+		if (buffer[23] == 0x9D && buffer[24] == 0x01 && buffer[25] == 0x2A) {
+			img.width = read_little_u16(buffer.data() + 26) & 0x3FFFu;
+			img.height = read_little_u16(buffer.data() + 28) & 0x3FFFu;
+		}
+	} else if (std::memcmp(buffer.data() + 12, "VP8L", 4) == 0 && buffer.size() >= 25) {
+		if (buffer[20] == 0x2F) {
+			uint32_t packed = read_little_u32(buffer.data() + 21);
+			img.width = static_cast<int>((packed & 0x3FFFu) + 1u);
+			img.height = static_cast<int>(((packed >> 14) & 0x3FFFu) + 1u);
+		}
+	} else if (std::memcmp(buffer.data() + 12, "VP8X", 4) == 0 && buffer.size() >= 30) {
+		uint32_t w_minus_1 = static_cast<uint32_t>(buffer[24]) |
+				     (static_cast<uint32_t>(buffer[25]) << 8) |
+				     (static_cast<uint32_t>(buffer[26]) << 16);
+		uint32_t h_minus_1 = static_cast<uint32_t>(buffer[27]) |
+				     (static_cast<uint32_t>(buffer[28]) << 8) |
+				     (static_cast<uint32_t>(buffer[29]) << 16);
+		img.width = static_cast<int>(w_minus_1 + 1u);
+		img.height = static_cast<int>(h_minus_1 + 1u);
+	}
+
+	if (img.width <= 0 || img.height <= 0) {
+		return DecodedImage {};
+	}
+
 	img.channels = 3;
+	img.compressed_bitstream = true;
 	img.pixels = std::move(buffer);
 	img.is_valid = true;
 	return img;
@@ -266,7 +428,8 @@ DecodedImage DecompressImage::decode_image(const std::filesystem::path& file_pat
 	case FileFormat::WEBP:
 		return decompress_webp(file_path);
 	case FileFormat::JPEG:
-	default:
 		return decompress_jpeg(file_path);
+	default:
+		return DecodedImage {};
 	}
 }

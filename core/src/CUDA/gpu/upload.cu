@@ -169,7 +169,7 @@ extern "C" CUDA_API bool upload_tokens_to_gpu(const uint32_t* h_token_ids,
 __global__ static void float_to_bf16_kernel(const float* __restrict__ src,
 					    __nv_bfloat16* __restrict__ dst,
 					    size_t n) {
-	size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+	size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 	if (i < n)
 		dst[i] = __float2bfloat16(src[i]);
 }

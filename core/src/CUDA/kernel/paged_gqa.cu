@@ -166,7 +166,7 @@ __global__ static void paged_causal_attention_kernel(
 ) {
 	size_t idx = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
 	size_t total_queries = query_length * num_heads;
-	if (idx >= total_queries)
+	if (idx >= total_queries || context_length == 0)
 		return;
 
 	size_t q_idx = idx / num_heads;
@@ -174,7 +174,11 @@ __global__ static void paged_causal_attention_kernel(
 	size_t head_offset = h * head_dimension;
 
 	const __nv_bfloat16* q_vec = query + q_idx * hidden_dimension + head_offset;
-	size_t max_attend_j = (query_length == 1) ? (context_length - 1) : q_idx;
+	size_t prefix_offset = (context_length > query_length) ? (context_length - query_length) : 0;
+	size_t max_attend_j = prefix_offset + q_idx;
+	if (max_attend_j >= context_length) {
+		max_attend_j = context_length - 1;
+	}
 
 	float max_score = -1e30f;
 	float sum_exp = 0.0f;
@@ -291,19 +295,28 @@ extern "C" CUDA_API bool allocate_paged_cache(
 	size_t total_elements = total_blocks * block_elements;
 	size_t buffer_bytes = total_elements * sizeof(__nv_bfloat16);
 
-	if (!CUDA_CHECK(cudaMalloc(&cache->d_key_blocks, buffer_bytes)))
+	if (!CUDA_CHECK(cudaMalloc(&cache->d_key_blocks, buffer_bytes))) {
+		free_paged_cache(cache);
 		return false;
-	if (!CUDA_CHECK(cudaMalloc(&cache->d_value_blocks, buffer_bytes)))
+	}
+	if (!CUDA_CHECK(cudaMalloc(&cache->d_value_blocks, buffer_bytes))) {
+		free_paged_cache(cache);
 		return false;
+	}
 
 	size_t max_blocks = total_blocks > 0 ? total_blocks : (AXIOM_CONTEXT_WINDOW / 16);
 	size_t table_bytes = max_blocks * sizeof(int);
-	if (!CUDA_CHECK(cudaMalloc(&cache->d_block_table, table_bytes)))
+	if (!CUDA_CHECK(cudaMalloc(&cache->d_block_table, table_bytes))) {
+		free_paged_cache(cache);
 		return false;
+	}
 
-	cudaMemset(cache->d_key_blocks, 0, buffer_bytes);
-	cudaMemset(cache->d_value_blocks, 0, buffer_bytes);
-	cudaMemset(cache->d_block_table, 0xFF, table_bytes);
+	if (!CUDA_CHECK(cudaMemset(cache->d_key_blocks, 0, buffer_bytes)) ||
+	    !CUDA_CHECK(cudaMemset(cache->d_value_blocks, 0, buffer_bytes)) ||
+	    !CUDA_CHECK(cudaMemset(cache->d_block_table, 0xFF, table_bytes))) {
+		free_paged_cache(cache);
+		return false;
+	}
 
 	return true;
 }
@@ -365,10 +378,12 @@ extern "C" CUDA_API bool copy_physical_block(
 	const __nv_bfloat16* src_v = v_base + src_block * block_elements;
 	__nv_bfloat16* dst_v = v_base + dst_block * block_elements;
 
-	cudaMemcpyAsync(dst_k, src_k, copy_bytes, cudaMemcpyDeviceToDevice, s);
-	cudaMemcpyAsync(dst_v, src_v, copy_bytes, cudaMemcpyDeviceToDevice, s);
+	if (!CUDA_CHECK(cudaMemcpyAsync(dst_k, src_k, copy_bytes, cudaMemcpyDeviceToDevice, s)) ||
+	    !CUDA_CHECK(cudaMemcpyAsync(dst_v, src_v, copy_bytes, cudaMemcpyDeviceToDevice, s))) {
+		return false;
+	}
 
-	return CUDA_CHECK(cudaGetLastError());
+	return true;
 }
 
 extern "C" CUDA_API bool append_paged_kv(
@@ -394,10 +409,12 @@ extern "C" CUDA_API bool append_paged_kv(
 	__nv_bfloat16* k_base = static_cast<__nv_bfloat16*>(cache->d_key_blocks);
 	__nv_bfloat16* v_base = static_cast<__nv_bfloat16*>(cache->d_value_blocks);
 
-	cudaMemcpyAsync(k_base + element_offset, key_vec, copy_bytes, cudaMemcpyDefault, s);
-	cudaMemcpyAsync(v_base + element_offset, val_vec, copy_bytes, cudaMemcpyDefault, s);
-
-	return CUDA_CHECK(cudaGetLastError());
+	if (s != nullptr) {
+		return CUDA_CHECK(cudaMemcpyAsync(k_base + element_offset, key_vec, copy_bytes, cudaMemcpyDefault, s)) &&
+		       CUDA_CHECK(cudaMemcpyAsync(v_base + element_offset, val_vec, copy_bytes, cudaMemcpyDefault, s));
+	}
+	return CUDA_CHECK(cudaMemcpy(k_base + element_offset, key_vec, copy_bytes, cudaMemcpyDefault)) &&
+	       CUDA_CHECK(cudaMemcpy(v_base + element_offset, val_vec, copy_bytes, cudaMemcpyDefault));
 }
 
 extern "C" CUDA_API bool paged_causal_attention(

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -63,8 +64,27 @@ private:
 	uint32_t mask = 0;
 };
 
+inline size_t compute_strided_offset(size_t linear_index,
+				     const std::vector<size_t>& dimensions,
+				     const std::vector<size_t>& tensor_strides) {
+	if (dimensions.empty() || dimensions.size() != tensor_strides.size()) {
+		return linear_index;
+	}
+	size_t offset = 0;
+	for (int d = static_cast<int>(dimensions.size()) - 1; d >= 0; --d) {
+		const size_t extent = dimensions[static_cast<size_t>(d)];
+		if (extent == 0) {
+			return 0;
+		}
+		const size_t coord = linear_index % extent;
+		linear_index /= extent;
+		offset += coord * tensor_strides[static_cast<size_t>(d)];
+	}
+	return offset;
+}
+
 // Reference-counted storage implementation containing shape, stride, and device pointer
-class TensorImplementation {
+class TensorImplementation : public std::enable_shared_from_this<TensorImplementation> {
 public:
 	std::vector<size_t> shape;
 	std::vector<size_t> strides;
@@ -73,7 +93,11 @@ public:
 	DataType data_type = DataType::Float32;
 	void* data_pointer = nullptr;
 	bool owns_memory = true;
+	std::shared_ptr<TensorImplementation> storage_owner;
 	std::shared_ptr<TensorImplementation> gradient;
+
+	TensorImplementation(const TensorImplementation&) = delete;
+	TensorImplementation& operator=(const TensorImplementation&) = delete;
 
 	TensorImplementation(std::vector<size_t> dims,
 			     DeviceType dev = DeviceType::CPU,
@@ -83,18 +107,20 @@ public:
 		allocate_storage();
 	}
 
-	// Non-owning view constructor (zero-copy strided view)
+	// Non-owning view constructor (zero-copy strided view retaining storage owner)
 	TensorImplementation(std::vector<size_t> dims,
 			     std::vector<size_t> custom_strides,
 			     void* shared_data,
 			     DeviceType dev,
-			     DataType dtype)
+			     DataType dtype,
+			     std::shared_ptr<TensorImplementation> owner = nullptr)
 	    : shape(std::move(dims)),
 	      strides(std::move(custom_strides)),
 	      device(dev),
 	      data_type(dtype),
 	      data_pointer(shared_data),
-	      owns_memory(false) {
+	      owns_memory(false),
+	      storage_owner(std::move(owner)) {
 		total_elements = 1;
 		for (size_t d : shape) {
 			total_elements *= d;
@@ -113,11 +139,81 @@ public:
 	}
 
 	float* data_as_float() {
+		if (data_type != DataType::Float32) {
+			throw std::runtime_error("Tensor data_as_float requires Float32 storage");
+		}
+		if (device != DeviceType::CPU) {
+			throw std::runtime_error("Cannot dereference CUDA tensor pointer on host");
+		}
 		return static_cast<float*>(data_pointer);
 	}
 
 	const float* data_as_float() const {
+		if (data_type != DataType::Float32) {
+			throw std::runtime_error("Tensor data_as_float requires Float32 storage");
+		}
+		if (device != DeviceType::CPU) {
+			throw std::runtime_error("Cannot dereference CUDA tensor pointer on host");
+		}
 		return static_cast<const float*>(data_pointer);
+	}
+
+	size_t backing_element_span() const {
+		if (storage_owner) {
+			return storage_owner->backing_element_span();
+		}
+		if (total_elements == 0 || shape.empty()) {
+			return total_elements;
+		}
+		size_t max_offset = 0;
+		for (size_t d = 0; d < shape.size(); ++d) {
+			if (shape[d] > 0) {
+				max_offset += (shape[d] - 1) * strides[d];
+			}
+		}
+		return max_offset + 1;
+	}
+
+	std::vector<float> read_float_values() const {
+		if (data_type != DataType::Float32) {
+			throw std::runtime_error("Tensor read_float_values requires Float32 storage");
+		}
+		std::vector<float> logical_values(total_elements, 0.0f);
+		if (total_elements == 0 || !data_pointer) {
+			return logical_values;
+		}
+		if (device == DeviceType::CPU) {
+			const float* raw = static_cast<const float*>(data_pointer);
+			for (size_t i = 0; i < total_elements; ++i) {
+				logical_values[i] = raw[compute_strided_offset(i, shape, strides)];
+			}
+			return logical_values;
+		}
+		const size_t span = backing_element_span();
+		std::vector<float> host_backing(span, 0.0f);
+		if (!download_device_buffer(host_backing.data(), data_pointer, span * sizeof(float))) {
+			throw std::runtime_error("Failed to download CUDA tensor to host");
+		}
+		for (size_t i = 0; i < total_elements; ++i) {
+			logical_values[i] = host_backing[compute_strided_offset(i, shape, strides)];
+		}
+		return logical_values;
+	}
+
+	void write_contiguous_values(const std::vector<float>& values) {
+		if (data_type != DataType::Float32) {
+			throw std::runtime_error("Tensor write_contiguous_values requires Float32 storage");
+		}
+		if (total_elements == 0 || !data_pointer) {
+			return;
+		}
+		const size_t count = std::min(values.size(), total_elements);
+		if (device == DeviceType::CPU) {
+			std::copy(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(count),
+				  static_cast<float*>(data_pointer));
+		} else if (!upload_device_buffer(data_pointer, values.data(), count * sizeof(float))) {
+			throw std::runtime_error("Failed to upload host values to CUDA tensor");
+		}
 	}
 
 	std::shared_ptr<TensorImplementation> create_view(const std::vector<size_t>& new_shape) {
@@ -128,12 +224,18 @@ public:
 		if (view_elements != total_elements) {
 			return nullptr;
 		}
+		for (size_t d = 0; d + 1 < shape.size(); ++d) {
+			if (strides[d] != strides[d + 1] * shape[d + 1]) {
+				throw std::runtime_error("create_view requires contiguous tensor storage");
+			}
+		}
 		std::vector<size_t> new_strides(new_shape.size(), 1);
 		for (int i = static_cast<int>(new_shape.size()) - 2; i >= 0; --i) {
 			new_strides[i] = new_strides[i + 1] * new_shape[i + 1];
 		}
+		auto root_owner = storage_owner ? storage_owner : shared_from_this();
 		return std::make_shared<TensorImplementation>(
-			new_shape, new_strides, data_pointer, device, data_type);
+			new_shape, new_strides, data_pointer, device, data_type, std::move(root_owner));
 	}
 
 	std::shared_ptr<TensorImplementation> transpose_matrix(size_t dim0, size_t dim1) {
@@ -144,8 +246,10 @@ public:
 		std::vector<size_t> transposed_strides = strides;
 		std::swap(transposed_shape[dim0], transposed_shape[dim1]);
 		std::swap(transposed_strides[dim0], transposed_strides[dim1]);
+		auto root_owner = storage_owner ? storage_owner : shared_from_this();
 		return std::make_shared<TensorImplementation>(
-			transposed_shape, transposed_strides, data_pointer, device, data_type);
+			transposed_shape, transposed_strides, data_pointer, device, data_type,
+			std::move(root_owner));
 	}
 
 private:
@@ -167,6 +271,10 @@ private:
 		size_t element_size =
 			(data_type == DataType::Float32) ? sizeof(float) : sizeof(uint16_t);
 		size_t total_bytes = total_elements * element_size;
+		if (total_bytes == 0) {
+			data_pointer = nullptr;
+			return;
+		}
 		if (device == DeviceType::CPU) {
 			data_pointer = new char[total_bytes];
 			std::fill(static_cast<char*>(data_pointer),
@@ -174,6 +282,10 @@ private:
 				  0);
 		} else if (device == DeviceType::CUDA) {
 			data_pointer = allocate_device_memory(total_bytes);
+			if (data_pointer) {
+				std::vector<char> zeros(total_bytes, 0);
+				upload_device_buffer(data_pointer, zeros.data(), total_bytes);
+			}
 		}
 	}
 };
@@ -196,36 +308,46 @@ public:
 	}
 
 	bool is_active() const {
+		std::lock_guard<std::mutex> lock(tape_mutex);
 		return recording_active;
 	}
 
 	void set_active(bool active) {
+		std::lock_guard<std::mutex> lock(tape_mutex);
 		recording_active = active;
+		node_history.clear();
 	}
 
 	void record_tape_node(TapeNode node) {
+		std::lock_guard<std::mutex> lock(tape_mutex);
 		if (recording_active) {
 			node_history.push_back(std::move(node));
 		}
 	}
 
 	void execute_backward_pass() {
-		if (node_history.empty()) {
-			return;
+		std::vector<TapeNode> pending_nodes;
+		{
+			std::lock_guard<std::mutex> lock(tape_mutex);
+			if (node_history.empty()) {
+				return;
+			}
+			pending_nodes.swap(node_history);
 		}
-		for (int i = static_cast<int>(node_history.size()) - 1; i >= 0; --i) {
-			if (node_history[i].backward_closure) {
-				node_history[i].backward_closure();
+		for (int i = static_cast<int>(pending_nodes.size()) - 1; i >= 0; --i) {
+			if (pending_nodes[static_cast<size_t>(i)].backward_closure) {
+				pending_nodes[static_cast<size_t>(i)].backward_closure();
 			}
 		}
-		node_history.clear();
 	}
 
 	void clear_tape() {
+		std::lock_guard<std::mutex> lock(tape_mutex);
 		node_history.clear();
 	}
 
 private:
+	mutable std::mutex tape_mutex;
 	bool recording_active = false;
 	std::vector<TapeNode> node_history;
 };
@@ -322,16 +444,21 @@ public:
 		if (!requires_grad || !incoming_grad.implementation || !implementation) {
 			return;
 		}
+		if (incoming_grad.num_elements() != num_elements()) {
+			throw std::runtime_error("accumulate_gradient element count mismatch");
+		}
 		if (!implementation->gradient) {
 			implementation->gradient = std::make_shared<TensorImplementation>(
 				shape(), device(), DataType::Float32);
 		}
-		float* target_ptr = implementation->gradient->data_as_float();
-		const float* source_ptr = incoming_grad.data_ptr();
-		size_t elements = num_elements();
+		const std::vector<float> incoming_values =
+			incoming_grad.implementation->read_float_values();
+		std::vector<float> current_values = implementation->gradient->read_float_values();
+		const size_t elements = num_elements();
 		for (size_t i = 0; i < elements; ++i) {
-			target_ptr[i] += source_ptr[i];
+			current_values[i] += incoming_values[i];
 		}
+		implementation->gradient->write_contiguous_values(current_values);
 	}
 
 	void backward() const {
@@ -340,9 +467,8 @@ public:
 		if (!implementation->gradient) {
 			implementation->gradient = std::make_shared<TensorImplementation>(
 				shape(), device(), DataType::Float32);
-			std::fill(implementation->gradient->data_as_float(),
-				  implementation->gradient->data_as_float() + num_elements(),
-				  1.0f);
+			std::vector<float> ones(num_elements(), 1.0f);
+			implementation->gradient->write_contiguous_values(ones);
 		}
 		AutogradTape::get_instance().execute_backward_pass();
 	}
@@ -353,6 +479,12 @@ public:
 // ─────────────────────────────────────────────────────────────────────────────
 
 inline Tensor tensor_matmul(const Tensor& a, const Tensor& b) {
+	if (!a.implementation || !b.implementation) {
+		throw std::runtime_error("tensor_matmul requires initialized tensors");
+	}
+	if (a.device() != b.device()) {
+		throw std::runtime_error("tensor_matmul device mismatch");
+	}
 	if (a.shape().size() != 2 || b.shape().size() != 2) {
 		throw std::runtime_error("tensor_matmul requires 2D matrices");
 	}
@@ -363,82 +495,70 @@ inline Tensor tensor_matmul(const Tensor& a, const Tensor& b) {
 	if (K != K2) {
 		throw std::runtime_error("tensor_matmul dimension mismatch");
 	}
-	const size_t a_stride_row = a.strides()[0];
-	const size_t a_stride_col = a.strides()[1];
-	const size_t b_stride_row = b.strides()[0];
-	const size_t b_stride_col = b.strides()[1];
 
-	Tensor result =
-		Tensor::create_tensor({M, N}, a.device(), a.requires_grad || b.requires_grad);
-	float* c_ptr = result.data_ptr();
-	const float* a_ptr = a.data_ptr();
-	const float* b_ptr = b.data_ptr();
+	const std::vector<float> a_vals = a.implementation->read_float_values();
+	const std::vector<float> b_vals = b.implementation->read_float_values();
+	std::vector<float> c_vals(M * N, 0.0f);
 
 	for (size_t i = 0; i < M; ++i) {
 		for (size_t j = 0; j < N; ++j) {
 			float sum = 0.0f;
 			for (size_t k = 0; k < K; ++k) {
-				sum += a_ptr[i * a_stride_row + k * a_stride_col] *
-				       b_ptr[k * b_stride_row + j * b_stride_col];
+				sum += a_vals[i * K + k] * b_vals[k * N + j];
 			}
-			c_ptr[i * N + j] = sum;
+			c_vals[i * N + j] = sum;
 		}
 	}
+
+	Tensor result =
+		Tensor::create_from_vector(c_vals, {M, N}, a.device(), a.requires_grad || b.requires_grad);
 
 	if (AutogradTape::get_instance().is_active() && (a.requires_grad || b.requires_grad)) {
 		TapeNode node;
 		node.operation_name = "tensor_matmul";
-		node.backward_closure = [a,
-					 b,
-					 result,
-					 a_stride_row,
-					 a_stride_col,
-					 b_stride_row,
-					 b_stride_col]() mutable {
+		node.backward_closure = [a, b, result]() mutable {
 			if (!result.grad())
 				return;
-			const float* dL_dC = result.grad()->data_as_float();
+			const std::vector<float> dL_dC = result.grad()->read_float_values();
 			size_t M_dim = a.shape()[0];
 			size_t K_dim = a.shape()[1];
 			size_t N_dim = b.shape()[1];
 
 			if (a.requires_grad) {
 				// dA = dC * B^T -> [M, N] * [N, K] = [M, K]
-				Tensor grad_a =
-					Tensor::create_tensor({M_dim, K_dim}, a.device(), false);
-				float* da_ptr = grad_a.data_ptr();
-				const float* b_data = b.data_ptr();
+				const std::vector<float> b_data = b.implementation->read_float_values();
+				std::vector<float> da_vals(M_dim * K_dim, 0.0f);
 				for (size_t i = 0; i < M_dim; ++i) {
 					for (size_t k = 0; k < K_dim; ++k) {
 						float sum = 0.0f;
 						for (size_t j = 0; j < N_dim; ++j) {
 							sum += dL_dC[i * N_dim + j] *
-							       b_data[k * b_stride_row +
-								      j * b_stride_col];
+							       b_data[k * N_dim + j];
 						}
-						da_ptr[i * K_dim + k] = sum;
+						da_vals[i * K_dim + k] = sum;
 					}
 				}
+				Tensor grad_a =
+					Tensor::create_from_vector(da_vals, {M_dim, K_dim}, a.device(), false);
 				a.accumulate_gradient(grad_a);
 			}
 
 			if (b.requires_grad) {
 				// dB = A^T * dC -> [K, M] * [M, N] = [K, N]
-				Tensor grad_b =
-					Tensor::create_tensor({K_dim, N_dim}, b.device(), false);
-				float* db_ptr = grad_b.data_ptr();
-				const float* a_data = a.data_ptr();
+				const std::vector<float> a_data = a.implementation->read_float_values();
+				std::vector<float> db_vals(K_dim * N_dim, 0.0f);
 				for (size_t k = 0; k < K_dim; ++k) {
 					for (size_t j = 0; j < N_dim; ++j) {
 						float sum = 0.0f;
 						for (size_t i = 0; i < M_dim; ++i) {
-							sum += a_data[i * a_stride_row +
-								      k * a_stride_col] *
+							sum += a_data[i * K_dim + k] *
 							       dL_dC[i * N_dim + j];
 						}
-						db_ptr[k * N_dim + j] = sum;
+						db_vals[k * N_dim + j] = sum;
 					}
 				}
+				Tensor grad_b =
+					Tensor::create_from_vector(db_vals, {K_dim, N_dim}, b.device(), false);
 				b.accumulate_gradient(grad_b);
 			}
 		};
@@ -449,26 +569,35 @@ inline Tensor tensor_matmul(const Tensor& a, const Tensor& b) {
 }
 
 inline Tensor tensor_add(const Tensor& a, const Tensor& b) {
+	if (!a.implementation || !b.implementation) {
+		throw std::runtime_error("tensor_add requires initialized tensors");
+	}
+	if (a.device() != b.device()) {
+		throw std::runtime_error("tensor_add device mismatch");
+	}
 	if (a.shape().empty() || b.shape().empty()) {
 		throw std::runtime_error("tensor_add requires non-empty shapes");
 	}
 	size_t elements = a.num_elements();
-	bool is_broadcast_bias = (b.num_elements() == a.shape().back());
-	if (!is_broadcast_bias && b.num_elements() < elements) {
+	size_t last_dim = a.shape().back();
+	bool is_broadcast_bias =
+		(b.num_elements() == last_dim) &&
+		(b.shape().size() == 1 || (b.shape().size() == 2 && b.shape()[0] == 1));
+	if (!is_broadcast_bias && a.shape() != b.shape()) {
 		throw std::runtime_error("tensor_add dimension mismatch");
 	}
 
-	Tensor result =
-		Tensor::create_tensor(a.shape(), a.device(), a.requires_grad || b.requires_grad);
-	float* c_ptr = result.data_ptr();
-	const float* a_ptr = a.data_ptr();
-	const float* b_ptr = b.data_ptr();
+	const std::vector<float> a_vals = a.implementation->read_float_values();
+	const std::vector<float> b_vals = b.implementation->read_float_values();
+	std::vector<float> c_vals(elements, 0.0f);
 
-	size_t last_dim = a.shape().back();
 	for (size_t i = 0; i < elements; ++i) {
-		float b_val = is_broadcast_bias ? b_ptr[i % last_dim] : b_ptr[i];
-		c_ptr[i] = a_ptr[i] + b_val;
+		float b_val = is_broadcast_bias ? b_vals[i % last_dim] : b_vals[i];
+		c_vals[i] = a_vals[i] + b_val;
 	}
+
+	Tensor result =
+		Tensor::create_from_vector(c_vals, a.shape(), a.device(), a.requires_grad || b.requires_grad);
 
 	if (AutogradTape::get_instance().is_active() && (a.requires_grad || b.requires_grad)) {
 		TapeNode node;
@@ -476,25 +605,27 @@ inline Tensor tensor_add(const Tensor& a, const Tensor& b) {
 		node.backward_closure = [a, b, result, is_broadcast_bias, last_dim]() mutable {
 			if (!result.grad())
 				return;
-			const float* dL_dC = result.grad()->data_as_float();
+			const std::vector<float> dL_dC = result.grad()->read_float_values();
 
 			if (a.requires_grad) {
-				Tensor grad_a(result.grad(), false);
+				Tensor grad_a =
+					Tensor::create_from_vector(dL_dC, a.shape(), a.device(), false);
 				a.accumulate_gradient(grad_a);
 			}
 
 			if (b.requires_grad) {
 				if (is_broadcast_bias) {
-					Tensor grad_b =
-						Tensor::create_tensor(b.shape(), b.device(), false);
-					float* gb_ptr = grad_b.data_ptr();
+					std::vector<float> gb_vals(last_dim, 0.0f);
 					size_t total = result.num_elements();
 					for (size_t i = 0; i < total; ++i) {
-						gb_ptr[i % last_dim] += dL_dC[i];
+						gb_vals[i % last_dim] += dL_dC[i];
 					}
+					Tensor grad_b =
+						Tensor::create_from_vector(gb_vals, b.shape(), b.device(), false);
 					b.accumulate_gradient(grad_b);
 				} else {
-					Tensor grad_b(result.grad(), false);
+					Tensor grad_b =
+						Tensor::create_from_vector(dL_dC, b.shape(), b.device(), false);
 					b.accumulate_gradient(grad_b);
 				}
 			}
@@ -506,14 +637,18 @@ inline Tensor tensor_add(const Tensor& a, const Tensor& b) {
 }
 
 inline Tensor tensor_scale(const Tensor& a, float factor) {
-	Tensor result = Tensor::create_tensor(a.shape(), a.device(), a.requires_grad);
-	float* c_ptr = result.data_ptr();
-	const float* a_ptr = a.data_ptr();
+	if (!a.implementation) {
+		throw std::runtime_error("tensor_scale requires initialized tensor");
+	}
+	const std::vector<float> a_vals = a.implementation->read_float_values();
 	size_t total = a.num_elements();
+	std::vector<float> c_vals(total, 0.0f);
 
 	for (size_t i = 0; i < total; ++i) {
-		c_ptr[i] = a_ptr[i] * factor;
+		c_vals[i] = a_vals[i] * factor;
 	}
+
+	Tensor result = Tensor::create_from_vector(c_vals, a.shape(), a.device(), a.requires_grad);
 
 	if (AutogradTape::get_instance().is_active() && a.requires_grad) {
 		TapeNode node;
@@ -521,13 +656,14 @@ inline Tensor tensor_scale(const Tensor& a, float factor) {
 		node.backward_closure = [a, result, factor]() mutable {
 			if (!result.grad())
 				return;
-			Tensor grad_a = Tensor::create_tensor(a.shape(), a.device(), false);
-			float* ga_ptr = grad_a.data_ptr();
-			const float* dL_dC = result.grad()->data_as_float();
+			const std::vector<float> dL_dC = result.grad()->read_float_values();
 			size_t total_elements = a.num_elements();
+			std::vector<float> ga_vals(total_elements, 0.0f);
 			for (size_t i = 0; i < total_elements; ++i) {
-				ga_ptr[i] = dL_dC[i] * factor;
+				ga_vals[i] = dL_dC[i] * factor;
 			}
+			Tensor grad_a =
+				Tensor::create_from_vector(ga_vals, a.shape(), a.device(), false);
 			a.accumulate_gradient(grad_a);
 		};
 		AutogradTape::get_instance().record_tape_node(std::move(node));

@@ -22,7 +22,7 @@ __global__ void swiglu_bf16_kernel(
 	__nv_bfloat16* __restrict__ d_out,
 	size_t total_elements
 ) {
-	size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+	size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 	if (idx < total_elements) {
 		float g = __bfloat162float(d_gate[idx]);
 		float u = __bfloat162float(d_up[idx]);

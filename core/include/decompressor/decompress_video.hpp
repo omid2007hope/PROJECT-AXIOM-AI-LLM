@@ -23,7 +23,8 @@ struct DecodedVideo {
 	int height = 0;
 	int frame_count = 0;
 	double fps = 0.0;
-	std::vector<uint8_t> raw_frames {}; // Sequential RGB frame pixel bytes
+	bool compressed_bitstream = false;
+	std::vector<uint8_t> raw_frames {}; // Sequential video frame payload bytes
 	bool is_valid = false;
 };
 

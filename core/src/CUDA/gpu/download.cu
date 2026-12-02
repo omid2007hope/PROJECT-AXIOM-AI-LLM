@@ -63,8 +63,8 @@ extern "C" CUDA_API bool download_telemetry(GpuActivations* gpu_activations, flo
 		return true;
 
 	if (!gpu_activations->h_pinned_loss) {
-		// allocate this many byte for telemetry
-		gpu_activations->h_pinned_loss = pinned_alloc(telemetry_bytes);
+		// allocate cached host memory for D2H telemetry readback
+		gpu_activations->h_pinned_loss = allocate_readback_memory(telemetry_bytes);
 
 		// verify allocation
 		if (!gpu_activations->h_pinned_loss)
@@ -128,7 +128,7 @@ extern "C" CUDA_API bool poll_loss_telemetry(GpuActivations* gpu_activations, fl
 
 	const size_t telemetry_bytes = telemetry_slot_count * sizeof(float);
 	if (!gpu_activations->h_pinned_loss) {
-		gpu_activations->h_pinned_loss = pinned_alloc(telemetry_bytes);
+		gpu_activations->h_pinned_loss = allocate_readback_memory(telemetry_bytes);
 		if (!gpu_activations->h_pinned_loss)
 			return false;
 		*static_cast<float*>(gpu_activations->h_pinned_loss) = 0.0f;

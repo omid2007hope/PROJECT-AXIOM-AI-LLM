@@ -34,6 +34,24 @@ CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 				     float learning_rate,
 				     int buffer_index);
 
+CUDA_API bool capture_transformer_graph(GpuGraphExecution* graph_engine,
+					GpuPortion* gpu_portion,
+					GpuEmbeddings* gpu_embeddings,
+					GpuWeights* layer_weights,
+					GpuActivations* layer_activations,
+					size_t layer_count,
+					size_t num_heads,
+					size_t feedforward_dimension,
+					GpuActivations* readout_activations,
+					size_t input_dim,
+					size_t output_dim,
+					float learning_rate,
+					int buffer_index);
+
+CUDA_API bool update_graph_schedule(GpuGraphExecution* graph_engine,
+				    float learning_rate,
+				    void* stream);
+
 CUDA_API bool launch_training_graph(GpuGraphExecution* graph_engine, void* stream);
 
 CUDA_API void free_training_graph(GpuGraphExecution* graph_engine);

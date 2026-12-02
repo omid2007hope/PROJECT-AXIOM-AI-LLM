@@ -38,6 +38,7 @@ __global__ void rope_rotate_kernel(
 	ScalarT* __restrict__ d_q,
 	ScalarT* __restrict__ d_k,
 	const int32_t* __restrict__ d_pos,
+	int base_position,
 	int num_tokens,
 	int num_q_heads,
 	int num_kv_heads,
@@ -48,7 +49,7 @@ __global__ void rope_rotate_kernel(
 	if (token_idx >= num_tokens) return;
 
 	int half_dim = head_dim >> 1;
-	int pos = d_pos ? d_pos[token_idx] : token_idx;
+	int pos = d_pos ? d_pos[token_idx] : (base_position + token_idx);
 	int total_pairs = (num_q_heads + num_kv_heads) * half_dim;
 
 	for (int idx = threadIdx.x; idx < total_pairs; idx += blockDim.x) {
@@ -92,7 +93,35 @@ extern "C" CUDA_API void launch_rope_inplace_bf16(
 		static_cast<__nv_bfloat16*>(d_q),
 		static_cast<__nv_bfloat16*>(d_k),
 		d_pos,
+		0,
 		num_tokens,
+		num_q_heads,
+		num_kv_heads,
+		head_dim,
+		rope_theta
+	);
+}
+
+extern "C" CUDA_API void rotate_single_position(
+	void* d_q,
+	void* d_k,
+	int token_position,
+	int num_q_heads,
+	int num_kv_heads,
+	int head_dim,
+	float rope_theta,
+	void* stream
+) {
+	if (!d_q || !d_k || num_q_heads <= 0 || num_kv_heads <= 0 ||
+	    head_dim < 2 || (head_dim & 1) != 0) {
+		return;
+	}
+	rope_rotate_kernel<__nv_bfloat16, 1><<<1, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+		static_cast<__nv_bfloat16*>(d_q),
+		static_cast<__nv_bfloat16*>(d_k),
+		nullptr,
+		token_position,
+		1,
 		num_q_heads,
 		num_kv_heads,
 		head_dim,
@@ -130,6 +159,7 @@ extern "C" CUDA_API void launch_rope_backward(
 		static_cast<float*>(d_grad_q),
 		static_cast<float*>(d_grad_k),
 		nullptr,
+		0,
 		num_tokens,
 		num_heads,
 		num_heads,

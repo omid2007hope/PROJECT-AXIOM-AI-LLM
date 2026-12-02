@@ -116,9 +116,8 @@ DecodedVideo DecompressVideo::decompress_mp4(const std::filesystem::path& file_p
 	if (video.width == 0) video.width = 1920;
 	if (video.height == 0) video.height = 1080;
 	video.fps = 30.0;
-	video.frame_count = static_cast<int>(video.raw_frames.size() /
-					     (static_cast<size_t>(video.width) * video.height * 3 + 1));
-	if (video.frame_count == 0 && !video.raw_frames.empty()) video.frame_count = 1;
+	video.compressed_bitstream = true;
+	video.frame_count = video.raw_frames.empty() ? 0 : 1;
 
 	video.is_valid = !video.raw_frames.empty();
 	return video;
@@ -133,13 +132,15 @@ DecodedVideo DecompressVideo::decompress_mkv(const std::filesystem::path& file_p
 
 	std::vector<uint8_t> buffer((std::istreambuf_iterator<char>(in)),
 				    std::istreambuf_iterator<char>());
-	if (buffer.size() < 16) {
+	if (buffer.size() < 16 || buffer[0] != 0x1A || buffer[1] != 0x45 ||
+	    buffer[2] != 0xDF || buffer[3] != 0xA3) {
 		return video;
 	}
 
 	video.width = 1920;
 	video.height = 1080;
 	video.fps = 30.0;
+	video.compressed_bitstream = true;
 	video.raw_frames = std::move(buffer);
 	video.frame_count = 1;
 	video.is_valid = !video.raw_frames.empty();
@@ -154,7 +155,8 @@ DecodedVideo DecompressVideo::decode_video(const std::filesystem::path& file_pat
 	case FileFormat::WEBM:
 		return decompress_mkv(file_path);
 	case FileFormat::MP4:
-	default:
 		return decompress_mp4(file_path);
+	default:
+		return DecodedVideo {};
 	}
 }

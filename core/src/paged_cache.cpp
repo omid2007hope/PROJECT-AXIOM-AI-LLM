@@ -16,8 +16,13 @@
 #include "../src/CUDA/transfer.cuh"
 #include "../src/CUDA/util/memory_allocation.cuh"
 
+#include <atomic>
 #include <memory>
 #include <vector>
+
+namespace {
+std::atomic<int> sequence_counter {10000};
+} // namespace
 
 bool AI::build_paged_cache(size_t total_blocks, size_t block_size) {
 	free_paged_cache_memory();
@@ -43,7 +48,7 @@ void AI::free_paged_cache_memory() {
 bool AI::fork_sequence_context(const SequenceContext& parent, SequenceContext& child) {
 	if (!block_manager)
 		return false;
-	child.sequence_id = parent.sequence_id + 1;
+	child.sequence_id = sequence_counter.fetch_add(1, std::memory_order_relaxed);
 	child.sequence_length = parent.sequence_length;
 	child.block_table = parent.block_table;
 	for (int block_id : child.block_table) {
@@ -66,11 +71,13 @@ bool AI::append_sequence_token(SequenceContext& sequence,
 	size_t offset = current_token_index % block_size;
 
 	int target_block = -1;
+	bool allocated_fresh_block = false;
 	if (offset == 0) {
 		target_block = block_manager->allocate_physical_block();
 		if (target_block < 0)
 			return false;
 		sequence.block_table.push_back(target_block);
+		allocated_fresh_block = true;
 	} else {
 		if (sequence.block_table.empty())
 			return false;
@@ -79,15 +86,25 @@ bool AI::append_sequence_token(SequenceContext& sequence,
 			int new_block = block_manager->allocate_physical_block();
 			if (new_block < 0)
 				return false;
-			copy_physical_block(
-				&gpu_paged_cache, target_block, new_block, offset, nullptr);
+			if (!copy_physical_block(
+				    &gpu_paged_cache, target_block, new_block, offset, nullptr)) {
+				block_manager->release_physical_block(new_block);
+				return false;
+			}
 			block_manager->release_physical_block(target_block);
 			sequence.block_table.back() = new_block;
 			target_block = new_block;
 		}
 	}
 
-	append_paged_kv(&gpu_paged_cache, target_block, offset, key.data(), value.data(), nullptr);
+	if (!append_paged_kv(
+		    &gpu_paged_cache, target_block, offset, key.data(), value.data(), nullptr)) {
+		if (allocated_fresh_block) {
+			sequence.block_table.pop_back();
+			block_manager->release_physical_block(target_block);
+		}
+		return false;
+	}
 	sequence.sequence_length++;
 	return true;
 }
@@ -113,26 +130,38 @@ bool AI::forward_paged_attention(const SequenceContext& sequence,
 	if (query.size() != query_length * gpu_paged_cache.hidden_dimension)
 		return false;
 
+	if (sequence.block_table.size() > gpu_paged_cache.total_blocks)
+		return false;
+
 	size_t table_bytes = sequence.block_table.size() * sizeof(int);
 	if (!upload_device_buffer(
 		    gpu_paged_cache.d_block_table, sequence.block_table.data(), table_bytes))
 		return false;
 
 	size_t query_bytes = query.size() * sizeof(std::bfloat16_t);
-	void* d_q = gpu_activations.d_query ? gpu_activations.d_query
-					    : allocate_device_memory(query_bytes);
-	void* d_out = gpu_activations.d_attention_output ? gpu_activations.d_attention_output
-							 : allocate_device_memory(query_bytes);
+	const bool can_reuse =
+		(gpu_activations.d_query != nullptr &&
+		 gpu_activations.d_attention_output != nullptr &&
+		 gpu_activations.xform_seq_elements >= query.size());
+	void* d_q = can_reuse ? gpu_activations.d_query : allocate_device_memory(query_bytes);
+	void* d_out =
+		can_reuse ? gpu_activations.d_attention_output : allocate_device_memory(query_bytes);
 
 	if (!d_q || !d_out) {
-		if (d_q && d_q != gpu_activations.d_query)
+		if (d_q && !can_reuse)
 			free_device_memory(d_q);
-		if (d_out && d_out != gpu_activations.d_attention_output)
+		if (d_out && !can_reuse)
 			free_device_memory(d_out);
 		return false;
 	}
 
-	upload_device_buffer(d_q, query.data(), query_bytes);
+	if (!upload_device_buffer(d_q, query.data(), query_bytes)) {
+		if (!can_reuse) {
+			free_device_memory(d_q);
+			free_device_memory(d_out);
+		}
+		return false;
+	}
 
 	bool ok = paged_causal_attention(d_q,
 					 &gpu_paged_cache,
@@ -146,13 +175,15 @@ bool AI::forward_paged_attention(const SequenceContext& sequence,
 
 	if (ok) {
 		output.resize(query_length * gpu_paged_cache.hidden_dimension);
-		download_device_buffer(output.data(), d_out, query_bytes);
+		if (!download_device_buffer(output.data(), d_out, query_bytes)) {
+			ok = false;
+		}
 	}
 
-	if (d_q != gpu_activations.d_query)
+	if (!can_reuse) {
 		free_device_memory(d_q);
-	if (d_out != gpu_activations.d_attention_output)
 		free_device_memory(d_out);
+	}
 
 	return ok;
 }

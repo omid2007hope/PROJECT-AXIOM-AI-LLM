@@ -26,16 +26,16 @@ public:
 				  int height,
 				  const std::filesystem::path& file_path);
 
-	// Decodes discrete visual tokens ([64,512..64,767]) to RGB pixels and serializes to BMP
+	// Decodes discrete visual tokens ([vocab::VISUAL_START_ID..vocab::VISUAL_END_ID]) to RGB pixels and serializes to BMP
 	static bool tokens_to_bmp(const std::vector<uint32_t>& tokens,
 				  int width,
 				  int height,
 				  const std::filesystem::path& file_path);
 
-	// Translates discrete visual token IDs ([64,512..64,767]) back to raw RGB bytes [0..255]
+	// Translates discrete visual token IDs ([vocab::VISUAL_START_ID..vocab::VISUAL_END_ID]) back to raw RGB bytes [0..255]
 	static std::vector<uint8_t> tokens_to_pixels(const std::vector<uint32_t>& tokens);
 
-	// Translates raw RGB pixel bytes [0..255] to discrete visual token IDs ([64,512..64,767])
+	// Translates raw RGB pixel bytes [0..255] to discrete visual token IDs ([vocab::VISUAL_START_ID..vocab::VISUAL_END_ID])
 	static std::vector<uint32_t> pixels_to_tokens(const std::vector<uint8_t>& pixels);
 };
 

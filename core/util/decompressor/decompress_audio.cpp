@@ -14,9 +14,23 @@
 #include "decompressor/decompress_audio.hpp"
 #include "Identifier.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+
+namespace {
+uint32_t read_audio_u32(const uint8_t* bytes) {
+	uint32_t value = 0;
+	std::memcpy(&value, bytes, sizeof(uint32_t));
+	return value;
+}
+uint64_t read_audio_u64(const uint8_t* bytes) {
+	uint64_t value = 0;
+	std::memcpy(&value, bytes, sizeof(uint64_t));
+	return value;
+}
+} // namespace
 
 DecodedAudio DecompressAudio::decompress_wav(const std::filesystem::path& file_path) {
 	DecodedAudio audio;
@@ -95,7 +109,16 @@ DecodedAudio DecompressAudio::decompress_wav(const std::filesystem::path& file_p
 		}
 	}
 
+	audio.compressed_bitstream = false;
 	audio.is_valid = (found_fmt && found_data && !audio.pcm_bytes.empty());
+	if (audio.is_valid) {
+		const size_t bytes_per_frame =
+			static_cast<size_t>(audio.channels) * static_cast<size_t>(audio.bits_per_sample / 8);
+		if (audio.sample_rate > 0 && bytes_per_frame > 0) {
+			audio.duration_seconds = static_cast<double>(audio.pcm_bytes.size()) /
+						 static_cast<double>(audio.sample_rate * bytes_per_frame);
+		}
+	}
 	return audio;
 }
 
@@ -112,15 +135,21 @@ DecodedAudio DecompressAudio::decompress_ogg(const std::filesystem::path& file_p
 		return audio;
 	}
 
-	// Parse Vorbis Identification Header if in first pages
-	// Ogg header: 0-3 "OggS", 4 version, 5 flags, 6-13 granule, 14-17 serial, 18-21 seq, 22-25 crc, 26 page_segments
+	// Parse Ogg pages, Vorbis/Opus identification header, and granule position for exact duration
 	size_t pos = 0;
 	const size_t len = buffer.size();
+	uint64_t max_granule = 0;
+	bool is_opus = false;
 
 	while (pos + 27 < len) {
 		if (std::memcmp(buffer.data() + pos, "OggS", 4) != 0) {
 			pos++;
 			continue;
+		}
+
+		uint64_t granule = read_audio_u64(buffer.data() + pos + 6);
+		if (granule != UINT64_MAX && granule > max_granule) {
+			max_granule = granule;
 		}
 
 		uint8_t n_segments = buffer[pos + 26];
@@ -138,23 +167,44 @@ DecodedAudio DecompressAudio::decompress_ogg(const std::filesystem::path& file_p
 			break;
 		}
 
-		// Check for Vorbis Identification Header: "\x01vorbis"
+		bool is_header_packet = false;
 		if (page_data_size >= 16 && std::memcmp(buffer.data() + data_offset, "\x01vorbis", 7) == 0) {
 			audio.channels = buffer[data_offset + 11];
-			audio.sample_rate = *reinterpret_cast<const uint32_t*>(buffer.data() + data_offset + 12);
+			audio.sample_rate = static_cast<int>(read_audio_u32(buffer.data() + data_offset + 12));
 			audio.bits_per_sample = 16;
+			is_header_packet = true;
+		} else if (page_data_size >= 7 &&
+			   (std::memcmp(buffer.data() + data_offset, "\x03vorbis", 7) == 0 ||
+			    std::memcmp(buffer.data() + data_offset, "\x05vorbis", 7) == 0)) {
+			is_header_packet = true;
+		} else if (page_data_size >= 19 &&
+			   std::memcmp(buffer.data() + data_offset, "OpusHead", 8) == 0) {
+			audio.channels = buffer[data_offset + 9];
+			audio.sample_rate = 48000;
+			audio.bits_per_sample = 16;
+			is_opus = true;
+			is_header_packet = true;
+		} else if (page_data_size >= 8 &&
+			   std::memcmp(buffer.data() + data_offset, "OpusTags", 8) == 0) {
+			is_header_packet = true;
 		}
 
-		// Collect audio payload packets
-		audio.pcm_bytes.insert(audio.pcm_bytes.end(),
-				       buffer.begin() + data_offset,
-				       buffer.begin() + data_offset + page_data_size);
+		if (!is_header_packet && page_data_size > 0) {
+			audio.pcm_bytes.insert(audio.pcm_bytes.end(),
+					       buffer.begin() + static_cast<std::ptrdiff_t>(data_offset),
+					       buffer.begin() + static_cast<std::ptrdiff_t>(data_offset + page_data_size));
+		}
 
 		pos = data_offset + page_data_size;
 	}
 
-	if (audio.sample_rate == 0) audio.sample_rate = 44100;
-	if (audio.channels == 0) audio.channels = 2;
+	if (audio.sample_rate <= 0) audio.sample_rate = 44100;
+	if (audio.channels <= 0) audio.channels = 2;
+	audio.compressed_bitstream = true;
+	const double granule_rate = is_opus ? 48000.0 : static_cast<double>(audio.sample_rate);
+	if (max_granule > 0 && granule_rate > 0.0) {
+		audio.duration_seconds = static_cast<double>(max_granule) / granule_rate;
+	}
 	audio.is_valid = !audio.pcm_bytes.empty();
 
 	return audio;
@@ -184,15 +234,55 @@ DecodedAudio DecompressAudio::decompress_mp3(const std::filesystem::path& file_p
 		start_pos = 10 + tag_size;
 	}
 
-	if (start_pos < buffer.size()) {
-		audio.pcm_bytes.insert(audio.pcm_bytes.end(),
-				       buffer.begin() + start_pos,
-				       buffer.end());
+	if (start_pos >= buffer.size()) {
+		return audio;
+	}
+
+	// Scan for first valid MPEG-1/2 Layer III sync frame to extract real sample rate, channels, and bitrate
+	static constexpr int mpeg1_layer3_kbps[16] = {
+		0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0};
+	static constexpr int mpeg2_layer3_kbps[16] = {
+		0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0};
+	static constexpr int mpeg1_rates[4] = {44100, 48000, 32000, 0};
+
+	int bitrate_kbps = 128;
+	bool found_sync = false;
+	for (size_t i = start_pos; i + 4 <= buffer.size(); ++i) {
+		if (buffer[i] == 0xFF && (buffer[i + 1] & 0xE0) == 0xE0) {
+			const int version_id = (buffer[i + 1] >> 3) & 0x03;
+			const int layer_id = (buffer[i + 1] >> 1) & 0x03;
+			const int bitrate_idx = (buffer[i + 2] >> 4) & 0x0F;
+			const int rate_idx = (buffer[i + 2] >> 2) & 0x03;
+			const int chan_mode = (buffer[i + 3] >> 6) & 0x03;
+			if (version_id != 1 && layer_id != 0 && bitrate_idx > 0 &&
+			    bitrate_idx < 15 && rate_idx < 3) {
+				int base_rate = mpeg1_rates[rate_idx];
+				if (version_id == 2) base_rate /= 2;
+				else if (version_id == 0) base_rate /= 4;
+				audio.sample_rate = base_rate;
+				audio.channels = (chan_mode == 3) ? 1 : 2;
+				bitrate_kbps = (version_id == 3) ? mpeg1_layer3_kbps[bitrate_idx]
+								 : mpeg2_layer3_kbps[bitrate_idx];
+				start_pos = i;
+				found_sync = true;
+				break;
+			}
+		}
+	}
+
+	if (!found_sync) {
 		audio.sample_rate = 44100;
 		audio.channels = 2;
-		audio.bits_per_sample = 16;
-		audio.is_valid = true;
 	}
+	audio.bits_per_sample = 16;
+	audio.compressed_bitstream = true;
+	audio.pcm_bytes.assign(buffer.begin() + static_cast<std::ptrdiff_t>(start_pos), buffer.end());
+	if (bitrate_kbps > 0 && !audio.pcm_bytes.empty()) {
+		audio.duration_seconds =
+			(static_cast<double>(audio.pcm_bytes.size()) * 8.0) /
+			(static_cast<double>(bitrate_kbps) * 1000.0);
+	}
+	audio.is_valid = !audio.pcm_bytes.empty();
 
 	return audio;
 }
@@ -205,7 +295,8 @@ DecodedAudio DecompressAudio::decode_audio(const std::filesystem::path& file_pat
 	case FileFormat::MP3:
 		return decompress_mp3(file_path);
 	case FileFormat::OGG:
-	default:
 		return decompress_ogg(file_path);
+	default:
+		return DecodedAudio {};
 	}
 }

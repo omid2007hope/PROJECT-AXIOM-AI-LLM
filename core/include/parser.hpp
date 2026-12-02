@@ -74,7 +74,7 @@ struct Input {
 	// Global ID Counters (Dense contiguous modality blocks within [0, 151935])
 	uint32_t next_text_id = vocab::TEXT_START_ID;
 	uint32_t next_image_id = vocab::VISUAL_START_ID;
-	uint32_t next_video_id = vocab::VISUAL_START_ID;
+	uint32_t next_video_id = vocab::VIDEO_START_ID;
 	uint32_t next_voice_id = vocab::ACOUSTIC_START_ID;
 };
 
@@ -90,10 +90,16 @@ inline size_t compute_active_vocabulary(const Input& input, size_t max_vocabular
 			highest_token = candidate;
 		}
 	}
-	if (!input.image_dictionary.empty() || !input.video_dictionary.empty()) {
+	if (!input.image_dictionary.empty()) {
 		const size_t visual_bound = static_cast<size_t>(vocab::VISUAL_END_ID) + 1ULL;
 		if (visual_bound > highest_token) {
 			highest_token = visual_bound;
+		}
+	}
+	if (!input.video_dictionary.empty()) {
+		const size_t video_bound = static_cast<size_t>(vocab::VIDEO_END_ID) + 1ULL;
+		if (video_bound > highest_token) {
+			highest_token = video_bound;
 		}
 	}
 	if (!input.voice_dictionary.empty()) {
@@ -182,32 +188,42 @@ private:
 	template <typename T>
 	void add_assign_increase(const T& data, std::unordered_map<T, uint32_t>& dictionary,
 							 uint32_t& next_id, Input& input) {
-		if (dictionary.find(data) == dictionary.end()) {
+		auto existing = dictionary.find(data);
+		if (existing == dictionary.end()) {
 			if constexpr (std::is_same_v<T, std::string>) {
 				if (next_id > vocab::TEXT_MAX_ID) {
-					dictionary[data] = vocab::UNK;
 					emit_token(input, vocab::UNK);
 					return;
 				}
 				dictionary[data] = next_id;
 				input.reverse_main_dictionary[next_id] = data;
+				emit_token(input, next_id);
 				next_id += 1;
+				return;
 			} else if constexpr (std::is_same_v<T, uint8_t>) {
 				uint32_t byte_id = 0;
 				if (next_id >= vocab::ACOUSTIC_START_ID) {
 					byte_id = vocab::ACOUSTIC_START_ID + static_cast<uint32_t>(data);
+				} else if (next_id >= vocab::VIDEO_START_ID) {
+					byte_id = vocab::VIDEO_START_ID + static_cast<uint32_t>(data);
 				} else {
 					byte_id = vocab::VISUAL_START_ID + static_cast<uint32_t>(data);
 				}
 				dictionary[data] = byte_id;
+				emit_token(input, byte_id);
+				return;
 			} else {
-				if (next_id < vocab::VOCAB_SIZE)
-					dictionary[data] = next_id++;
-				else
-					dictionary[data] = vocab::UNK;
+				if (next_id < vocab::VOCAB_SIZE) {
+					uint32_t id = next_id++;
+					dictionary[data] = id;
+					emit_token(input, id);
+				} else {
+					emit_token(input, vocab::UNK);
+				}
+				return;
 			}
 		}
-		emit_token(input, dictionary[data]);
+		emit_token(input, existing->second);
 	}
 
 	// ********************
@@ -253,7 +269,6 @@ private:
 				const std::filesystem::path each_path = dir / cleaned_name;
 				if (std::filesystem::exists(each_path)) {
 					c_standard_fileName = each_path;
-					std::cout << "Found in\n" << c_standard_fileName << "\n";
 					break;
 				}
 			}
@@ -273,7 +288,7 @@ private:
 			uintmax_t bytes_read = 0;
 			uintmax_t last_progress_bytes = 0;
 			const bool show_progress = (fsize >= config::progress_min_file_bytes);
-			const size_t initial_tokens = input.tokenized_data.size();
+			const size_t initial_tokens = active_token_count(input);
 
 			while (parsed_data.read(buf, sizeof(buf)) || parsed_data.gcount() > 0) {
 				std::streamsize n = parsed_data.gcount();
@@ -310,7 +325,7 @@ private:
 					}
 				}
 			}
-			const size_t added = input.tokenized_data.size() - initial_tokens;
+			const size_t added = active_token_count(input) - initial_tokens;
 			if (show_progress) {
 				std::cout
 					<< "\r                                                                                \r";
@@ -366,7 +381,8 @@ public:
 								   const std::filesystem::path& ocean_path = {},
 								   bool shuffle_files = false,
 								   uint32_t shuffle_seed = config::random_seed,
-								   size_t* total_tokens = nullptr);
+								   size_t* total_tokens = nullptr,
+								   bool preserve_vocabulary = false);
 
 	// Splits a streamed staging file into bounded validation tokens + globally block-shuffled Train Ocean
 	bool prepare_training_ocean(const std::filesystem::path& staging_path,

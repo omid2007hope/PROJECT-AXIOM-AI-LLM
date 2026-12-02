@@ -37,6 +37,17 @@ CUDA_API void launch_rope_inplace_bf16(
 	void* stream
 );
 
+CUDA_API void rotate_single_position(
+	void* d_q,
+	void* d_k,
+	int token_position,
+	int num_q_heads,
+	int num_kv_heads,
+	int head_dim,
+	float rope_theta,
+	void* stream
+);
+
 // Sequence-parallel RoPE forward (positions 0..num_tokens-1) and inverse backward on Q/K
 CUDA_API void launch_rope_sequence(
 	void* d_q,

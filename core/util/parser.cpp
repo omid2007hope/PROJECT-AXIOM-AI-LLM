@@ -441,41 +441,57 @@ std::string Parser::token_to_string(const Input& input, uint32_t token_id) {
 	if (token_id == vocab::EOS) {
 		return "<EOS>";
 	}
-
-	// 1. Text & Number Modality (Main Dictionary: 4 to 64,511)
-	if (token_id >= vocab::TEXT_START_ID && token_id <= vocab::TEXT_MAX_ID) {
-		auto it = input.reverse_main_dictionary.find(token_id);
-		if (it != input.reverse_main_dictionary.end()) {
-			return it->second;
-		}
-		for (const auto& [word, id] : input.main_dictionary) {
-			if (id == token_id)
-				return word;
-		}
-		return "[Token #" + std::to_string(token_id) + "]";
+	if (token_id == vocab::ENDOFTEXT_TOKEN_ID) {
+		return "<|endoftext|>";
+	}
+	if (token_id == vocab::IM_START_TOKEN_ID) {
+		return "<|im_start|>";
+	}
+	if (token_id == vocab::IM_END_TOKEN_ID) {
+		return "<|im_end|>";
 	}
 
-	// 2. Visual Modality (Images & Video frames: 64,512 to 64,767)
+	// Check explicit text/symbol dictionary first (covers custom and canonical text IDs)
+	auto reverse_it = input.reverse_main_dictionary.find(token_id);
+	if (reverse_it != input.reverse_main_dictionary.end()) {
+		return reverse_it->second;
+	}
+	for (const auto& [word, id] : input.main_dictionary) {
+		if (id == token_id) {
+			return word;
+		}
+	}
+
+	// 1. Image Modality ([vocab::VISUAL_START_ID .. vocab::VISUAL_END_ID])
 	if (token_id >= vocab::VISUAL_START_ID && token_id <= vocab::VISUAL_END_ID) {
 		uint8_t byte_val = static_cast<uint8_t>(token_id - vocab::VISUAL_START_ID);
-		for (const auto& [b, id] : input.video_dictionary) {
-			if (id == token_id) {
-				return "[Video byte: " +
-				       std::to_string(static_cast<int>(byte_val)) + "]";
-			}
-		}
 		return "[Image byte: " + std::to_string(static_cast<int>(byte_val)) + "]";
 	}
 
-	// 3. Acoustic Modality (Voice & Audio waveforms: 64,768 to 65,023)
+	// 2. Video Modality ([vocab::VIDEO_START_ID .. vocab::VIDEO_END_ID])
+	if (token_id >= vocab::VIDEO_START_ID && token_id <= vocab::VIDEO_END_ID) {
+		uint8_t byte_val = static_cast<uint8_t>(token_id - vocab::VIDEO_START_ID);
+		return "[Video byte: " + std::to_string(static_cast<int>(byte_val)) + "]";
+	}
+
+	// 3. Acoustic Modality ([vocab::ACOUSTIC_START_ID .. vocab::ACOUSTIC_END_ID])
 	if (token_id >= vocab::ACOUSTIC_START_ID && token_id <= vocab::ACOUSTIC_END_ID) {
 		uint8_t byte_val = static_cast<uint8_t>(token_id - vocab::ACOUSTIC_START_ID);
 		return "[Voice byte: " + std::to_string(static_cast<int>(byte_val)) + "]";
 	}
 
-	// 4. Reserved Expansion Slots (65,024 to 65,535)
+	// 4. Text & Number Modality ([vocab::TEXT_START_ID .. vocab::TEXT_MAX_ID])
+	if (token_id >= vocab::TEXT_START_ID && token_id <= vocab::TEXT_MAX_ID) {
+		return "[Token #" + std::to_string(token_id) + "]";
+	}
+
+	// 5. Reserved Expansion Slots ([vocab::EXPANSION_START_ID .. vocab::EXPANSION_MAX_ID])
 	if (token_id >= vocab::EXPANSION_START_ID && token_id <= vocab::EXPANSION_MAX_ID) {
 		return "[Expansion #" + std::to_string(token_id) + "]";
+	}
+
+	if (token_id < vocab::VOCAB_SIZE) {
+		return "[Token #" + std::to_string(token_id) + "]";
 	}
 
 	return "[Unknown #" + std::to_string(token_id) + "]";
@@ -518,7 +534,6 @@ std::vector<uint32_t> Parser::tokenize_prompt(Input& input, const std::string& p
 				// put all in tokens
 				tokens.push_back(new_id);
 			} else {
-				input.main_dictionary[clean] = vocab::UNK;
 				tokens.push_back(vocab::UNK);
 			}
 		} else {
@@ -608,9 +623,13 @@ static void print_progress_bar(const std::string& filename,
 	}
 	bar += "]";
 
-	std::cout << "\r\033[K  [..] " << action << " " << filename << " " << bar << " " << std::fixed
-		  << std::setprecision(1) << pct << "% (" << format_file_size(current_bytes)
-		  << " / " << format_file_size(total_bytes) << ")" << std::flush;
+	{
+		FormatGuard fmt(std::cout);
+		std::cout << "\r\033[K  [..] " << action << " " << filename << " " << bar << " "
+			  << std::fixed << std::setprecision(1) << pct << "% ("
+			  << format_file_size(current_bytes) << " / "
+			  << format_file_size(total_bytes) << ")" << std::flush;
+	}
 }
 
 enum class BulkModality { Document, Image, Video, Audio, Binary };
@@ -695,7 +714,8 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 				       const std::filesystem::path& ocean_path,
 				       bool shuffle_files,
 				       uint32_t shuffle_seed,
-				       size_t* total_tokens) {
+				       size_t* total_tokens,
+				       bool preserve_vocabulary) {
 	last_bulk_files.clear();
 	if (total_tokens) {
 		*total_tokens = 0;
@@ -742,11 +762,23 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 	std::cout << "\n[+] Discovered " << files.size() << " asset file(s) in "
 		  << dir_path.string() << ":\n";
 
-	// Phase 1.3: Frequency filtering pass (when min_frequency > 1)
+	// Phase 1.3: Frequency filtering pass (when min_frequency > 1) with single-pass document cache
+	std::unordered_map<std::string, std::string> cached_document_texts;
+	size_t cached_text_bytes = 0;
+	constexpr size_t max_cached_text_bytes = 128ULL * 1024ULL * 1024ULL;
+
 	if (min_frequency > 1) {
-		input.main_dictionary.clear();
-		input.reverse_main_dictionary.clear();
-		input.next_text_id = vocab::TEXT_START_ID;
+		if (!preserve_vocabulary) {
+			input.main_dictionary.clear();
+			input.reverse_main_dictionary.clear();
+			input.embedding_table.clear();
+			input.decode_ids.clear();
+			input.decode_vectors.clear();
+			input.last_token = std::numeric_limits<uint32_t>::max();
+			input.next_text_id = vocab::TEXT_START_ID;
+		} else if (input.next_text_id < vocab::TEXT_START_ID) {
+			input.next_text_id = vocab::TEXT_START_ID;
+		}
 
 		std::unordered_map<std::string, uint32_t> word_counts;
 		size_t scan_count = 0;
@@ -768,14 +800,22 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 						word_counts[clean]++;
 					}
 				}
+				if (cached_text_bytes + extracted_text.size() <=
+				    max_cached_text_bytes) {
+					cached_text_bytes += extracted_text.size();
+					cached_document_texts[fpath.string()] =
+						std::move(extracted_text);
+				}
 			}
 		}
 
 		std::vector<std::pair<std::string, uint32_t>> eligible_words;
 		eligible_words.reserve(word_counts.size());
+		size_t already_mapped = 0;
 		for (const auto& [word, count] : word_counts) {
-			if (count >= min_frequency &&
-			    input.main_dictionary.find(word) == input.main_dictionary.end()) {
+			if (input.main_dictionary.find(word) != input.main_dictionary.end()) {
+				++already_mapped;
+			} else if (count >= min_frequency) {
 				eligible_words.emplace_back(word, count);
 			}
 		}
@@ -800,10 +840,13 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			}
 		}
 
-		if (developer_mode || !eligible_words.empty()) {
+		const size_t total_recognized = already_mapped + admitted_count;
+		const size_t unk_mapped =
+			(word_counts.size() > total_recognized) ? (word_counts.size() - total_recognized) : 0;
+		if (developer_mode || !eligible_words.empty() || already_mapped > 0) {
 			std::cout << "  [+] Frequency Filter (count >= " << min_frequency
-				  << "): " << admitted_count << " terms admitted into vocabulary ("
-				  << (word_counts.size() - admitted_count)
+				  << "): " << total_recognized << " terms active in vocabulary ("
+				  << unk_mapped
 				  << " sub-threshold/overflow mapped to <UNK>)\n";
 		}
 	}
@@ -915,8 +958,15 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 
 		if (modality == BulkModality::Document) {
 			// Phase 1.2: Sanitize Document Ingestion & Eliminate PDF Byte Streaming
-			// Extract clean text from PDF, DOCX, TXT, MD so linguistic terms enter main_dictionary
-			std::string extracted_text = DecompressDocument::extract_text(fpath);
+			// Reuse cached extraction from Pass 1 when available to avoid double PDF/DOCX decompression
+			std::string extracted_text;
+			auto cache_it = cached_document_texts.find(fpath.string());
+			if (cache_it != cached_document_texts.end()) {
+				extracted_text = std::move(cache_it->second);
+				cached_document_texts.erase(cache_it);
+			} else {
+				extracted_text = DecompressDocument::extract_text(fpath);
+			}
 			std::istringstream iss(extracted_text);
 			std::string word;
 			while (iss >> word) {
@@ -1209,14 +1259,15 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 		ec.clear();
 		std::filesystem::rename(source_train_path, ocean_path, ec);
 		if (ec) {
-			ec.clear();
+			std::error_code copy_error;
 			std::filesystem::copy_file(
 				source_train_path,
 				ocean_path,
 				std::filesystem::copy_options::overwrite_existing,
-				ec);
-			std::filesystem::remove(source_train_path, ec);
-			if (ec) {
+				copy_error);
+			std::error_code remove_error;
+			std::filesystem::remove(source_train_path, remove_error);
+			if (copy_error) {
 				cleanup_temps();
 				return false;
 			}
@@ -1231,10 +1282,12 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 		return true;
 	}
 
-	// Multi-pool corpus (> pool_capacity): globally shuffle aligned blocks across the Ocean on disk
+	// Multi-pool corpus (> pool_capacity): globally shuffle dynamically scaled blocks + tail
 	const size_t unit_align = std::max<size_t>(1, context_window);
-	size_t block_tokens = (config::chunk_tokens >= unit_align)
-				      ? ((config::chunk_tokens / unit_align) * unit_align)
+	const size_t scaled_target =
+		std::min<size_t>(config::chunk_tokens, std::max<size_t>(unit_align, train_count / 8));
+	size_t block_tokens = (scaled_target >= unit_align)
+				      ? ((scaled_target / unit_align) * unit_align)
 				      : unit_align;
 	if (block_tokens == 0) {
 		block_tokens = unit_align;
@@ -1242,10 +1295,26 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 	const size_t num_full_blocks = train_count / block_tokens;
 	const size_t tail_tokens = train_count % block_tokens;
 
-	std::vector<uint32_t> block_order(num_full_blocks);
-	std::iota(block_order.begin(), block_order.end(), 0U);
+	struct OceanBlock {
+		uint64_t offset_tokens = 0;
+		size_t length_tokens = 0;
+		uint32_t original_index = 0;
+	};
+	std::vector<OceanBlock> blocks;
+	blocks.reserve(num_full_blocks + (tail_tokens > 0 ? 1 : 0));
+	for (size_t b = 0; b < num_full_blocks; ++b) {
+		blocks.push_back({static_cast<uint64_t>(b) * block_tokens,
+				  block_tokens,
+				  static_cast<uint32_t>(b)});
+	}
+	if (tail_tokens > 0) {
+		blocks.push_back({static_cast<uint64_t>(num_full_blocks) * block_tokens,
+				  tail_tokens,
+				  static_cast<uint32_t>(num_full_blocks)});
+	}
+
 	std::mt19937 block_rng(shuffle_seed);
-	std::shuffle(block_order.begin(), block_order.end(), block_rng);
+	std::shuffle(blocks.begin(), blocks.end(), block_rng);
 
 	std::ifstream train_in(source_train_path, std::ios::binary);
 	std::ofstream ocean_out(ocean_path, std::ios::binary | std::ios::trunc);
@@ -1255,37 +1324,47 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 	}
 
 	std::vector<uint32_t> block_buf(block_tokens);
-	const std::streamsize block_bytes = static_cast<std::streamsize>(block_tokens * sizeof(uint32_t));
-	for (uint32_t block_idx : block_order) {
+	size_t written_train_tokens = 0;
+	uint32_t prev_original_index = UINT32_MAX;
+	uint32_t prev_last_token = vocab::EOS;
+
+	for (size_t k = 0; k < blocks.size(); ++k) {
+		const OceanBlock& blk = blocks[k];
+		if (k > 0 && blk.original_index != prev_original_index + 1 &&
+		    prev_last_token != vocab::EOS) {
+			const uint32_t eos_sep = vocab::EOS;
+			ocean_out.write(reinterpret_cast<const char*>(&eos_sep), sizeof(uint32_t));
+			if (!ocean_out) {
+				ocean_out.close();
+				std::filesystem::remove(ocean_path, ec);
+				cleanup_temps();
+				return false;
+			}
+			++written_train_tokens;
+		}
+
 		const std::streamoff offset_bytes =
-			static_cast<std::streamoff>(static_cast<uint64_t>(block_idx) * block_tokens * sizeof(uint32_t));
+			static_cast<std::streamoff>(blk.offset_tokens * sizeof(uint32_t));
+		const std::streamsize read_bytes =
+			static_cast<std::streamsize>(blk.length_tokens * sizeof(uint32_t));
 		train_in.seekg(offset_bytes, std::ios::beg);
-		train_in.read(reinterpret_cast<char*>(block_buf.data()), block_bytes);
-		if (train_in.gcount() != block_bytes) {
+		train_in.read(reinterpret_cast<char*>(block_buf.data()), read_bytes);
+		if (train_in.gcount() != read_bytes) {
 			ocean_out.close();
 			std::filesystem::remove(ocean_path, ec);
 			cleanup_temps();
 			return false;
 		}
-		ocean_out.write(reinterpret_cast<const char*>(block_buf.data()), block_bytes);
+		ocean_out.write(reinterpret_cast<const char*>(block_buf.data()), read_bytes);
 		if (!ocean_out) {
 			ocean_out.close();
 			std::filesystem::remove(ocean_path, ec);
 			cleanup_temps();
 			return false;
 		}
-	}
-
-	if (tail_tokens > 0) {
-		const std::streamoff tail_offset =
-			static_cast<std::streamoff>(static_cast<uint64_t>(num_full_blocks) * block_tokens * sizeof(uint32_t));
-		train_in.seekg(tail_offset, std::ios::beg);
-		if (!copy_token_range(train_in, tail_tokens, scratch, &ocean_out, nullptr)) {
-			ocean_out.close();
-			std::filesystem::remove(ocean_path, ec);
-			cleanup_temps();
-			return false;
-		}
+		written_train_tokens += blk.length_tokens;
+		prev_original_index = blk.original_index;
+		prev_last_token = block_buf[blk.length_tokens - 1];
 	}
 
 	train_in.close();
@@ -1298,10 +1377,11 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 	std::filesystem::remove(source_train_path, ec);
 	cleanup_temps();
 
-	train_tokens_out = train_count;
-	const uintmax_t ocean_bytes = static_cast<uintmax_t>(train_count) * sizeof(uint32_t);
-	std::cout << "[OK] Globally block-shuffled token ocean (" << num_full_blocks << " x "
-		  << block_tokens << "-token blocks): " << train_count << " tokens ("
+	train_tokens_out = written_train_tokens;
+	const uintmax_t ocean_bytes =
+		static_cast<uintmax_t>(written_train_tokens) * sizeof(uint32_t);
+	std::cout << "[OK] Globally block-shuffled token ocean (" << blocks.size() << " x ~"
+		  << block_tokens << "-token blocks): " << written_train_tokens << " tokens ("
 		  << format_file_size(ocean_bytes) << ") -> " << ocean_path.filename().string()
 		  << "\n"
 		  << std::flush;
@@ -1417,12 +1497,18 @@ bool Parser::save_vocabulary(const std::filesystem::path& filepath, const Input&
 	std::error_code ec;
 	std::filesystem::rename(tmp_filepath, filepath, ec);
 	if (ec) {
-		ec.clear();
+		std::error_code copy_error;
 		std::filesystem::copy_file(tmp_filepath,
 					   filepath,
 					   std::filesystem::copy_options::overwrite_existing,
-					   ec);
-		std::filesystem::remove(tmp_filepath, ec);
+					   copy_error);
+		std::error_code remove_error;
+		std::filesystem::remove(tmp_filepath, remove_error);
+		if (copy_error) {
+			std::cerr << "[!] Failed to finalize vocabulary file: "
+				  << filepath.string() << "\n";
+			return false;
+		}
 	}
 
 	std::cout << "[OK] Serialized " << vocab_size << " text tokens to "
@@ -1468,6 +1554,11 @@ bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input
 
 	input.main_dictionary.clear();
 	input.reverse_main_dictionary.clear();
+	input.embedding_table.clear();
+	input.decode_ids.clear();
+	input.decode_vectors.clear();
+	input.last_token = std::numeric_limits<uint32_t>::max();
+	input.next_text_id = vocab::TEXT_START_ID;
 	input.main_dictionary.reserve(vocab_size);
 	input.reverse_main_dictionary.reserve(vocab_size);
 
@@ -1479,7 +1570,7 @@ bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input
 			return false;
 		if (!in) {
 			std::cerr << "[!] Incomplete vocabulary entry length at index " << i
-				  << "\n";
+			          << "\n";
 			return false;
 		}
 
@@ -1499,7 +1590,7 @@ bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input
 
 		input.main_dictionary[word] = id;
 		input.reverse_main_dictionary[id] = word;
-		if (id >= input.next_text_id) {
+		if (id <= vocab::TEXT_MAX_ID && id >= input.next_text_id) {
 			input.next_text_id = id + 1;
 		}
 	}
@@ -1514,20 +1605,19 @@ bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input
 
 void Parser::init_reserved_vocabulary(Input& input) {
 	static const char* kX86Primitives[] = {
-		"rax",		"rbx",	      "rcx",	      "rdx",	      "rsi",	  "rdi",
-		"rbp",		"rsp",	      "r8",	      "r9",	      "r10",	  "r11",
-		"r12",		"r13",	      "r14",	      "r15",	      "xmm0",	  "xmm1",
-		"xmm2",		"xmm3",	      "xmm4",	      "xmm5",	      "xmm6",	  "xmm7",
-		"ymm0",		"ymm1",	      "ymm2",	      "ymm3",	      "zmm0",	  "zmm1",
-		"zmm2",		"zmm3",	      "mov",	      "lea",	      "add",	  "sub",
-		"imul",		"idiv",	      "xor",	      "and",	      "or",	  "shl",
-		"shr",		"cmp",	      "test",	      "je",	      "jne",	  "jg",
-		"jl",		"jmp",	      "call",	      "ret",	      "push",	  "pop",
-		"vmovups",	"vmovaps",    "vfmadd231ps",  "vbroadcastss", "vxorps",	  "vaddps",
-		"section",	".text",      ".data",	      "global",	      "[intent]", "[var]",
-		"<|im_start|>", "<|im_end|>", "<|endoftext|>"};
+		"rax",     "rbx",     "rcx",          "rdx",          "rsi",     "rdi",
+		"rbp",     "rsp",     "r8",           "r9",           "r10",     "r11",
+		"r12",     "r13",     "r14",          "r15",          "xmm0",    "xmm1",
+		"xmm2",    "xmm3",    "xmm4",         "xmm5",         "xmm6",    "xmm7",
+		"ymm0",    "ymm1",    "ymm2",         "ymm3",         "zmm0",    "zmm1",
+		"zmm2",    "zmm3",    "mov",          "lea",          "add",     "sub",
+		"imul",    "idiv",    "xor",          "and",          "or",      "shl",
+		"shr",     "cmp",     "test",         "je",           "jne",     "jg",
+		"jl",      "jmp",     "call",         "ret",          "push",    "pop",
+		"vmovups", "vmovaps", "vfmadd231ps",  "vbroadcastss", "vxorps",  "vaddps",
+		"section", ".text",   ".data",        "global",       "[intent]", "[var]"};
 
-	uint32_t next_id = 4;
+	uint32_t next_id = vocab::TEXT_START_ID;
 	for (const char* token_str : kX86Primitives) {
 		input.main_dictionary[token_str] = next_id;
 		input.reverse_main_dictionary[next_id] = token_str;
@@ -1536,6 +1626,14 @@ void Parser::init_reserved_vocabulary(Input& input) {
 	if (next_id > input.next_text_id) {
 		input.next_text_id = next_id;
 	}
+
+	// Register canonical chat control tokens at their unified vocab::* slots
+	input.main_dictionary["<|endoftext|>"] = vocab::ENDOFTEXT_TOKEN_ID;
+	input.reverse_main_dictionary[vocab::ENDOFTEXT_TOKEN_ID] = "<|endoftext|>";
+	input.main_dictionary["<|im_start|>"] = vocab::IM_START_TOKEN_ID;
+	input.reverse_main_dictionary[vocab::IM_START_TOKEN_ID] = "<|im_start|>";
+	input.main_dictionary["<|im_end|>"] = vocab::IM_END_TOKEN_ID;
+	input.reverse_main_dictionary[vocab::IM_END_TOKEN_ID] = "<|im_end|>";
 }
 
 std::vector<uint32_t> Parser::tokenize_exact_code(const Input& input,

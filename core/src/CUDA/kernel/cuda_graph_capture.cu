@@ -12,12 +12,40 @@
  */
 
 #include <chrono>
+#include <cstdint>
+#include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
+#include "../util/caching_allocator.cuh"
 #include "../util/cuda_utils.cuh"
 #include "backward_pass.cuh"
 #include "cuda_graph_capture.cuh"
 #include "forward_pass.cuh"
+
+__global__ static void advance_graph_step(uint64_t* step_counter) {
+	if (threadIdx.x == 0 && blockIdx.x == 0 && step_counter != nullptr) {
+		*step_counter += 1ULL;
+	}
+}
+
+static bool initialize_graph_scalars(GpuGraphExecution* graph_engine,
+				     uint64_t initial_step,
+				     float initial_rate) {
+	if (!CUDA_CHECK(cudaMalloc(&graph_engine->device_step_counter, sizeof(uint64_t))) ||
+	    !CUDA_CHECK(cudaMalloc(&graph_engine->device_learning_rate, sizeof(float))) ||
+	    !CUDA_CHECK(cudaMemcpy(graph_engine->device_step_counter,
+				   &initial_step,
+				   sizeof(uint64_t),
+				   cudaMemcpyHostToDevice)) ||
+	    !CUDA_CHECK(cudaMemcpy(graph_engine->device_learning_rate,
+				   &initial_rate,
+				   sizeof(float),
+				   cudaMemcpyHostToDevice))) {
+		free_training_graph(graph_engine);
+		return false;
+	}
+	return true;
+}
 
 extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 					     const GpuPortion* gpu_portion,
@@ -29,7 +57,7 @@ extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 					     float learning_rate,
 					     int buffer_index) {
 	if (!graph_engine || !gpu_portion || !gpu_weights || !gpu_activations ||
-	    input_dim == 0 || output_dim == 0) {
+	    input_dim == 0 || output_dim == 0 || buffer_index < 0 || buffer_index >= 2) {
 		return false;
 	}
 
@@ -52,10 +80,30 @@ extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 		return false;
 	}
 
-	// Begin stream capture mode
-	if (!CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal))) {
+	if (!initialize_graph_scalars(graph_engine, gpu_weights->step_count, learning_rate)) {
 		return false;
 	}
+
+	struct GraphPointerGuard {
+		GpuActivations* acts;
+		~GraphPointerGuard() {
+			if (acts) {
+				acts->active_step_counter = nullptr;
+				acts->active_learning_rate = nullptr;
+			}
+		}
+	} pointer_guard {gpu_activations};
+	gpu_activations->active_step_counter = graph_engine->device_step_counter;
+	gpu_activations->active_learning_rate = graph_engine->device_learning_rate;
+
+	// Begin stream capture mode
+	if (!CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal))) {
+		free_training_graph(graph_engine);
+		return false;
+	}
+
+	advance_graph_step<<<1, 1, 0, stream>>>(
+		static_cast<uint64_t*>(graph_engine->device_step_counter));
 
 	// Capture forward pass
 	if (!forward_pass_with_embeddings(gpu_portion, gpu_embeddings, gpu_weights,
@@ -63,6 +111,7 @@ extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 		cudaGraph_t failed_graph = nullptr;
 		cudaStreamEndCapture(stream, &failed_graph);
 		if (failed_graph) cudaGraphDestroy(failed_graph);
+		free_training_graph(graph_engine);
 		return false;
 	}
 
@@ -73,18 +122,21 @@ extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 		cudaGraph_t failed_graph = nullptr;
 		cudaStreamEndCapture(stream, &failed_graph);
 		if (failed_graph) cudaGraphDestroy(failed_graph);
+		free_training_graph(graph_engine);
 		return false;
 	}
 
 	cudaGraph_t captured_graph = nullptr;
 	if (!CUDA_CHECK(cudaStreamEndCapture(stream, &captured_graph))) {
 		if (captured_graph) cudaGraphDestroy(captured_graph);
+		free_training_graph(graph_engine);
 		return false;
 	}
 
 	cudaGraphExec_t instantiated_exec = nullptr;
 	if (!CUDA_CHECK(cudaGraphInstantiate(&instantiated_exec, captured_graph, nullptr, nullptr, 0))) {
 		cudaGraphDestroy(captured_graph);
+		free_training_graph(graph_engine);
 		return false;
 	}
 
@@ -92,6 +144,212 @@ extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 	graph_engine->graph_exec = instantiated_exec;
 	graph_engine->is_instantiated = true;
 	return true;
+}
+
+extern "C" CUDA_API bool capture_transformer_graph(GpuGraphExecution* graph_engine,
+						   GpuPortion* gpu_portion,
+						   GpuEmbeddings* gpu_embeddings,
+						   GpuWeights* layer_weights,
+						   GpuActivations* layer_activations,
+						   size_t layer_count,
+						   size_t num_heads,
+						   size_t feedforward_dimension,
+						   GpuActivations* readout_activations,
+						   size_t input_dim,
+						   size_t output_dim,
+						   float learning_rate,
+						   int buffer_index) {
+	if (!graph_engine || !gpu_portion || !gpu_embeddings || !layer_weights ||
+	    !layer_activations || !readout_activations || layer_count == 0 ||
+	    input_dim == 0 || output_dim == 0 || input_dim % output_dim != 0 ||
+	    buffer_index < 0 || buffer_index >= 2) {
+		return false;
+	}
+
+	free_training_graph(graph_engine);
+
+	cudaStream_t stream = static_cast<cudaStream_t>(gpu_portion->stream[buffer_index]);
+	if (!stream) {
+		return false;
+	}
+	graph_engine->stream = stream;
+
+	const size_t sequence_length = input_dim / output_dim;
+	const size_t model_dim = output_dim;
+	if (!gpu_portion->d_context_window[buffer_index]) {
+		gpu_portion->d_context_window[buffer_index] =
+			allocate_vram(input_dim * sizeof(__nv_bfloat16), stream);
+	}
+	if (!gpu_portion->d_dx[buffer_index]) {
+		gpu_portion->d_dx[buffer_index] =
+			allocate_vram(input_dim * sizeof(float), stream);
+	}
+	if (!gpu_portion->d_context_window[buffer_index] || !gpu_portion->d_dx[buffer_index]) {
+		return false;
+	}
+	gpu_portion->context_elements = input_dim;
+
+	auto run_transformer_step = [&]() -> bool {
+		launch_gather_embeddings_batched(
+			static_cast<const uint32_t*>(gpu_portion->d_token_ids[buffer_index]),
+			gpu_embeddings->d_table,
+			gpu_portion->d_context_window[buffer_index],
+			static_cast<uint32_t>(sequence_length),
+			static_cast<uint32_t>(model_dim),
+			static_cast<uint32_t>(gpu_embeddings->vocab_size),
+			stream);
+		for (size_t l = 0; l < layer_count; ++l) {
+			if (!transformer_forward_block(gpu_portion->d_context_window[buffer_index],
+						       &layer_weights[l],
+						       &layer_activations[l],
+						       sequence_length,
+						       model_dim,
+						       num_heads,
+						       feedforward_dimension,
+						       stream)) {
+				return false;
+			}
+		}
+		if (!forward_pass_with_embeddings(gpu_portion,
+						  gpu_embeddings,
+						  &layer_weights[0],
+						  readout_activations,
+						  input_dim,
+						  output_dim,
+						  buffer_index,
+						  false,
+						  false)) {
+			return false;
+		}
+		if (!backward_pass_with_embeddings(gpu_portion,
+						   gpu_embeddings,
+						   &layer_weights[0],
+						   readout_activations,
+						   input_dim,
+						   output_dim,
+						   learning_rate,
+						   buffer_index,
+						   true,
+						   true,
+						   true)) {
+			return false;
+		}
+		for (size_t idx = layer_count; idx-- > 0;) {
+			layer_weights[idx].step_count = layer_weights[0].step_count;
+			if (!transformer_backward_block(gpu_portion->d_dx[buffer_index],
+							gpu_portion->d_dx[buffer_index],
+							nullptr,
+							&layer_weights[idx],
+							&layer_activations[idx],
+							sequence_length,
+							model_dim,
+							num_heads,
+							feedforward_dimension,
+							learning_rate,
+							stream,
+							false,
+							readout_activations)) {
+				return false;
+			}
+		}
+		return backward_scatter_embeddings(gpu_portion,
+						   gpu_embeddings,
+						   gpu_portion->d_dx[buffer_index],
+						   sequence_length,
+						   model_dim,
+						   learning_rate,
+						   buffer_index,
+						   stream,
+						   readout_activations,
+						   &layer_weights[0],
+						   true);
+	};
+
+	// Warmup pass outside graph capture so all lazy scratchpads and grad buffers exist
+	if (!run_transformer_step() || !CUDA_CHECK(cudaStreamSynchronize(stream))) {
+		return false;
+	}
+
+	if (!initialize_graph_scalars(graph_engine, layer_weights[0].step_count, learning_rate)) {
+		return false;
+	}
+
+	struct MultiLayerPointerGuard {
+		GpuActivations* readout;
+		GpuActivations* layers;
+		size_t count;
+		~MultiLayerPointerGuard() {
+			if (readout) {
+				readout->active_step_counter = nullptr;
+				readout->active_learning_rate = nullptr;
+			}
+			for (size_t i = 0; i < count && layers != nullptr; ++i) {
+				layers[i].active_step_counter = nullptr;
+				layers[i].active_learning_rate = nullptr;
+			}
+		}
+	} pointer_guard {readout_activations, layer_activations, layer_count};
+
+	readout_activations->active_step_counter = graph_engine->device_step_counter;
+	readout_activations->active_learning_rate = graph_engine->device_learning_rate;
+	for (size_t i = 0; i < layer_count; ++i) {
+		layer_activations[i].active_step_counter = graph_engine->device_step_counter;
+		layer_activations[i].active_learning_rate = graph_engine->device_learning_rate;
+	}
+
+	if (!CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal))) {
+		free_training_graph(graph_engine);
+		return false;
+	}
+
+	advance_graph_step<<<1, 1, 0, stream>>>(
+		static_cast<uint64_t*>(graph_engine->device_step_counter));
+
+	if (!run_transformer_step()) {
+		cudaGraph_t failed_graph = nullptr;
+		cudaStreamEndCapture(stream, &failed_graph);
+		if (failed_graph) cudaGraphDestroy(failed_graph);
+		free_training_graph(graph_engine);
+		return false;
+	}
+
+	cudaGraph_t captured_graph = nullptr;
+	if (!CUDA_CHECK(cudaStreamEndCapture(stream, &captured_graph))) {
+		if (captured_graph) cudaGraphDestroy(captured_graph);
+		free_training_graph(graph_engine);
+		return false;
+	}
+
+	cudaGraphExec_t instantiated_exec = nullptr;
+	if (!CUDA_CHECK(cudaGraphInstantiate(&instantiated_exec, captured_graph, nullptr, nullptr, 0))) {
+		cudaGraphDestroy(captured_graph);
+		free_training_graph(graph_engine);
+		return false;
+	}
+
+	graph_engine->graph = captured_graph;
+	graph_engine->graph_exec = instantiated_exec;
+	graph_engine->is_instantiated = true;
+	return true;
+}
+
+extern "C" CUDA_API bool update_graph_schedule(GpuGraphExecution* graph_engine,
+					       float learning_rate,
+					       void* stream) {
+	if (!graph_engine || !graph_engine->device_learning_rate) {
+		return false;
+	}
+	if (stream != nullptr) {
+		return CUDA_CHECK(cudaMemcpyAsync(graph_engine->device_learning_rate,
+						  &learning_rate,
+						  sizeof(float),
+						  cudaMemcpyHostToDevice,
+						  static_cast<cudaStream_t>(stream)));
+	}
+	return CUDA_CHECK(cudaMemcpy(graph_engine->device_learning_rate,
+				     &learning_rate,
+				     sizeof(float),
+				     cudaMemcpyHostToDevice));
 }
 
 extern "C" CUDA_API bool launch_training_graph(GpuGraphExecution* graph_engine, void* stream) {
@@ -113,6 +371,14 @@ extern "C" CUDA_API void free_training_graph(GpuGraphExecution* graph_engine) {
 	if (graph_engine->graph) {
 		cudaGraphDestroy((cudaGraph_t)graph_engine->graph);
 		graph_engine->graph = nullptr;
+	}
+	if (graph_engine->device_step_counter) {
+		cudaFree(graph_engine->device_step_counter);
+		graph_engine->device_step_counter = nullptr;
+	}
+	if (graph_engine->device_learning_rate) {
+		cudaFree(graph_engine->device_learning_rate);
+		graph_engine->device_learning_rate = nullptr;
 	}
 	graph_engine->is_instantiated = false;
 	graph_engine->launch_latency_ms = 0.0f;

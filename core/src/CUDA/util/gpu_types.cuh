@@ -79,6 +79,13 @@ extern "C"
 		void* d_m = nullptr; // device ptr to float (vocab_size * embedding_dim)
 		void* d_v = nullptr; // device ptr to float (vocab_size * embedding_dim)
 
+		// Learnable readout RMSNorm scale parameters (initialized to 1.0f, zero weight decay)
+		void* final_scale = nullptr;          // device ptr to __nv_bfloat16 (embedding_dim)
+		void* final_scale_master = nullptr;   // device ptr to float (embedding_dim)
+		void* final_moment_first = nullptr;   // device ptr to float (embedding_dim)
+		void* final_moment_second = nullptr;  // device ptr to float (embedding_dim)
+		void* final_scale_gradient = nullptr; // device ptr to float (embedding_dim)
+
 		float temperature = 1.0;
 	};
 
@@ -145,6 +152,27 @@ extern "C"
 		size_t transformer_dim = axiom::TOKEN_DIM;
 		size_t transformer_ffn = axiom::FFN_DIM;
 
+		// Learnable pre-attention and pre-FFN RMSNorm scale parameters (zero weight decay)
+		void* attention_scale = nullptr;
+		void* attention_scale_master = nullptr;
+		void* attention_moment_first = nullptr;
+		void* attention_moment_second = nullptr;
+		void* feedforward_scale = nullptr;
+		void* feedforward_scale_master = nullptr;
+		void* feedforward_moment_first = nullptr;
+		void* feedforward_moment_second = nullptr;
+
+		// Lazily allocated FP32 gradient accumulators for gradient accumulation & L2 clipping
+		void* query_gradient = nullptr;
+		void* key_gradient = nullptr;
+		void* value_gradient = nullptr;
+		void* output_gradient = nullptr;
+		void* gate_gradient = nullptr;
+		void* up_gradient = nullptr;
+		void* down_gradient = nullptr;
+		void* attention_scale_gradient = nullptr;
+		void* feedforward_scale_gradient = nullptr;
+
 		// Phase 6: Sparse Mixture of Experts (MoE) Weights
 		bool enable_moe = false;
 		size_t expert_count = 8;
@@ -170,6 +198,11 @@ extern "C"
 		void* d_expert_up_v = nullptr;
 		void* d_expert_down_m = nullptr;
 		void* d_expert_down_v = nullptr;
+
+		void* router_gradient = nullptr;
+		void* expert_gate_gradient = nullptr;
+		void* expert_up_gradient = nullptr;
+		void* expert_down_gradient = nullptr;
 	};
 
 	// Layout of the d_loss telemetry block (floats, summed over the steps since the
@@ -237,6 +270,8 @@ extern "C"
 		void* d_weight_second = nullptr; // device ptr to float (seq_len): top-2 normalized weight
 		void* d_expert_histogram =
 		    nullptr; // device ptr to int32_t (expert_count): token load counts
+		size_t expert_sequence_capacity = 0;
+		size_t expert_count_capacity = 0;
 
 		// Persistent backward scratchpads (eliminates per-step allocation thrashing)
 		void* d_seq_logits = nullptr;
@@ -247,6 +282,9 @@ extern "C"
 		size_t grad_table_capacity = 0;
 		void* d_bwd_scratch = nullptr;
 		size_t bwd_scratch_bytes = 0;
+		void* gradient_norm_squared = nullptr;
+		void* active_step_counter = nullptr;
+		void* active_learning_rate = nullptr;
 	};
 
 	// Phase 4: PagedAttention KV-Cache Physical Page Pool
@@ -269,6 +307,8 @@ extern "C"
 		void* graph = nullptr;      // cudaGraph_t
 		void* graph_exec = nullptr; // cudaGraphExec_t
 		void* stream = nullptr;     // cudaStream_t
+		void* device_step_counter = nullptr;  // device ptr to uint64_t
+		void* device_learning_rate = nullptr; // device ptr to float
 		bool is_instantiated = false;
 		float launch_latency_ms = 0.0f;
 	};

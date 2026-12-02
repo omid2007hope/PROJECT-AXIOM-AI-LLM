@@ -25,9 +25,20 @@
 
 __global__ static void float_to_bf16_array_kernel(const float* __restrict__ src,
 												  __nv_bfloat16* __restrict__ dst, size_t n) {
-	size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+	size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 	if (i < n) {
 		dst[i] = __float2bfloat16(src[i]);
+	}
+}
+
+__global__ static void initialize_constant_scales(float* __restrict__ master_buffer,
+												  __nv_bfloat16* __restrict__ scale_buffer,
+												  size_t total_elements,
+												  float constant_value) {
+	size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+	if (idx < total_elements) {
+		master_buffer[idx] = constant_value;
+		scale_buffer[idx] = __float2bfloat16(constant_value);
 	}
 }
 
@@ -167,7 +178,14 @@ extern "C" CUDA_API void free_gpu_weights(GpuWeights* gpu) {
 		&gpu->d_up_master,	   &gpu->d_down_master,	 &gpu->d_query_m,		&gpu->d_query_v,
 		&gpu->d_key_m,		   &gpu->d_key_v,		 &gpu->d_value_m,		&gpu->d_value_v,
 		&gpu->d_output_m,	   &gpu->d_output_v,	 &gpu->d_gate_m,		&gpu->d_gate_v,
-		&gpu->d_up_m,		   &gpu->d_up_v,		 &gpu->d_down_m,		&gpu->d_down_v};
+		&gpu->d_up_m,		   &gpu->d_up_v,		 &gpu->d_down_m,		&gpu->d_down_v,
+		&gpu->attention_scale, &gpu->attention_scale_master,
+		&gpu->attention_moment_first, &gpu->attention_moment_second,
+		&gpu->feedforward_scale, &gpu->feedforward_scale_master,
+		&gpu->feedforward_moment_first, &gpu->feedforward_moment_second,
+		&gpu->query_gradient, &gpu->key_gradient, &gpu->value_gradient, &gpu->output_gradient,
+		&gpu->gate_gradient, &gpu->up_gradient, &gpu->down_gradient,
+		&gpu->attention_scale_gradient, &gpu->feedforward_scale_gradient};
 	for (void** ptr : xform_weights) {
 		if (*ptr) {
 			cudaFree(*ptr);
@@ -184,17 +202,56 @@ extern "C" CUDA_API void free_gpu_weights(GpuWeights* gpu) {
 	gpu->step_count = 0;
 }
 
+static bool initialize_scale_vector(void** scale_bf16, void** scale_master,
+									void** moment_first, void** moment_second,
+									size_t elements) {
+	auto release_partial = [&]() {
+		void** slots[] = {scale_bf16, scale_master, moment_first, moment_second};
+		for (void** ptr : slots) {
+			if (*ptr) {
+				cudaFree(*ptr);
+				*ptr = nullptr;
+			}
+		}
+	};
+	release_partial();
+
+	const size_t bf16_bytes = elements * sizeof(__nv_bfloat16);
+	const size_t float_bytes = elements * sizeof(float);
+	if (!CUDA_CHECK(cudaMalloc(scale_bf16, bf16_bytes)) ||
+		!CUDA_CHECK(cudaMalloc(scale_master, float_bytes)) ||
+		!CUDA_CHECK(cudaMalloc(moment_first, float_bytes)) ||
+		!CUDA_CHECK(cudaMalloc(moment_second, float_bytes)) ||
+		!CUDA_CHECK(cudaMemset(*moment_first, 0, float_bytes)) ||
+		!CUDA_CHECK(cudaMemset(*moment_second, 0, float_bytes))) {
+		release_partial();
+		return false;
+	}
+
+	constexpr int threads = 256;
+	const int blocks = static_cast<int>((elements + threads - 1) / threads);
+	cudaGetLastError();
+	initialize_constant_scales<<<blocks, threads>>>(static_cast<float*>(*scale_master),
+													static_cast<__nv_bfloat16*>(*scale_bf16),
+													elements, 1.0f);
+	if (!CUDA_CHECK(cudaGetLastError())) {
+		release_partial();
+		return false;
+	}
+	return true;
+}
+
 extern "C" CUDA_API bool allocate_gpu_embeddings(GpuEmbeddings* gpu_emb, size_t vocab_size,
 												 size_t embedding_dim) {
 	if (!gpu_emb || vocab_size == 0 || embedding_dim == 0)
 		return false;
 
+	// Free any previous allocations first before recording new dimensions
+	free_gpu_embeddings(gpu_emb);
+
 	gpu_emb->vocab_size = vocab_size;
 	gpu_emb->embedding_dim = embedding_dim;
 	size_t total_elements = vocab_size * embedding_dim;
-
-	// Free any previous allocations
-	free_gpu_embeddings(gpu_emb);
 
 	// 1. Allocate bf16 device table (fast Tensor Core / gather reads)
 	if (!CUDA_CHECK(cudaMalloc(&gpu_emb->d_table, total_elements * sizeof(__nv_bfloat16)))) {
@@ -217,7 +274,15 @@ extern "C" CUDA_API bool allocate_gpu_embeddings(GpuEmbeddings* gpu_emb, size_t 
 		return false;
 	}
 
-	// 4. Chaos initialization on GPU in [-1/sqrt(D), +1/sqrt(D)] with zero PAD row
+	// 4. Allocate learnable readout RMSNorm scale vector (initialized to 1.0f)
+	if (!initialize_scale_vector(&gpu_emb->final_scale, &gpu_emb->final_scale_master,
+								 &gpu_emb->final_moment_first, &gpu_emb->final_moment_second,
+								 embedding_dim)) {
+		free_gpu_embeddings(gpu_emb);
+		return false;
+	}
+
+	// 5. Chaos initialization on GPU in [-1/sqrt(D), +1/sqrt(D)] with zero PAD row
 	if (!randomize_embedding_table(gpu_emb, 1337U)) {
 		free_gpu_embeddings(gpu_emb);
 		return false;
@@ -241,6 +306,26 @@ extern "C" CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, ui
 		return false;
 	}
 
+	if (embeddings->final_scale_master && embeddings->final_scale) {
+		const size_t dim_bytes = embeddings->embedding_dim * sizeof(float);
+		if (embeddings->final_moment_first &&
+			!CUDA_CHECK(cudaMemset(embeddings->final_moment_first, 0, dim_bytes))) {
+			return false;
+		}
+		if (embeddings->final_moment_second &&
+			!CUDA_CHECK(cudaMemset(embeddings->final_moment_second, 0, dim_bytes))) {
+			return false;
+		}
+		constexpr int scale_threads = 256;
+		const int scale_blocks =
+			static_cast<int>((embeddings->embedding_dim + scale_threads - 1) / scale_threads);
+		initialize_constant_scales<<<scale_blocks, scale_threads>>>(
+			static_cast<float*>(embeddings->final_scale_master),
+			static_cast<__nv_bfloat16*>(embeddings->final_scale),
+			embeddings->embedding_dim,
+			1.0f);
+	}
+
 	const float bound = 1.0f / sqrtf(static_cast<float>(embeddings->embedding_dim));
 	constexpr int threads = 256;
 	const size_t raw_blocks = (total_elements + threads - 1) / threads;
@@ -259,22 +344,24 @@ extern "C" CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, ui
 extern "C" CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb) {
 	if (!gpu_emb)
 		return;
-	if (gpu_emb->d_table) {
-		cudaFree(gpu_emb->d_table);
-		gpu_emb->d_table = nullptr;
+	void** emb_buffers[] = {&gpu_emb->d_table,
+							&gpu_emb->d_table_master,
+							&gpu_emb->d_m,
+							&gpu_emb->d_v,
+							&gpu_emb->final_scale,
+							&gpu_emb->final_scale_master,
+							&gpu_emb->final_moment_first,
+							&gpu_emb->final_moment_second,
+							&gpu_emb->final_scale_gradient};
+	for (void** ptr : emb_buffers) {
+		if (*ptr) {
+			cudaFree(*ptr);
+			*ptr = nullptr;
+		}
 	}
-	if (gpu_emb->d_table_master) {
-		cudaFree(gpu_emb->d_table_master);
-		gpu_emb->d_table_master = nullptr;
-	}
-	if (gpu_emb->d_m) {
-		cudaFree(gpu_emb->d_m);
-		gpu_emb->d_m = nullptr;
-	}
-	if (gpu_emb->d_v) {
-		cudaFree(gpu_emb->d_v);
-		gpu_emb->d_v = nullptr;
-	}
+	gpu_emb->vocab_size = 0;
+	gpu_emb->embedding_dim = 0;
+	gpu_emb->active_vocab_size = 0;
 }
 
 extern "C" CUDA_API bool upload_embeddings(const float* h_embeddings, GpuEmbeddings* gpu_emb) {
@@ -304,6 +391,81 @@ extern "C" CUDA_API bool download_embeddings(float* h_embeddings, const GpuEmbed
 	size_t total_elements = gpu_emb->vocab_size * gpu_emb->embedding_dim;
 	return CUDA_CHECK(cudaMemcpy(h_embeddings, gpu_emb->d_table_master,
 								 total_elements * sizeof(float), cudaMemcpyDeviceToHost));
+}
+
+static bool sync_scale_from_host(const float* host_scale, void* scale_master, void* scale_bf16,
+								 size_t elements) {
+	if (!host_scale || !scale_master || !scale_bf16 || elements == 0)
+		return false;
+	if (!CUDA_CHECK(cudaMemcpy(scale_master, host_scale, elements * sizeof(float),
+							   cudaMemcpyHostToDevice))) {
+		return false;
+	}
+	constexpr int threads = 256;
+	const int blocks = static_cast<int>((elements + threads - 1) / threads);
+	float_to_bf16_array_kernel<<<blocks, threads>>>(
+		static_cast<const float*>(scale_master), static_cast<__nv_bfloat16*>(scale_bf16), elements);
+	return CUDA_CHECK(cudaGetLastError());
+}
+
+extern "C" CUDA_API bool upload_norm_scales(const float* attention_scale,
+											const float* feedforward_scale, GpuWeights* gpu,
+											size_t hidden_dim) {
+	if (!gpu || hidden_dim == 0 || gpu->transformer_dim != hidden_dim)
+		return false;
+	if (attention_scale && !sync_scale_from_host(attention_scale, gpu->attention_scale_master,
+												 gpu->attention_scale, hidden_dim)) {
+		return false;
+	}
+	if (feedforward_scale && !sync_scale_from_host(feedforward_scale, gpu->feedforward_scale_master,
+												   gpu->feedforward_scale, hidden_dim)) {
+		return false;
+	}
+	return CUDA_CHECK(cudaDeviceSynchronize());
+}
+
+extern "C" CUDA_API bool download_norm_scales(float* attention_scale, float* feedforward_scale,
+											  const GpuWeights* gpu, size_t hidden_dim) {
+	if (!gpu || hidden_dim == 0 || gpu->transformer_dim != hidden_dim)
+		return false;
+	if (!CUDA_CHECK(cudaDeviceSynchronize()))
+		return false;
+	const size_t bytes = hidden_dim * sizeof(float);
+	if (attention_scale && gpu->attention_scale_master &&
+		!CUDA_CHECK(cudaMemcpy(attention_scale, gpu->attention_scale_master, bytes,
+							   cudaMemcpyDeviceToHost))) {
+		return false;
+	}
+	if (feedforward_scale && gpu->feedforward_scale_master &&
+		!CUDA_CHECK(cudaMemcpy(feedforward_scale, gpu->feedforward_scale_master, bytes,
+							   cudaMemcpyDeviceToHost))) {
+		return false;
+	}
+	return true;
+}
+
+extern "C" CUDA_API bool upload_final_scale(const float* final_scale, GpuEmbeddings* gpu_emb) {
+	if (!final_scale || !gpu_emb || gpu_emb->embedding_dim == 0)
+		return false;
+	if (!gpu_emb->final_scale || !gpu_emb->final_scale_master) {
+		if (!initialize_scale_vector(&gpu_emb->final_scale, &gpu_emb->final_scale_master,
+									 &gpu_emb->final_moment_first, &gpu_emb->final_moment_second,
+									 gpu_emb->embedding_dim)) {
+			return false;
+		}
+	}
+	return sync_scale_from_host(final_scale, gpu_emb->final_scale_master, gpu_emb->final_scale,
+								gpu_emb->embedding_dim) &&
+		   CUDA_CHECK(cudaDeviceSynchronize());
+}
+
+extern "C" CUDA_API bool download_final_scale(float* final_scale, const GpuEmbeddings* gpu_emb) {
+	if (!final_scale || !gpu_emb || !gpu_emb->final_scale_master || gpu_emb->embedding_dim == 0)
+		return false;
+	if (!CUDA_CHECK(cudaDeviceSynchronize()))
+		return false;
+	return CUDA_CHECK(cudaMemcpy(final_scale, gpu_emb->final_scale_master,
+								 gpu_emb->embedding_dim * sizeof(float), cudaMemcpyDeviceToHost));
 }
 
 extern "C" CUDA_API void free_gpu_activations(GpuActivations* gpu) {
@@ -385,9 +547,11 @@ extern "C" CUDA_API void free_gpu_activations(GpuActivations* gpu) {
 	gpu->vocab_elements = 0;
 	gpu->xform_seq_elements = 0;
 	gpu->xform_ffn_elements = 0;
+	gpu->expert_sequence_capacity = 0;
+	gpu->expert_count_capacity = 0;
 
 	void** persistent_scratch[] = {&gpu->d_seq_logits, &gpu->d_dh_bf16, &gpu->d_grad_table,
-								   &gpu->d_bwd_scratch};
+								   &gpu->d_bwd_scratch, &gpu->gradient_norm_squared};
 
 	for (void** ptr : persistent_scratch) {
 		if (*ptr) {
@@ -407,6 +571,17 @@ extern "C" CUDA_API void* pinned_alloc(size_t bytes) {
 	cudaError_t err = cudaHostAlloc(&ptr, bytes, cudaHostAllocWriteCombined);
 	if (err != cudaSuccess) {
 		fprintf(stderr, "[CUDA] pinned_alloc failed (%zu bytes): %s\n", bytes,
+				cudaGetErrorString(err));
+		return nullptr;
+	}
+	return ptr;
+}
+
+extern "C" CUDA_API void* allocate_readback_memory(size_t bytes) {
+	void* ptr = nullptr;
+	cudaError_t err = cudaHostAlloc(&ptr, bytes, cudaHostAllocPortable);
+	if (err != cudaSuccess) {
+		fprintf(stderr, "[CUDA] allocate_readback_memory failed (%zu bytes): %s\n", bytes,
 				cudaGetErrorString(err));
 		return nullptr;
 	}
@@ -590,9 +765,39 @@ extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu, size_t hi
 			  init_weight_matrix(&gpu->d_up_weights, &gpu->d_up_master, &gpu->d_up_m, &gpu->d_up_v,
 								 df_elems, bound, base_seed + 6U) &&
 			  init_weight_matrix(&gpu->d_down_weights, &gpu->d_down_master, &gpu->d_down_m,
-								 &gpu->d_down_v, df_elems, down_bound, base_seed + 7U);
+								 &gpu->d_down_v, df_elems, down_bound, base_seed + 7U) &&
+			  initialize_scale_vector(&gpu->attention_scale, &gpu->attention_scale_master,
+									  &gpu->attention_moment_first, &gpu->attention_moment_second,
+									  hidden_dim) &&
+			  initialize_scale_vector(&gpu->feedforward_scale, &gpu->feedforward_scale_master,
+									  &gpu->feedforward_moment_first,
+									  &gpu->feedforward_moment_second, hidden_dim);
 
-	return ok && CUDA_CHECK(cudaDeviceSynchronize());
+	if (!ok || !CUDA_CHECK(cudaDeviceSynchronize())) {
+		void** xform_weights[] = {
+			&gpu->d_query_weights, &gpu->d_key_weights, &gpu->d_value_weights,
+			&gpu->d_output_weights, &gpu->d_gate_weights, &gpu->d_up_weights,
+			&gpu->d_down_weights, &gpu->d_query_master, &gpu->d_key_master,
+			&gpu->d_value_master, &gpu->d_output_master, &gpu->d_gate_master,
+			&gpu->d_up_master, &gpu->d_down_master, &gpu->d_query_m, &gpu->d_query_v,
+			&gpu->d_key_m, &gpu->d_key_v, &gpu->d_value_m, &gpu->d_value_v,
+			&gpu->d_output_m, &gpu->d_output_v, &gpu->d_gate_m, &gpu->d_gate_v,
+			&gpu->d_up_m, &gpu->d_up_v, &gpu->d_down_m, &gpu->d_down_v,
+			&gpu->attention_scale, &gpu->attention_scale_master,
+			&gpu->attention_moment_first, &gpu->attention_moment_second,
+			&gpu->feedforward_scale, &gpu->feedforward_scale_master,
+			&gpu->feedforward_moment_first, &gpu->feedforward_moment_second};
+		for (void** ptr : xform_weights) {
+			if (*ptr) {
+				cudaFree(*ptr);
+				*ptr = nullptr;
+			}
+		}
+		gpu->transformer_dim = 0;
+		gpu->transformer_ffn = 0;
+		return false;
+	}
+	return true;
 }
 
 extern "C" CUDA_API bool allocate_expert_weights(GpuWeights* gpu, size_t hidden_dim,
@@ -601,6 +806,7 @@ extern "C" CUDA_API bool allocate_expert_weights(GpuWeights* gpu, size_t hidden_
 	if (!gpu || hidden_dim == 0 || feedforward_network_dimension == 0 || num_experts == 0)
 		return false;
 
+	free_expert_weights(gpu);
 	gpu->enable_moe = true;
 	gpu->expert_count = num_experts;
 	gpu->transformer_dim = hidden_dim;
@@ -621,7 +827,11 @@ extern "C" CUDA_API bool allocate_expert_weights(GpuWeights* gpu, size_t hidden_
 		init_weight_matrix(&gpu->d_expert_down, &gpu->d_expert_down_master, &gpu->d_expert_down_m,
 						   &gpu->d_expert_down_v, ffn_expert_elements, bound, 1340U);
 
-	return ok && CUDA_CHECK(cudaDeviceSynchronize());
+	if (!ok || !CUDA_CHECK(cudaDeviceSynchronize())) {
+		free_expert_weights(gpu);
+		return false;
+	}
+	return true;
 }
 
 extern "C" CUDA_API void free_expert_weights(GpuWeights* gpu) {
@@ -634,7 +844,8 @@ extern "C" CUDA_API void free_expert_weights(GpuWeights* gpu) {
 		&gpu->d_expert_gate_m,	  &gpu->d_expert_gate_v,	  &gpu->d_expert_up,
 		&gpu->d_expert_up_master, &gpu->d_expert_up_m,		  &gpu->d_expert_up_v,
 		&gpu->d_expert_down,	  &gpu->d_expert_down_master, &gpu->d_expert_down_m,
-		&gpu->d_expert_down_v};
+		&gpu->d_expert_down_v,    &gpu->router_gradient,      &gpu->expert_gate_gradient,
+		&gpu->expert_up_gradient, &gpu->expert_down_gradient};
 	for (void** ptr : moe_weights) {
 		if (*ptr) {
 			cudaFree(*ptr);

@@ -36,6 +36,27 @@ bool AI::build_training_graph(Optimizer& optimizer, Portion& portion) {
 	}
 
 	float lr = optimizer.learning_rate;
+	if (enable_transformer && !layer_weights.empty()) {
+		if (layer_activations.size() != layer_weights.size()) {
+			layer_activations.resize(layer_weights.size());
+		}
+		const size_t heads = num_heads > 0 ? num_heads : axiom::NUM_HEADS;
+		const size_t ffn_dim =
+			layer_weights[0].transformer_ffn > 0 ? layer_weights[0].transformer_ffn : axiom::FFN_DIM;
+		return capture_transformer_graph(&gpu_graph_execution,
+						 &gpu_portion,
+						 &gpu_embeddings,
+						 layer_weights.data(),
+						 layer_activations.data(),
+						 layer_weights.size(),
+						 heads,
+						 ffn_dim,
+						 &gpu_activations,
+						 input_elements_x_total,
+						 target_elements_y_total,
+						 lr,
+						 buffer_index);
+	}
 	return capture_training_graph(&gpu_graph_execution,
 				      &gpu_portion,
 				      &gpu_embeddings,
@@ -50,7 +71,14 @@ bool AI::build_training_graph(Optimizer& optimizer, Portion& portion) {
 bool AI::launch_training_graph_step() {
 	if (!gpu_graph_execution.is_instantiated)
 		return false;
-	return launch_training_graph(&gpu_graph_execution, nullptr);
+	if (!launch_training_graph(&gpu_graph_execution, nullptr))
+		return false;
+	++pending_steps;
+	++gpu_weights.step_count;
+	for (auto& lw : layer_weights) {
+		++lw.step_count;
+	}
+	return true;
 }
 
 void AI::free_training_graph_resources() {

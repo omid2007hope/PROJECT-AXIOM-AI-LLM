@@ -22,7 +22,8 @@ struct DecodedImage {
 	int width = 0;
 	int height = 0;
 	int channels = 0;               // 3 = RGB, 1 = Grayscale, 4 = RGBA
-	std::vector<uint8_t> pixels {}; // Raw RGB pixel bytes [0x00 .. 0xFF]
+	bool compressed_bitstream = false;
+	std::vector<uint8_t> pixels {}; // Raw RGB pixel bytes (BMP/PNG) or compressed bitstream (JPEG/WEBP)
 	bool is_valid = false;
 };
 
