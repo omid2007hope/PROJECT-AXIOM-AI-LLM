@@ -1,333 +1,119 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 08. CLI Manual and Operator Guide
+# Chapter 08 — CLI Manual & Operations
 
-In accordance with Project Axiom's Version 1.0 design doctrine, the engine operates as a zero-overhead, bare-metal command-line binary ([`core/app.exe`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/app.exe)). There are no electron runtimes, no browser windows, and no Python interpretative shims.
-
-This document serves as the complete operator manual for executing inference, orchestrating training runs, utilizing runtime keyboard hotkeys, and building the binaries from source.
+> **Updated as of 2nd December 2026.** Documents the exact interactive menu, CLI flags, asset management workflow, runtime training hotkeys, hardware benchmark HUD, and Makefile targets implemented in [main.cpp](../core/src/main.cpp), [axiom_c_api.cpp](../core/src/axiom_c_api.cpp), and [core/Makefile](../core/Makefile).
 
 ---
 
-## 1. Command-Line Arguments and Options
+## 1. Interactive Launcher vs. Headless CLI Flags
 
-The executable accepts standard UNIX-style command-line flags:
+Launching `.\core\build\app.exe` with no arguments opens the **5-option interactive dashboard**:
 
-```bash
-.\app.exe [OPTION] [ARGUMENT]
+```text
+======================================
+Welcome to AXIOM
+======================================
+[1] Chat with Axiom
+[2] Run Tests
+[3] Benchmark Hardware (Telemetry HUD)
+[4] Bulk Training (asset_sample)
+[5] Exit
+>
 ```
 
-| Flag | Argument | Description |
+### Supported CLI Flags (`core/src/main.cpp`)
+
+| Flag | Argument | Verified Behavior |
 | :--- | :--- | :--- |
-| **`--chat`** | _None_ | Launches direct interactive conversation with Project Axiom (Qwen 28-Layer GQA LLM) in the console with full multi-turn context memory. |
-| **`--serve`** | `[PORT]` (Optional) | Starts the native OpenAI-compatible REST & SSE chat completions server (default port: `8080`). |
-| **`--use`** | _None_ | Launches the interactive local inference console. Automatically loads weights checkpoint for zero-latency prompt evaluation with live HUD telemetry. |
-| **`--train`** | `[STEPS]` (Optional) | Executes the continuous training loop on sample prompt data. Takes an optional step count integer (defaults to continuous if omitted). |
-| **`--bulk`** | `[STEPS]` (Optional) | Automatically scans and trains on all assets inside `asset_sample` (Text, PDF, Images, Video, Audio, 3D models). Takes an optional step count limit. |
-| **`--benchmark`** | _None_ | Executes the bare-metal hardware profiler using `cudaEvent_t` driver timers, printing the 4-variable Hardware Saturation HUD. |
-| **`--test`** | _None_ | Runs the internal self-test validation routine. For the complete automated test suite, run [`test.exe --test`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/test.exe). |
-| **`--weights`** | `<path>` | Designates custom neural weights checkpoint path (supports `--weights <path>` or `--weights=<path>`). |
-| **`--vocab`** | `<path>` | Designates custom vocabulary dictionary path (supports `--vocab <path>` or `--vocab=<path>`). |
-| **`--lr`** | `<rate>` | Sets optimizer learning rate override (e.g., `--lr 0.002`). |
-| **`--data`** | `<dir>` | Sets custom bulk training directory override (e.g., `--data my_dataset`). |
-| **`--archive`** | _None_ | Automatically archives processed files into `archive/` after bulk training completion. |
-| **`--purge`** | _None_ | Automatically purges processed files from asset directory after bulk training completion. |
-| **`--help`** | _None_ | Prints command-line argument documentation and version info to the console. |
+| **`--chat`** | *None* | Restores `weights.axiom` + `vocab.axiom` (`AXIOM_V2` checksum check) and starts interactive autoregressive chat (`step_trained_transformer`, KV-cached). |
+| **`--bulk`** / **`--train-bulk`** | `[epochs]` (Optional) | Runs Byte-Level BPE (`0 <UNK>`) ingestion over `core/asset_sample` (or `--data`), builds `embedded_data.bin` + `vocab.axiom`, and trains (default `4` epochs). |
+| **`--benchmark`** | *None* | Runs the 3-stage bare-metal CUDA hardware benchmark (`cudaEvent_t` timers) for TTFT/decode, BFC memory bandwidth, and CUTLASS Tensor Core MFU. |
+| **`--test`** | *None* | Executes interactive/integrated test mode (use `.\core\build\test.exe --test` for all `600/600` unit/integration tests and `test_loss.exe` for `4/4` gradient checks). |
+| **`--weights`** | `<path>` | Custom checkpoint input/output path (`--weights path` or `--weights=path`; defaults to `core/training/weights.axiom`). |
+| **`--vocab`** | `<path>` | Custom vocabulary input/output path (defaults to `core/training/vocab.axiom`). |
+| **`--data`** / **`--asset-dir`** | `<dir>` | Custom corpus directory overriding `core/asset_sample`. |
+| **`--epochs`** | `<int>` | Number of full corpus epochs (`config::default_training_epochs = 4`). |
+| **`--lr`** | `<float>` | Learning rate override (default `0.0003f`). |
+| **`--min-count`** / **`--min-freq`** / **`--min-frequency`** | `<int>` | Minimum BPE merge frequency threshold (default `3`). |
+| **`--seed`** | `<uint>` | Deterministic RNG seed override (`config::random_seed = 1337U`). |
+| **`--target-loss`** / **`--stop-loss`** | `<float>` | Early-stopping loss target (default `2.2`). |
+| **`--archive`** | *None* | Moves processed assets into `asset_sample/archive/` automatically after bulk training. |
+| **`--purge`** | *None* | Deletes processed files after bulk training completion (prompts confirmation in interactive mode). |
+| **`--help`** / **`-h`** | *None* | Displays CLI usage help and exits cleanly (`0`). |
 
-### Interactive Main Menu (Default Execution)
-If [`app.exe`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/app.exe) is launched without flags, it presents an interactive terminal dashboard:
-
-```
-======================================
-           Welcome to AXIOM           
-======================================
-[1] Chat with Axiom (Direct Qwen LLM)
-[2] Train it (Training)
-[3] Run Tests
-[4] Benchmark Hardware (Telemetry HUD)
-[5] Bulk Training (asset_sample)
-[6] Launch HTTP Server (Port 8080)
-[7] Single-Layer Perceptron (Legacy Inference)
-[8] Exit
-> 
-```
+> **Note on `--serve`:** The legacy HTTP server (`server.cpp` / `--serve`) has been decommissioned; passing `--serve` prints a decommissioned diagnostic and exits with code `1`. External processes integrate via the native C ABI in `core/build/axiom_core.dll` ([axiom_c_api.cpp](../core/src/axiom_c_api.cpp)).
 
 ---
 
-## 2. Interactive Direct Chat with Axiom (`--chat` or Menu Option `[1]`)
-
-Speak directly with Project Axiom's 28-layer GQA LLM inside your terminal with conversational multi-turn context memory:
+## 2. Interactive Chat Session (`--chat` or Menu `[1]`)
 
 ```powershell
-.\app.exe --chat
+.\core\build\app.exe --chat
 ```
 
-```text
-========================================================
-       AXIOM DIRECT CHAT (Qwen 28-Layer GQA Engine)     
-========================================================
-[..] Streaming Qwen 28-Layer weights via Win32 DMA mmap...
-[OK] Stacked GQA Transformer weights loaded into VRAM.
-
-Model Architecture: Stacked Grouped Query Attention (GQA) Transformer
-Layers            : 28 stacked blocks
-Hidden Dimension  : 1536 (Q Heads: 12, KV Heads: 2)
-Context Window    : 8192 tokens (Paged KV-Cache)
-Tensor Cores      : CUTLASS v4.8.0 Fused EVT (Ada Lovelace sm_89)
-Vocabulary Size   : 151936 tokens (BPE exact code preserved)
---------------------------------------------------------
-Speak directly with Axiom (type 'exit' to quit, 'clear' to reset):
---------------------------------------------------------
-
-You > Write a fast C++23 function to reverse an array in place.
-
-Axiom > Here is a modern C++23 function using std::ranges:
-...
-```
-
-- **Interactive Commands:**
-  - `exit`, `quit`, `:q`: Return to the main menu or exit the process.
-  - `clear`, `reset`: Clear multi-turn conversation memory back to the initial system state.
+- **Startup Check (`restore_brain`):** Loads `vocab.axiom`, verifies the 64-bit FNV-1a vocabulary checksum against `AxiomWeightHeader` (`AXIOM_V2`), and fails explicitly if `weights.axiom` and `vocab.axiom` do not match (rather than pretending weights are missing).
+- **Generation Defaults (`config.hpp`):** `default_temperature = 0.7f`, `default_top_k = 40`, `default_top_p = 0.9f`, `default_max_new_tokens = 512`.
+- **Observed Dec 2, 2026 Performance (`output.md`):** Streams at **`247.9 – 330.7 tok/s`** locally; using `Temp 0.70` avoids deterministic `Temp 0.00` greedy repetition loops.
 
 ---
 
-## 3. Local OpenAI-Compatible Server (`--serve` or Menu Option `[6]`)
-
-Project Axiom embeds a bare-metal C++23 Winsock2 HTTP and SSE streaming server compliant with the OpenAI REST specification (`/v1/models` and `/v1/chat/completions`).
+## 3. Bulk Training & Runtime Controls (`--bulk` or Menu `[4]`)
 
 ```powershell
-# Start HTTP server on default port 8080:
-.\app.exe --serve 8080
+# Default 4 epochs over core/asset_sample:
+.\core\build\app.exe --bulk
+
+# Custom corpus, epochs, checkpoint pair, and automatic archive:
+.\core\build\app.exe --bulk 4 --data custom_corpus --weights run.axiom --vocab run_vocab.axiom --lr 0.0003 --archive
 ```
 
-### Querying via curl or REST API:
-```powershell
-curl http://127.0.0.1:8080/v1/chat/completions `
-  -H "Content-Type: application/json" `
-  -d '{"messages":[{"role":"user","content":"Explain GPU Tensor Cores in C++."}],"stream":false}'
-```
+### Pipeline Stages Logged at Runtime (`output.md`)
+1. **Discovery & BPE (`Parser`):** Scans `core/asset_sample`, learns Byte-Level BPE (`min frequency >= 3`, `16,384` active slots = `16,128` merges + `256` bytes, `0 <UNK>`), and writes `core/training/vocab.axiom`.
+2. **Stratified Split & Token Ocean (`Parser::prepare_training_ocean`):** Partitions 10 balanced held-out validation blocks (`9,435,951` train / `1,048,439` val) and emits globally shuffled `~65,536`-token blocks to `core/database/embedded_data.bin`.
+3. **Telemetry HUD Snapshot:** Displays PCIe/RAM/VRAM/Disk status (`16.00 MB Pool + 64.00 MB Ring`, `173.91 MB` RSS, `7,253.00 MB` free VRAM).
+4. **Training Loop & Non-Blocking Hotkeys:**
+
+| Hotkey | Action | Internal Execution |
+| :--- | :--- | :--- |
+| **`[S]`** | Save Checkpoint | Synchronizes CUDA stream and atomically saves `weights.axiom` (`AXIOM_V2` + `TXF3`). |
+| **`[R]`** | Reset Weights | Re-initializes transformer parameters to seeded uniform Xavier bounds (`±0.0011960399f`). |
+| **`[Q]`** | Save & Quit | Commits atomic `weights.axiom`, releases GPU BFC arena + pinned memory, and exits cleanly. |
 
 ---
 
-## 4. Single-Layer Legacy Inference (`--use` or Menu Option `[7]`)
+## 4. Hardware Benchmark Mode (`--benchmark` or Menu `[3]`)
 
-Launching the inference engine:
 ```powershell
-.\app.exe --use
+.\core\build\app.exe --benchmark
 ```
 
-```
-[AXIOM] Loading weights from: weights.axiom ...
-[AXIOM] Weights loaded successfully (2,048 weights, 4 biases).
-[AXIOM] Entering Interactive Inference Session (Type 'exit' to quit).
-
-Prompt > Hello Axiom, what is the meaning of intelligence?
-Prediction >  information structured over time.
-
-Prompt >
-```
-
-- **Zero-Cloud Architecture:** The inference session executes entirely within local host RAM and GPU VRAM. Zero network packets are sent.
-- **Latency Profile:** Token predictions are generated in microsecond timeframes via direct Tensor Core kernel launches.
-- **Pairing Custom Weights and Vocabulary (`--weights` & `--vocab`):**
-  Axiom enables pairing custom weight checkpoints with custom vocabulary dictionaries simultaneously from the CLI. This allows evaluating domain-specific models trained on specialized corpora without clobbering root baseline files:
-  ```powershell
-  # Forward inference pairing custom checkpoint and vocabulary:
-  .\app.exe --use --weights experimental_run.axiom --vocab experimental_vocab.axiom
-
-  # Equal-sign syntax supported across all commands:
-  .\app.exe --use --weights=checkpoints/v01_model.axiom --vocab=dicts/v01_dict.axiom
-
-  # Training with designated weights checkpoint, vocabulary output, and custom learning rate:
-  .\app.exe --bulk 50000 --weights run_01.axiom --vocab vocab_01.axiom --lr 0.002 --archive
-  ```
+Executes three timed hardware stages reported in [output.md](../output.md):
+- **Stage 1 (Prefill & Autoregressive Decode Latency):** `2.0 ms` TTFT, **`552.6 tok/s`** decode (`1.81 ms/tok`), `315.3 GB/s`.
+- **Stage 2 (`CachingAllocator` BFC Stress Test):** `3.69 GB` tensor allocations at **`369.3 GB/s`** (`85.5%` of RTX 4080 Laptop 192-bit GDDR6 `432 GB/s` peak).
+- **Stage 3 (CUTLASS `64x64x32` EVT Tensor Core Sweep):** **`61.6 TFLOPs`** (**`91.0%` MFU**), `1.12 ms` sweep latency.
 
 ---
 
-## 3. Training Loop Operations & Modality Scenarios
+## 5. Build System & Targets ([core/Makefile](../core/Makefile))
 
-Axiom trains directly across multiple orthogonal modalities. Training can be initiated interactively through the dashboard (`.\app.exe` -> Option `[2]`), or directly via the command line:
-
-```powershell
-# Continuous training loop:
-.\app.exe --train
-
-# Fixed-step batch training (e.g. 50,000 steps with automatic save):
-.\app.exe --train 50000
-```
-
-### Detailed Modality Training Scenarios
-
-#### 1. Unified Text & Numerical Training
-* **Interactive Path:** Select `[2] Train it` $\to$ Enter text, sentences, or numerical data.
-* **Input:** Natural language sentences, technical corpora, or space-separated numerical values (e.g. `"The acceleration due to gravity is 9.8 m/s^2"`).
-* **Tokenization:** Ingested into the unified `main_dictionary` within the dense codebook range `[4, 64,511]`. Words and numbers share context, allowing the engine to learn semantic co-occurrence between concepts and mathematical quantities.
-* **Auto-Tiling:** Sequences shorter than 129 tokens are tiled seamlessly to fill the 128-token sliding context window.
-* **Direct Workflow 2 Bypass:** Raw manual CLI text inputs completely bypass file extraction, feeding directly into character sanitization and tokenization.
-
-#### 2. Image Decompression & Visual Token Training
-* **Interactive Path:** Select `[2] Train it` $\to$ Select Image asset or folder.
-* **Input:** Path to an image file (e.g., `asset_sample/Photo.jpeg`, `"C:\Data\Image.png"`).
-* **Decompression Pipeline:** Routed to `decom_image` to strip container encodings (JPEG, PNG headers) and extract raw uncompressed RGB pixel arrays.
-* **Tokenization:** Discrete visual tokens are mapped into the visual codebook block `[64,512, 64,767]`.
-
-#### 3. Video Decompression & Frame Token Training
-* **Interactive Path:** Select `[2] Train it` $\to$ Select Video asset.
-* **Input:** Video file path (e.g., `asset_sample/Video.mp4`).
-* **Decompression Pipeline:** Routed to `decom_video` to strip h.264/container bitstreams, exposing raw RGB pixel frames rather than compressed zlib/h.264 entropy.
-* **Tokenization:** Frames are quantized into spatial codebook tokens in `[64,512, 64,767]`.
-
-#### 4. Audio Waveform Decompression Training
-* **Interactive Path:** Select `[2] Train it` $\to$ Select Voice/Audio asset.
-* **Input:** Audio file path (e.g., `asset_sample/Voice.ogg`, `Voice.wav`).
-* **Decompression Pipeline:** Routed to `decom_audio` to strip RIFF/OGG container metadata and extract clean PCM audio waveform amplitudes.
-* **Tokenization:** Acoustic amplitudes are quantized into acoustic codebook tokens in `[64,768, 65,023]`.
-
-#### 5. Cross-Modal Early Fusion (Text + Extracted Media)
-* **Interactive Path:** Ingest text alongside media assets.
-* **Mechanism:** Text tokens and decompressed media tokens are concatenated into a single continuous sequence. The 128-token sliding context window traverses the cross-modal seam, training the neural network on cross-modal associations without modality collisions.
-
-#### 6. Bulk Directory Training from `asset_sample` (Mass Four-Stage Ingestion)
-* **Interactive Path:** Select `[5] Bulk Training (asset_sample)` from the main menu, or execute `.\app.exe --bulk` (with optional step limit: `.\app.exe --bulk 50000`).
-* **Four-Stage Ingestion Mechanics:** Axiom scans [`core/asset_sample`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/asset_sample) and routes each asset through the Identifier and specialized Decompressor:
-  * **Text & Code (`.txt`, `.md`, `.csv`, `.json`, `.py`, `.cpp`):** Sanitized and tokenized into `main_dictionary` `[4, 64,511]`.
-  * **Documents (`.pdf`, `.docx`):** Decompressed via `decom_doc` into clean UTF-8 text and equations (eliminating zlib compression entropy).
-  * **Images (`.jpg`, `.jpeg`, `.png`, `.bmp`, `.webp`):** Decompressed via `decom_image` into raw RGB pixel tensors.
-  * **Video (`.mp4`, `.mkv`, `.avi`, `.mov`, `.webm`):** Decoded via `decom_video` into raw RGB frame matrices.
-  * **Audio (`.ogg`, `.wav`, `.mp3`, `.flac`):** Stripped via `decom_audio` into raw PCM waveforms.
-* **Large File Progress Percentage Bar:**
-  For files $\ge 5\text{ MB}$, Axiom displays a live progress percentage bar throttled at 2 MB intervals:
-  ```text
-  [..] Tokenizing Video Video.mp4 [======>                 ] 25.9% (2.0 MB / 7.7 MB)
-  [..] Tokenizing Video Video.mp4 [========================] 100.0% (7.7 MB / 7.7 MB)
-  ```
-* **Continuous Fine-Tuning & Asset Management Workflow:**
-  1. Fill [`core/asset_sample`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/asset_sample) with training files.
-  2. Launch `.\app.exe` $\to$ Option `[5] Bulk Training (asset_sample)`.
-  3. The model loads existing weights from `weights.axiom` and momentum from `optimizer.axiom`, continuing training with zero amnesia.
-  4. Upon training completion or manual exit (`[Q]`), new weights and optimizer momentum are saved atomically.
-  5. **Interactive Asset Management Prompt:**
-     ```text
-     Processed Asset Management (N files):
-       [1] Keep files in asset_sample/ (Default)
-       [2] Archive processed files to asset_sample/archive/
-       [3] Purge (Delete) processed files from asset_sample/
-     > 
-     ```
-     * **`[1] Keep` (Default):** Retains all files in `asset_sample/`.
-     * **`[2] Archive`:** Moves processed files into `core/asset_sample/archive/`. Axiom automatically ignores `archive/` in subsequent directory scans, allowing immediate drop-in of new batches without re-ingesting old files.
-     * **`[3] Purge`:** Prompts for safety confirmation (`Are you sure you want to proceed? (y/N)`). Entering `y` permanently deletes the processed files.
-
----
-
-### Runtime Training Hotkeys (Non-Blocking Keyboard Control)
-During the training loop, the engine continuously monitors non-blocking keyboard input via `_kbhit()` and `_getch()`. The developer can control execution dynamically without interrupting the compute pipeline:
-
-| Key Press | Action | Technical Execution |
-| :---: | :--- | :--- |
-| **`[S]`** or **`[s]`** | **Atomic Checkpoint Save** | Flushes GPU streams, pulls weights & AdamW momentum/variance states, writes to `.tmp` files, and atomically renames them to `weights.axiom` and `optimizer.axiom`. Training resumes seamlessly with zero amnesia. |
-| **`[R]`** or **`[r]`** | **Hard Weight Reset** | Re-randomizes all weights on CPU via Mersenne Twister (`std::mt19937`), pushes new weights to GPU VRAM, and resets step counters and momentum states in $<1\text{ ms}$. |
-| **`[Q]`** or **`[q]`** | **Safe Exit** | Flushes final weights and optimizer state to disk atomically, neutralizes GPU pointers, releases pinned memory, and cleanly exits the application. |
-
----
-
-## 4. Bare-Metal Hardware Benchmark (`--benchmark`)
-
-Executing the zero-overhead hardware benchmark and kernel saturation sweep:
-```powershell
-.\app.exe --benchmark
-```
-
-The benchmark employs driver-level `cudaEvent_t` timers across active CUDA streams to execute a two-stage hardware characterization:
-1. **Interactive Micro-Perceptron Inference (`512 -> 4`):** Measures bare-metal driver dispatch latency, prefill time-to-first-token (TTFT), and decode throughput on the active model architecture.
-2. **CUTLASS EVT Kernel Saturation Sweep (`M=128, N=4096, K=4096`):** Allocates transformer-scale matrix tiles to saturate all Streaming Multiprocessors, verifying peak compute (TFLOPs), GDDR6 memory bus throughput, and Model FLOPs Utilization (MFU).
-
-```text
-========================================================
-       AXIOM HARDWARE BENCHMARK & KERNEL SATURATION      
-========================================================
-Hardware Device : NVIDIA GeForce RTX 4080 Laptop GPU
-Architecture    : sm_89 (Ada Lovelace)
-Memory Bus      : 192-bit | Peak Bandwidth: 432.0 GB/s
-Compute Engine  : 67.7 Peak Dense BF16 TFLOPs
-VRAM Footprint  : 11061 MB Free / 12281 MB Total
---------------------------------------------------------
-[BENCHMARK 1/2] Interactive Micro-Perceptron Inference (512 -> 4)
-[..] Warming up Tensor Cores (10 forward passes)...
-[..] Executing 100 Hardware-Timed Tensor Core Inferences...
-
-┌────────────────────────────────────────────────────────────────────────┐
-│  PROJECT AXIOM v1.0 • INFERENCE DISPATCH LATENCY [sm_89]               │
-├────────────────────────────────────────────────────────────────────────┤
-│  1. PREFILL LATENCY (TTFT)  :     0.1 ms                                │
-│  2. DECODE THROUGHPUT       :  9302.3 tok/s  ( 0.11 ms/tok)             │
-│  3. MEMORY BUS SATURATION   :   0.04 GB/s   (<0.1% of Peak)           │
-│  4. COMPUTE EFFICIENCY (MFU):   0.0% MFU   (Tensor Core L1-Resident)  │
-└────────────────────────────────────────────────────────────────────────┘
-
---------------------------------------------------------
-[BENCHMARK 2/2] CUTLASS EVT Kernel Saturation Sweep (M=128, N=4096, K=4096)
-[..] Allocating transformer-scale tensor buffers (34 MB VRAM footprint)...
-[..] Warming up all Ada Lovelace Streaming Multiprocessors...
-[..] Executing 50 Hardware-Timed Fused EVT Tensor Core Sweeps...
-
-┌────────────────────────────────────────────────────────────────────────┐
-│  PROJECT AXIOM v1.0 • TRANSFORMER KERNEL SATURATION [sm_89]            │
-├────────────────────────────────────────────────────────────────────────┤
-│  1. FUSED EVT SWEEP TIME    :    0.13 ms                                │
-│  2. SUSTAINED COMPUTE POWER :    33.6 TFLOPs (BF16 Dense)                 │
-│  3. MEMORY BUS SATURATION   :  278.9 GB/s   (64.5% of Peak)          │
-│  4. COMPUTE EFFICIENCY (MFU):  49.6% MFU   (Tensor Core Saturation)   │
-└────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 5. Compilation and Build Automation
-
-Project Axiom employs a dual-compiler toolchain combining **MinGW-w64 GCC** (for ISO C++23 host code) and **NVIDIA NVCC** (for CUDA device code).
-
-### Prerequisites
-1. **Operating System:** Windows 10 or Windows 11 (64-bit).
-2. **C++ Compiler:** MinGW-w64 `g++` 13.x or 14.x supporting `-std=c++23`.
-3. **CUDA Toolkit:** NVIDIA CUDA Toolkit 12.x (`nvcc`) targeting Ada Lovelace (`sm_89`).
-4. **Make Utility:** `mingw32-make` or GNU Make.
-
-### Build Targets in [`core/Makefile`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/Makefile)
+All binaries emit into **`core/build/`** (`app.exe`, `cuda_transfer.dll`, `axiom_core.dll`, `test.exe`, `test_loss.exe`, `test_forward_backward.exe`), anchored to the repository workspace:
 
 ```powershell
-# Navigate to the core source directory
-cd c:\Users\Omid\X\Code\PROJECT-AXIOM\core
+cd "c:\Users\Omid\My Work Place\Programming\PROJECT-AXIOM\core"
 
-# 1. Compile all binaries (CUDA DLL, app.exe, test.exe)
+# Build app.exe, cuda_transfer.dll, axiom_core.dll, test.exe, and test_loss.exe
 mingw32-make all
 
-# 2. Run the automated 429-test verification suite
-mingw32-make test
+# Execute test suites
+.\build\test.exe --test
+.\build\test_loss.exe
 
-# 3. Clean all build products, link libraries, and scratch artifacts
+# Clean intermediate build objects (preserves training checkpoints)
 mingw32-make clean
 ```
 
-### Clean Target Artifact Purge
-Executing `mingw32-make clean` performs a deep cleanup of the build workspace without touching persistent checkpoints (`weights.axiom`):
-* **Binaries & Libraries:** Purges `app.exe`, `test.exe`, `cuda_transfer.dll`, `cuda_transfer.lib`, and `cuda_transfer.exp`.
-* **Object Files & Compiler Outputs:** Purges all intermediate `*.o`, `*.obj`, `*.exp`, `*.lib`, and `*.tmp` files.
-* **Transient Test Artifacts:** Cleans up `test_*.exe`, `test_*.axiom`, and `corrupt_*.axiom` created during test runs.
-* **Database Caches:** Flushes generated `database/*.bin` token datasets so subsequent training sessions can re-ingest fresh data.
-
-### Build Pipeline Breakdown
-1. **`cuda_transfer.dll` Compilation (NVIDIA NVCC):**
-   ```powershell
-   nvcc -arch=sm_89 --std=c++17 -ccbin "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64" -I"$(CUDA_DIR)/include" -Ithird_party/cutlass/include --expt-relaxed-constexpr -Xcompiler "/Zc:preprocessor,/Zc:__cplusplus" -DBUILDING_CUDA_DLL -shared src/CUDA/gpu/*.cu src/CUDA/kernel/*.cu src/CUDA/util/*.cu -o cuda_transfer.dll
-   ```
-2. **`app.exe` Host Compilation (MinGW-w64 GCC):**
-   ```powershell
-   g++ -Wall -std=c++23 -Iinclude src/*.cpp test/*.cpp util/*.cpp cuda_transfer.dll -o app.exe -lpsapi
-   ```
-3. **`test.exe` Test Harness Compilation (MinGW-w64 GCC):**
-   ```powershell
-   g++ -Wall -std=c++23 -Iinclude src/*.cpp test/*.cpp util/*.cpp cuda_transfer.dll -o test.exe -lpsapi
-   ```
+- **Default Persistent Paths (Anchored to `core_dir`):** `core/training/{weights.axiom,vocab.axiom}`, `core/models/.gitkeep` (for `XIOM` v2 mmap files), `core/database/embedded_data.bin`, `core/asset_sample/`.

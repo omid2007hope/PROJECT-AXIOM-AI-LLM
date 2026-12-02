@@ -1,144 +1,72 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 01. Project Vision and Philosophy
+# Chapter 01 — Project Vision & Philosophy
 
-> _"An idiot admires complexity; a genius admires simplicity."_ — Terry A. Davis
-
----
-
-## 1. The Core Realization
-
-The modern artificial intelligence industry is enveloped in mystique and marketing rhetoric, but the underlying mathematical reality is stark and elegant:
-
-$$\mathbf{y} = f(\mathbf{W}\mathbf{x} + \mathbf{b})$$
-
-Artificial intelligence is not sentient magic. It is simply a structured topology of numeric parameters—weights and biases—iteratively adjusted through calculus to align with target data patterns. 
-
-If a neural network is fundamentally an engine that adapts its internal weights to match the statistical distributions of its inputs, two conclusions become undeniable:
-1. **The Quality of Data Dictates the Intelligence:** Feeding a model massive, uncurated internet sludge introduces corrupted feedback loops, bias amplification, and model collapse. Peak intelligence is achieved when models are trained on hand-curated, structured, and validated knowledge.
-2. **Software Abstractions are Strangling Modern Hardware:** The deep learning ecosystem has accepted hundreds of megabytes of framework bloat. High-level runtime interpreters, dynamic typing, and asynchronous garbage collection layers introduce CPU-side scheduling stalls and memory fragmentation that starve modern graphics processors.
-
-**Project Axiom** was created to challenge this paradigm. It is not a Python wrapper, an abstraction layer, or a binding library around PyTorch or TensorFlow. It is a ground-up, silicon-native multimodal artificial intelligence engine written directly in **ISO C++23** and **NVIDIA CUDA**.
+> **Updated as of 2nd December 2026.** Reflects the Byte-Level BPE (`0 <UNK>`), `2048D` / `1024`-context Causal SwiGLU transformer, `AXIOM_V2` checkpoint verification, and verified RTX 4080 training runs in [output.md](../output.md).
 
 ---
 
-## 2. Reclaiming Silicon Sovereignty: The Anti-Bloat Doctrine
+## 1. Why Project Axiom Exists
 
-Modern enterprise AI deployments suffer from systemic architectural inefficiencies:
+Modern AI tooling often conceals simple hardware mechanics beneath megabytes of Python abstractions, runtime JIT overhead, and opaque framework state. When latency spikes, VRAM fragments, or tokenizers silently drop unknown text into `<UNK>`, engineers frequently lack visibility below the framework boundary.
 
-### A. Non-Deterministic Garbage Collection
-Runtimes with automatic garbage collection (such as Python or Java) manage memory via periodic sweeping routines. During high-throughput training or low-latency real-time inference, the unpredictable execution of the garbage collector forces micro-stutters, dropping frame throughput and interrupting PCIe DMA streaming pipelines.
+**Project Axiom** takes the opposite path: **software built from scratch around silicon limits.**
 
-### B. Interpreter Scheduling Overhead
-In standard high-level frameworks, the host CPU thread takes longer to parse bytecode, evaluate object wrappers, and traverse driver dispatch shims than the GPU takes to execute a Tensor Core matrix multiplication. The hardware compute engines sit idle waiting for the host runtime to prepare the next instruction.
-
-### C. VRAM Heap Fragmentation
-Continual dynamic memory allocations (`malloc`, `cudaMalloc`) during forward and backward passes shatter the GPU's memory address space. Over hours of continuous execution, the memory space becomes fragmented with small, unusable gaps, resulting in premature **Out-Of-Memory (OOM)** failures even when total free VRAM is theoretically sufficient.
-
-### D. The Axiom Solution
-Axiom enforces direct, byte-level control over memory layouts:
-- **Zero Python Runtime Dependencies:** Axiom compiles into a standalone native Windows binary ([`core/app.exe`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/app.exe)) and a high-performance acceleration library ([`core/cuda_transfer.dll`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/cuda_transfer.dll)).
-- **Deterministic Static Memory Lifecycles:** Dynamic allocations are strictly prohibited inside the compute loop. Memory is pre-allocated upfront during initialization.
-- **Defensive Pointer Nullification:** Every allocation and deallocation strictly adheres to the Null-Guard $\rightarrow$ Free $\rightarrow$ Neutralize lifecycle:
-  ```cpp
-  if (gpu->d_context_window) {
-      cudaFree(gpu->d_context_window);
-      gpu->d_context_window = nullptr; // Dangling reference eradicated
-  }
-  ```
+1. **Zero Framework Runtime:** Written purely in standard **C++20** and **CUDA C++** (`sm_89` Ada Lovelace + CUTLASS v4.8.0 headers). No `PyTorch`, `libtorch`, `Transformers`, or external Python inference servers.
+2. **Every Byte Accounted For:** From `uint32_t` Byte-Level BPE token IDs on NVMe disk, through `16 MB` pinned write-combined host pools, across PCIe Gen4 DMA into `2048`-dimensional BF16/FP32 tensors in VRAM, every allocation and kernel launch is explicit.
+3. **Deterministic Reproducibility:** Given fixed seeds (`AXIOM_RANDOMIZER_SEED = 42`, `config::random_seed = 1337`), uniform Xavier/He initialization bounds (`±0.0011960399f`, i.e., `±sqrt(3 / 2097152)`), and locked checkpoints (`AXIOM_V2`), the engine executes bit-reproducible training and `Temp 0.00` greedy decoding across runs.
 
 ---
 
-## 3. The Single Dedicated Model Philosophy
+## 2. The Core Engineering Thesis: Eliminate PCIe & Vocabulary Bottlenecks
 
-Enterprise frameworks frequently introduce bloated model managers, dynamic architecture registries, and runtime model switching abstractions. Project Axiom rejects this architectural complexity in favor of **one dedicated, optimized neural model**.
+Two classic bottlenecks dominate local AI systems: moving massive floating-point activations across PCIe and losing corpus fidelity through brittle word splitting or mismatched vocabularies. Project Axiom solves both at the representation layer:
 
-```
-+-------------------------------------------------------------------+
-|                        PROJECT AXIOM                              |
-|                                                                   |
-|   +-----------------------------------------------------------+   |
-|   |                  END-USER WORKFLOW                        |   |
-|   |   • Zero-configuration native execution                   |   |
-|   |   • Instant local inference: .\app.exe --use              |   |
-|   |   • Loads pre-trained weights.axiom automatically         |   |
-|   |   • 100% offline, zero cloud calls, absolute privacy      |   |
-|   +-----------------------------------------------------------+   |
-|                                                                   |
-|   +-----------------------------------------------------------+   |
-|   |              DEVELOPER & CONTRIBUTOR WORKFLOW             |   |
-|   |   • Continuous training: .\app.exe --train [N]            |   |
-|   |   • Interactive training controls:                        |   |
-|   |       [S] Flush weights to disk atomically                |   |
-|   |       [R] Hard weight reset (re-break symmetry)           |   |
-|   |       [Q] Save and cleanly exit                           |   |
-|   |   • Automated verification: .\test.exe --test             |   |
-|   +-----------------------------------------------------------+   |
-+-------------------------------------------------------------------+
-```
+### A. 1024x PCIe Bandwidth Compression (`uint32_t` IDs In, `2048D` BF16 Out)
 
-### End-User Experience ("The Product")
-When compiled and distributed, Axiom operates as a finished, dedicated tool. The user does not need to configure Python virtual environments, install CUDA drivers manually, or navigate model selection menus. The user launches `app.exe --use`, interacts with the model in real time, and receives instant token predictions computed natively on local silicon.
+Rather than streaming pre-embedded float vectors from CPU RAM to GPU VRAM:
+- The host pipeline (`Parser` + `Optimizer`) streams **compact 4-byte `uint32_t` token IDs** (`AXIOM_CONTEXT_WINDOW = 1024` tokens $\Rightarrow$ **`4.00 KB`** per context window).
+- On the GPU side, the embedding kernel gathers `1024 x 2048 x 2 bytes (BF16)` = **`4,194,304 bytes (4.00 MB)`** (or `8.00 MB` in FP32) inside high-bandwidth VRAM.
+- On an RTX 4080 Laptop GPU (`369.3 GB/s` measured sustained VRAM bandwidth), expanding `4 KB` over PCIe into `4 MB` inside HBM/GDDR6 keeps Tensor Cores fed without starving on host-to-device memory copies.
 
-### Contributor & Researcher Experience ("The Engine")
-Open-source developers can fork the repository, feed specialized training datasets into `training_data.txt`, and run `app.exe --train 10000` to refine the model's weights. During training, keyboard shortcuts allow instantaneous parameter serialization (`[S]`) or a full hard weight reset (`[R]`) to re-randomize weights across VRAM in milliseconds without restarting the process.
+### B. Zero-`<UNK>` Multimodal Byte-Level BPE (`[0 .. 151,935]`)
+
+Earlier prototypes split text on whitespace and dropped unseen inflections into `<UNK>`. As of December 2, 2026:
+- Text tokens occupy `[772 .. 151,039]` inside the global `151,936`-slot vocabulary (`AXIOM_VOCAB_SIZE = 151936U`).
+- Slots `772..1027` permanently encode all **256 raw byte values (`0x00..0xFF`)**, guaranteeing **0 `<UNK>` tokens** across arbitrary ASCII, UTF-8 text, punctuation, mathematics, and source code.
+- Native **Byte-Level BPE (`BPE1`)** learns merges (`default_min_frequency = 3`, `default_token_budget = 16384` active slots by default) above `1028`, producing **100% lossless round-trip encode/decode**.
+- Multimodal tokens share the same integer space seamlessly: Visual `[4..259]`, Video `[260..515]`, Acoustic `[516..771]`, plus reserved chat/control slots (`<|endoftext|>=151643`, `<|im_start|>=151644`, `<|im_end|>=151645`).
 
 ---
 
-## 4. Curated Data vs. Cancerous Web Sludge
+## 3. Cryptographic & Structural Safety Guarantees
 
-The prevailing industry trend of scraping raw, unfiltered internet sludge for massive model pre-training has led to systemic data poisoning:
-- **Synthetic Feedback Loops:** Models trained on internet text increasingly absorb synthetic AI outputs generated by other models, accelerating model degradation and linguistic collapse.
-- **Spurious Correlations:** Massive datasets contain high volumes of noise, sarcasm, contradictory facts, and corrupted formatting, forcing networks to spend millions of parameters filtering garbage rather than learning core logic.
+Silent weight/tokenizer mismatches corrupt gradients or emit nonsense with zero warning. Project Axiom enforces hard structural contracts:
 
-Project Axiom advocates for **curated, intentional datasets**. 
-
-### The Hybrid Internet Crawler Workflow
-Axiom is engineered to run 100% local, offline, and air-gapped on consumer hardware. However, it incorporates an intentional data acquisition workflow:
-1. **Targeted Ingestion:** The machine connects to the internet to crawl curated, authoritative domain data (e.g., technical specifications, scientific literature, specialized documentation).
-2. **Offline Training:** The network ingests the parsed tokens via the streaming data loader, adapting its internal weight matrices.
-3. **Air-Gapped Operation:** The machine disconnects from the internet entirely, preserving total operational security, zero telemetry, and permanent local sovereignty over the resulting intelligence.
-
-### The Raw Compressed Byte Trap vs. Pure Semantic Payloads
-Reading raw compressed bytes directly into a neural tokenizer is an architectural trap. When an engine ingests raw `.pdf`, `.docx`, or `.mp4` binary streams without decompression, the neural network spends its parameter capacity trying to reverse-engineer the zlib/FlateDecode compression tables or container bitstream packing rather than learning the physics, linguistics, or visual geometries inside.
-
-Axiom enforces a strict separation: **File Formats $\ne$ Semantic Data**.
-* To learn physics from a PDF, the system must decompress and extract clean UTF-8 text and mathematical equations before tokenization.
-* To learn visual features from video, the system must decode the h.264 wrapper into raw RGB pixel arrays.
-* To learn acoustic phonemes, the system must strip RIFF/OGG container headers into raw PCM amplitudes.
-
-### The Dual Ingestion Workflow Architecture
-Axiom cleanly separates ingestion based on data origins:
-1. **Workflow 1 (File Path / Bulk Assets):** Compressed file formats require the full pipeline:
-   $$\text{Identifier (Magic Bytes)} \longrightarrow \text{Decompressor (Strip Wrapper)} \longrightarrow \text{Sanitizer} \longrightarrow \text{Tokenizer} \longrightarrow \text{Embedder}$$
-2. **Workflow 2 (Raw Manual CLI Input):** When an operator types or pastes text directly into the terminal, the semantic payload is already in pure UTF-8 format. The Identifier and Decompressor are completely bypassed:
-   $$\text{Raw String} \longrightarrow \text{Sanitizer (Lowercase \& Punctuation Strip)} \longrightarrow \text{Tokenizer} \longrightarrow \text{Embedder}$$
-
-Both workflows converge on the exact same unified, dense early-fusion codebook ($V = 65,536$) before hitting the VRAM embedding matrix.
-
-### Curing AI Amnesia: The Optimizer State
-A neural network with saved weights alone suffers from historical amnesia upon restart: it remembers *what* parameters were chosen, but loses the directional velocity and curvature experience of *how* it was learning. Axiom introduces persistent **Optimizer States** via `optimizer.axiom`:
-* **Momentum ($m_t$, Velocity):** Retains parameter trajectory across thousands of gradient updates.
-* **Variance ($v_t$, Volatility):** Tracks parameter friction and surface roughness to scale learning rates adaptively.
-When training resumes, loading `optimizer.axiom` restores full momentum instantaneously.
+- **64-bit FNV-1a Vocabulary Checksum (`AXIOM_V2`):** `AxiomWeightHeader` (`64 bytes`) embeds `uint64_t vocabulary_checksum` alongside layer geometry (`layers`, `dim`, `ffn`, `vocab_size`). Loading `weights.axiom` against an incompatible `vocab.axiom` fails fast with an explicit mismatch diagnostic and non-zero exit code rather than corrupting chat or resumed training.
+- **Hard Compile-Time Geometry Assertions:** [shared_params.h](../core/include/shared_params.h) validates `AXIOM_NUM_HEADS * AXIOM_HEAD_DIM == AXIOM_TOKEN_DIM` (`32 * 64 == 2048`), `AXIOM_NUM_HEADS % AXIOM_NUM_KV_HEADS == 0` (`4:1` GQA ratio), and `AXIOM_VOCAB_SIZE` boundaries at compile time via `static_assert`.
+- **Two-Stage Masked Cross-Entropy & Global L2 Clipping:** The loss kernel masks `<PAD>` (`0`) and `<UNK>` (`1`) targets cleanly, accumulates gradients over `16` micro-steps (`default_grad_accum = 16`), clips global gradient norms at `1.0f`, and updates FP32 master parameters with AdamW ($\beta_2 = 0.95$).
 
 ---
 
-## 5. Architectural Roadmap & Execution Workflows
+## 4. Operational Simplicity: One Engine, Four Modes
 
-Project Axiom supports two distinct engineering paradigms:
+Axiom compiles into standalone binaries (`app.exe`, `axiom_core.dll`, `cuda_transfer.dll`) controlled through either an interactive console menu (`[1] Chat`, `[2] Run Tests`, `[3] Telemetry HUD`, `[4] Bulk Training`, `[5] Exit`) or deterministic CLI flags:
 
-1. **Version 1.0 (Current Baseline):**
-   - **Form Factor:** Zero-overhead, pure native C++23 terminal executable ([`core/app.exe`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/app.exe)).
-   - **Guiding Rule:** Zero UI/UX overhead. Pure computation, instant terminal streaming, and deterministic command-line flags.
-   - **Ingestion:** Four-Stage Ingestion Pipeline with specialized decompressors (`decom_doc`, `decom_image`, `decom_audio`, `decom_video`), dense early-fusion codebook ($V=65,536$), unified text/number `main_dictionary`, and uncompressed semantic extraction.
-2. **Version 2.0 (Ecosystem Expansion & Frontier Horizons):**
-   - **Native GPU GUI:** Low-latency C++/DirectX/Dear ImGui diagnostic telemetry interface.
-   - **Web Interface:** High-performance local web server pairing the C++23 CUDA backend with a React, TypeScript, and Tailwind frontend for interactive multimodal exploration.
-   - **Output Codecs (The Compressor):** Inverting the ingestion pipeline during generation—mapping latent token predictions into structured UTF-8 text strings, raw RGB video buffers, and PCM audio files.
-   - **Sparse Mixture of Experts (MoE):** Partitioning monolithic parameter matrices into specialized Expert Blocks governed by a lightweight Router Network, activating only task-relevant parameters to maximize capacity while slashing compute latency.
+- **Chat & Sampling (`--chat`):** Restores `weights.axiom` + `vocab.axiom` (verifying `AXIOM_V2` checksums) and streams tokens via KV-cached `step_trained_transformer` (`Top-K = 40`, `Top-P = 0.9`, `Temp = 0.7`) at `247.9–330.7 tok/s`.
+- **Bulk Ingestion & Training (`--bulk [epochs]`):** Scans `core/asset_sample/` (or `--data`), builds Byte-Level BPE (`0 <UNK>`), partitions a 10-block stratified held-out validation set, writes a globally block-shuffled uint32 token ocean to `core/database/embedded_data.bin`, and trains via `ChunkRingBuffer<4>` at `16,905–17,309 tok/s`.
+- **Hardware Telemetry (`--benchmark`):** Runs a 3-stage diagnostic sweep (TTFT / decode latency, BFC arena memory bandwidth, and CUTLASS `64x64x32` Tensor Core compute throughput — hitting `61.6 TFLOPs` / `91.0%` MFU on an RTX 4080 Laptop GPU).
+- **Verification (`--test`):** Executes all `600` core tests across `11` suites (`test.exe --test`), paired with `test_loss.exe` (`4/4` numerical & analytical Jacobian parity tests).
 
-By adhering strictly to Terry Davis's principle of simplicity, Project Axiom demonstrates that high-performance artificial intelligence does not require massive cloud clusters or convoluted software stacks—it requires clean mathematics, precise memory logistics, and direct mastery over the silicon.
+---
+
+## 5. Philosophy on Current Status vs. Future Scaling (December 2, 2026)
+
+Project Axiom distinguishes clearly between **production-verified active paths** and **modularized scaling blocks**:
+- **Verified Active Path:** Byte-Level BPE ingestion, 4-layer Causal SwiGLU + tied LM head training (`Loss 2.6679`, `Val 3.0041` on Dec 2, 2026), `XIOM` v2 24-layer GQA memory-mapped inference loader, and `600/600` + `4/4` test coverage.
+- **Built & Tested Modules Ready for Training Integration:** PagedAttention COW KV allocator (`PagedBlockManager`), Sparse Top-2 MoE (`moe_router.cu`), CUDA Graph capture (`cuda_graph_capture.cu`), and ATen-style `Tensor`/`AutogradTape` primitives ([tensor.hpp](../core/include/tensor.hpp)).
+
+Every figure and mechanism documented across Chapters `02` through `12` maps directly to audited files under [core/](../core/).

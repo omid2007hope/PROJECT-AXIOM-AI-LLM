@@ -1,112 +1,61 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 09. Verification and Test Suite
+# Chapter 09 — Verification & Test Suite
 
-In mission-critical systems engineering, unverified code is broken code. Because Project Axiom controls raw GPU pointers, asynchronous PCIe DMA channels, lock-free ring buffers, and low-level binary disk serialization, an exhaustive verification suite is required to guarantee memory safety, numerical correctness, and corruption resistance.
-
-This document details the **429 automated verification tests across 11 test suites** implemented in [`core/test/`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/test/).
+> **Updated as of 2nd December 2026.** Synchronized with exact verified counts from `core/build/test.exe --test` (**`600 / 600`** across 11 suites), `core/build/test_loss.exe` (**`4 / 4`** analytical gradient & FP64 cross-entropy checks), and `test_forward_backward.exe` in [core/Makefile](../core/Makefile).
 
 ---
 
-## 1. Test Suite Summary and Forensic Results
+## 1. Suite Scorecard (`600 / 600` + `4 / 4` Verified)
 
-```
-================================================================================
-          PROJECT AXIOM AUTOMATED VERIFICATION SUITE: 429 / 429 PASSING         
-================================================================================
- [SUITE 1]  Path Resolution & Directory Invariants       :   5 /   5 PASSED [OK]
- [SUITE 2]  Binary Asset Stream & Descriptors            :   6 /   6 PASSED [OK]
- [SUITE 3]  Embedding Tables & Size Derivation           :  16 /  16 PASSED [OK]
- [SUITE 4]  Tokenization, Modality & Vocabulary Sync     :  40 /  40 PASSED [OK]
- [SUITE 5]  Optimizer, DMA Conveyor & Lock-Free SPSC     :  49 /  49 PASSED [OK]
- [SUITE 6]  CUDA DMA, BFC Allocator & Non-Blocking Loss  :  57 /  57 PASSED [OK]
- [SUITE 7]  Transfer Layer Master Weight Roundtrips      :   7 /   7 PASSED [OK]
- [SUITE 8]  AI Engine, CUTLASS, CUDA Graphs, ATen & MoE : 105 / 105 PASSED [OK]
- [SUITE 9]  Platinum Inference, Sampling & PagedAttention:  78 /  78 PASSED [OK]
- [SUITE 10] Identifier & Magic Byte Switchboard          :  32 /  32 PASSED [OK]
- [SUITE 11] Multimodal Decompressors & Output Codecs     :  34 /  34 PASSED [OK]
-================================================================================
- FINAL VERDICT: 429 / 429 TESTS PASSED (100% GREEN, ZERO MEMORY LEAKS)
-================================================================================
-```
+### Primary Automated Test Runner (`.\core\build\test.exe --test`)
+
+| Suite | Module | Verified Passing | Scope Verified |
+| :--- | :--- | :--- | :--- |
+| **Suite 1** | `test_path` | **`5 / 5`** | `core_dir`-anchored `training/`, `models/`, `database/`, and `asset_sample/` resolution |
+| **Suite 2** | `test_ifstream` | **`6 / 6`** | Binary file stream sizes, bounds, and error recovery |
+| **Suite 3** | `test_embeddings` | **`18 / 18`** | `151,936 x 2048` BF16/FP32 embedding dimensions, byte derivation, and determinism |
+| **Suite 4** | `test_tokenization` | **`63 / 63`** | Byte-Level BPE (`772..1027` bytes + `1028+` merges, `0 <UNK>`), `[4..771]` media slots, `AXVK` + `BPE1`, 64-bit checksum |
+| **Suite 5** | `test_optimizer` | **`86 / 86`** | `Portion` I/O, `ChunkRingBuffer<4>`, `LockFreeSPSCRingBuffer`, `token_seam_carry` |
+| **Suite 6** | `test_cuda_transfer` | **`59 / 59`** | `pinned_alloc`, `pinned_alloc_readback`, stream-event-deferred `CachingAllocator` BFC arena, zero VRAM leak |
+| **Suite 7** | `test_transfer` | **`7 / 7`** | Host-to-device and device-to-host master parameter transfers |
+| **Suite 8** | `test_ai` | **`160 / 160`** | `AXIOM_V2` / `TXF3` persistence & checksum rejection, CUTLASS EVT, RoPE, SwiGLU, `moe_router.cu`, `cuda_graph_capture.cu`, `Tensor`/`AutogradTape` |
+| **Suite 9** | `test_inference` | **`86 / 86`** | KV-cached `step_trained_transformer`, Temp/Top-K/Top-P sampling, `PagedBlockManager` (`2048 x 16` COW blocks) |
+| **Suite 10** | `test_identifier` | **`36 / 36`** | Deterministic temporary-fixture modal scan (`recursive = true` & `recursive = false`) + magic-byte classification |
+| **Suite 11** | `test_decompressor` | **`74 / 74`** | Text/PDF/image/audio extraction, `CompressImage` (`.bmp`), `CompressAudio` (`.wav`), null/double-free guards |
+| **TOTAL** | **`test.exe --test`** | **`600 / 600`** | **100% Pass Across All 11 Suites** |
 
 ---
 
-## 2. Detailed Breakdown of the 11 Test Suites
+## 2. Analytical Loss & Gradient Suite (`.\core\build\test_loss.exe`: `4 / 4`)
 
-### Suite 1: Path Resolution & Environment Invariants (`test_path.cpp` — 5 Tests)
-- **Objective:** Verify filesystem path resolution, model directory creation, and asset directory discovery.
+Independent mathematical verification binary ([core/Makefile](../core/Makefile)):
 
-### Suite 2: Binary Asset Streams (`test_ifstream.cpp` — 6 Tests)
-- **Objective:** Validate zero-syscall binary file streams and payload size measurements across raw multimodal files.
+| Check | Description | Verified Threshold / Outcome |
+| :--- | :--- | :--- |
+| **1. Differential Loss** | Finite-perturbation sensitivity check over active causal step | **PASS** |
+| **2. SwiGLU Analytical Jacobian** | Analytical CUDA `swiglu.cu` backward vs. centered numerical derivatives | **PASS** (Error **`< 3.1e-7`**) |
+| **3. Multi-Step Telemetry** | Multi-iteration accumulation, norm clipping, and parameter updates | **PASS** |
+| **4. FP64 Cross-Entropy Parity & Masking** | CUDA FP32 tiled cross-entropy forward/backward vs. FP64 reference + `<PAD>`/`<UNK>` mask | **PASS** |
 
-### Suite 3: Deterministic Embedding Tables (`test_embeddings.cpp` — 16 Tests)
-- **Objective:** Prove deterministic initialization and exact byte sizing for VRAM `__nv_bfloat16` and master FP32 tables ($65,536 \times 32$).
-
-### Suite 4: Tokenization & Modality Mapping (`test_tokenization.cpp` — 40 Tests)
-- **Objective:** Verify partition boundaries: Special `[0..3]`, Text/Numbers `[4..64,511]`, Visual `[64,512..64,767]`, Acoustic `[64,768..65,023]`.
-- Tests bulk directory ingestion, vocabulary serialization, frequency filtering ($\text{count} \ge 3$), and safe `vocab::UNK` routing.
-
-### Suite 5: Optimizer Logistics & Lock-Free Ring Buffer (`test_optimizer.cpp` — 49 Tests)
-- **Objective:** Validate 4-tier streaming logistics, Seam carry-forward, lock-free Single-Producer Single-Consumer (SPSC) ring buffer, and background disk prefetcher.
-
-### Suite 6: CUDA DMA Transfers & Production VRAM Management (`test_cuda_transfer.cpp` — 57 Tests)
-- **Objective:** Verify `cudaHostAllocWriteCombined` transfers, Best-Fit with Coalescing (BFC) caching allocator, stream memory pools, and non-blocking loss telemetry via `cudaEventQuery`.
-
-### Suite 7: Transfer Layer Master Weight Roundtrips (`test_transfer.cpp` — 7 Tests)
-- **Objective:** Verify high-precision host-to-device and device-to-host weight persistence roundtrips.
-
-### Suite 8: AI Engine, Transformers, CUDA Graphs, ATen & MoE (`test_ai.cpp` — 105 Tests)
-- **Objective:** Complete neural compute validation:
-  - Batched CUTLASS v4.8.0 Tensor Core GEMMs ($Q, K, V$ projections).
-  - Fused causal Scaled Dot-Product Attention (SDPA) with upper-triangular masking.
-  - Pre-Norm residual streams and SwiGLU FFN ($\text{Swish}(x W_{\text{gate}}) \odot x W_{\text{up}}) W_{\text{down}}$.
-  - Multi-step monotonic loss reduction ($13.0 \to 8.5$).
-  - Zero-overhead static hardware DAG capture via CUDA Graphs ($12.9\text{ }\mu\text{s}$ launch latency).
-  - Modular C++ ATen Dispatcher and reverse-mode autograd tape (100% analytical gradient parity, max diff $0.0$).
-  - Sparse Mixture of Experts (MoE) with Top-2 router gating and balanced token distribution across 8 discrete experts.
-
-### Suite 9: Platinum Inference & PagedAttention KV-Cache (`test_inference.cpp` — 78 Tests)
-- **Objective:** Validate autoregressive generation loops, temperature scaling, Top-K, Top-P (nucleus) sampling, deterministic seed repeatability, and PagedAttention 16-token physical page pool with Copy-On-Write (COW) prefix sharing and zero memory fragmentation.
-
-### Suite 10: Identifier & Format Switchboard (`test_identifier.cpp` — 32 Tests)
-- **Objective:** Verify magic-byte sniffing (PDF `%PDF`, PNG `\x89PNG`, WAV `RIFF..WAVE`, MP4 `ftyp`, MKV `\x1A\x45\xDF\xA3`) and directory indexing over 3,000+ assets.
-
-### Suite 11: Multimodal Decompressors & Output Codecs (`test_decompressor.cpp` — 34 Tests)
-- **Objective:** Verify full-duplex multimodal pipelines:
-  - Decompression of TXT, MD, PDF (`BT..ET` text operators), DOCX (`<w:t>` tags), BMP, WAV.
-  - Generative synthesis: `CompressImage` (tokens to 24-bit uncompressed `.bmp` containers) and `CompressAudio` (tokens to 16-bit linear PCM `.wav` containers).
-  - Bit-for-bit roundtrip identity: decoded pixel bytes and PCM waveform samples achieve 100% bit-accurate reconstruction.
-  - Deallocating `nullptr` evaluates to a safe no-op.
-  - Calling deallocation twice on the same pointer does not trigger a double-free crash because the pointer is neutralized to `nullptr` on the first call.
-  - State structs reset pointers to `nullptr` upon destructor completion.
-  - Host RAM vectors clear capacity cleanly.
-
-### Suite 9: Zero-Cloud Stress Testing & VRAM Leak Proof (20 Tests)
-- **Objective:** Stress-test the engine over hundreds of iterations to verify zero VRAM leakage.
-- **Validations:**
-  - Ingests 500+ simulated context window portions sequentially.
-  - Measures total free VRAM before, during, and after execution using `cudaMemGetInfo()`.
-  - Verified: **Free VRAM variance is exactly 0 bytes** over extended runtime.
-  - Total offline compliance: Zero network socket handles opened; all execution remains 100% local.
+- Additional CUDA isolation target: `test_forward_backward.exe` validates end-to-end transformer forward and backward kernel passes cleanly in isolation.
 
 ---
 
-## 3. Executing the Test Suite
-
-To run the complete automated suite:
+## 3. Running Verification & Integrity Checks
 
 ```powershell
-# From project root
-.\core\test.exe --test
-```
+cd "c:\Users\Omid\My Work Place\Programming\PROJECT-AXIOM"
 
-Or via Makefile:
-```powershell
-cd c:\Users\Omid\X\Code\PROJECT-AXIOM\core
-mingw32-make test
+# 1. Core 11-suite runner (600 tests)
+.\core\build\test.exe --test
+
+# 2. Analytical gradient & cross-entropy parity (4 tests)
+.\core\build\test_loss.exe
+
+# 3. Runtime AXIOM_V2 vocab checksum enforcement check:
+#    Matching vocab + weights -> exit 0; mismatched pair -> explicit error & exit 1
 ```
-All test assertions are evaluated with strict return code enforcement. Any single failure exits with a non-zero exit code, providing automated CI/CD safety.

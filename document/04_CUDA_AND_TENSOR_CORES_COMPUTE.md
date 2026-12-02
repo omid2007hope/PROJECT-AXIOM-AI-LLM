@@ -1,233 +1,82 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 04. CUDA and Tensor Cores Compute
+# Chapter 04 — CUDA & Tensor Cores Compute
 
-Graphics processing units derive their computational power not from raw single-thread clock speed, but from massive, highly organized parallelism. To harness this silicon, software must be structured around the physical execution topology of NVIDIA hardware and the specialized matrix multiplication pipelines of **Tensor Cores**.
-
-This document details the CUDA execution model, warp scheduling mechanics, and the implementation of **NVIDIA CUTLASS v4.8.0** with **Epilogue Visitor Trees (EVT)**.
+> **Updated as of 2nd December 2026.** Documents Project Axiom's NVIDIA Ada Lovelace (`sm_89`) compute kernels in [core/src/CUDA/kernel/](../core/src/CUDA/kernel/), CUTLASS v4.8.0 `64x64x32` EVT matrix engines, and live RTX 4080 Tensor Core telemetry from [output.md](../output.md).
 
 ---
 
-## 1. The CUDA Software-to-Hardware Execution Hierarchy
+## 1. Massive Thread Parallelism Without Python Dispatch Overhead
 
-A CUDA program organizes work through a multi-tiered hierarchy that maps directly onto physical silicon components:
+Single-stream CPUs are built for sequential branching; modern transformers are dominated by dense matrix-matrix contractions (`GEMM`), elementwise nonlinear activations, and causal attention reductions over thousands of dimensions simultaneously.
 
-| Software Abstraction | Physical Hardware Unit | Hardware Scope & Resources |
+![CUDA Execution Hierarchy: Grids, Blocks, and Threads](./ref/cuda_execution_hierarchy_grids_blocks_threads.png)
+
+Project Axiom compiles custom CUDA C++ directly into `cuda_transfer.dll` (`sm_89`) using zero runtime JIT wrappers:
+- Every kernel reads compile-time geometry invariants from [shared_params.h](../core/include/shared_params.h) (`AXIOM_TOKEN_DIM = 2048`, `AXIOM_NUM_HEADS = 32`, `AXIOM_NUM_KV_HEADS = 8`, `AXIOM_HEAD_DIM = 64`, `AXIOM_FFN_DIM = 6144`, `AXIOM_CONTEXT_WINDOW = 1024`).
+- Shared GPU runtime definitions and allocator state live in [gpu_types.cuh](../core/src/CUDA/util/gpu_types.cuh) and [caching_allocator.cu](../core/src/CUDA/util/caching_allocator.cu).
+
+![Thread Blocks to Streaming Multiprocessor Scheduling](./ref/thread_blocks_to_sm_scheduling.png)
+
+---
+
+## 2. Kernel Inventory (`core/src/CUDA/kernel/`)
+
+| Kernel Module | Architectural Role & Verified Implementation Details | Status (Dec 2, 2026) |
 | :--- | :--- | :--- |
-| **Thread** | **CUDA Core / ALU** | Executes a single instruction stream on private registers. |
-| **Warp (32 Threads)** | **SM Sub-Partition** | Executes instructions in strict lockstep (SIMD / SIMT). |
-| **Thread Block** | **Streaming Multiprocessor (SM)** | Shares L1 Cache, Shared Memory (SRAM), and barrier synchronization (`__syncthreads()`). |
-| **Grid** | **Entire Graphics Processor (GPU)** | Global execution domain spanning all available SMs on the chip. |
-
-```
-+-----------------------------------------------------------------------------------------+
-|                                    CUDA GRID (Device Scope)                             |
-|                                                                                         |
-|  +----------------------------------+          +----------------------------------+     |
-|  |       THREAD BLOCK (SM Scope)    |          |       THREAD BLOCK (SM Scope)    |     |
-|  |  +----------------------------+  |          |  +----------------------------+  |     |
-|  |  |   WARP 0 (32 Threads Lockstep) |  |   ...    |  |   WARP 0 (32 Threads Lockstep) |  |     |
-|  |  +----------------------------+  |          |  +----------------------------+  |     |
-|  |  |   WARP 1 (32 Threads Lockstep) |  |          |  |   WARP 1 (32 Threads Lockstep) |  |     |
-|  |  +----------------------------+  |          |  +----------------------------+  |     |
-|  |  [Shared Memory / L1 Cache]       |          |  [Shared Memory / L1 Cache]       |     |
-|  +----------------------------------+          +----------------------------------+     |
-+-----------------------------------------------------------------------------------------+
-```
-
-### The Warp Unit (32 Threads)
-Hardware schedulers inside each SM sub-partition dispatch instructions in discrete groups of exactly **32 threads called Warps**. All 32 threads in a warp execute the identical instruction at the exact same clock cycle. 
-- Thread Block dimensions must always be configured as multiples of 32 (e.g., 128, 256, 512).
-- Non-aligned thread counts leave hardware execution lanes masked off (wasted execution cycles).
-
-### Warp Scheduling and 100% SM Occupancy
-When a warp executes a global VRAM load, it pauses for hundreds of clock cycles waiting for data to arrive across the memory bus. If the SM has sufficient **Active Warps** resident on silicon (high SM occupancy), the hardware warp scheduler instantly switches execution to another ready warp in zero clock cycles. 
-
-Maintaining high occupancy allows the GPU to hide memory latency behind concurrent computation, unlocking peak TFLOP throughput.
+| [forward_pass.cu](../core/src/CUDA/kernel/forward_pass.cu) | Causal attention, `2048D` embedding gather from `uint32_t` IDs, CUTLASS `64x64x32` EVT BF16/FP32 Tensor Core GEMMs, tied LM projection | **Active Training & Chat** |
+| [backward_pass.cu](../core/src/CUDA/kernel/backward_pass.cu) | FP32 Tiled Cross-Entropy forward/backward (`<PAD>`/`<UNK>` masking), two-pass global L2 norm clip (`1.0f`), FP32 master AdamW ($\beta_2=0.95$) | **Active Training** |
+| [rmsnorm.cu](../core/src/CUDA/kernel/rmsnorm.cu) | Root-Mean-Square normalization forward/backward (`AXIOM_NORM_EPSILON = 1e-6f`) with learnable zero-decay per-dimension `gamma` | **Active Training & Chat** |
+| [rope.cu](../core/src/CUDA/kernel/rope.cu) | Rotary Position Embeddings over `AXIOM_HEAD_DIM = 64` using long-context base `AXIOM_ROPE_THETA = 1000000.0f` | **Active Training & Chat** |
+| [swiglu.cu](../core/src/CUDA/kernel/swiglu.cu) | Fused SwiGLU gated activation & analytical Jacobian (`< 3.1e-7` error verified in `test_loss.exe`) over `AXIOM_FFN_DIM = 6144` | **Active Training & Chat** |
+| [paged_gqa.cu](../core/src/CUDA/kernel/paged_gqa.cu) | 4:1 Grouped-Query Attention (`32` Q / `8` KV) backed by [paged_cache.hpp](../core/include/paged_cache.hpp) (`2048 x 16 = 32,768` tokens, COW blocks) | **Verified Unit / Modularized** |
+| [moe_router.cu](../core/src/CUDA/kernel/moe_router.cu) | Top-2 Sparse Mixture-of-Experts (`config::default_num_experts = 8`) using `1024`-thread shared-memory histogram tiling | **Verified Unit / Modularized** |
+| [cuda_graph_capture.cu](../core/src/CUDA/kernel/cuda_graph_capture.cu) | Single-graph capture & replay driven by device-scalar step/position state to eliminate host kernel-launch overhead | **Verified Unit / Modularized** |
 
 ---
 
-## 2. The Tensor Core Paradigm: Ada Lovelace (`sm_89`)
+## 3. CUTLASS v4.8.0 `64x64x32` Tensor Core EVT GEMMs
 
-Standard CUDA cores perform one floating-point multiply-accumulate ($a \times b + c$) per instruction per cycle. In contrast, NVIDIA **Tensor Cores** are dedicated hardware matrix accelerators built directly into the Streaming Multiprocessor.
-
-```
-       Matrix A               Matrix B
-    [ m16 x k16 ]    x     [ k16 x n8 ]
-         \                     /
-          \                   /
-           ▼                 ▼
-     +------------------------------+
-     |   HARDWARE TENSOR CORE ALU   |  ---> Executes in a single instruction:
-     |   mma.sync.aligned.m16n8k16  |       D = A * B + C
-     +------------------------------+
-                   │
-                   ▼
-               Matrix D
-             [ m16 x n8 ]
-```
-
-### Hardware Instruction: `mma.sync`
-On the NVIDIA Ada Lovelace architecture (Compute Capability `sm_89`, GeForce RTX 40-series), 4th-generation Tensor Cores execute low-level PTX matrix instructions such as `mma.sync.aligned.m16n8k16`:
-- Simultaneously multiplies a $16 \times 16$ matrix of 16-bit floating-point values by a $16 \times 8$ matrix.
-- Accumulates the product into single-precision 32-bit registers.
-- Delivers up to **5x the throughput** of legacy FP32 CUDA cores.
+Linear projections inside Attention (`Q`, `K`, `V`, `O`) and SwiGLU (`Gate`, `Up`, `Down`) represent the vast majority of compute FLOPs:
+- Axiom integrates **CUTLASS v4.8.0** headers cleanly using **`64x64x32`** Tensor Core threadblock tiles paired with **Epilogue Visitor Trees (`EVT`)**.
+- Fusing scaling/bias/residual epilogues inside registers before committing outputs back to GDDR6 avoids extra intermediate global memory round-trips.
+- **Stage 3 Telemetry Benchmark (`app.exe --benchmark` on RTX 4080 Laptop GPU):**
+  - **Sustained Compute:** **`61.6 TFLOPs`** (**`91.0%` Model FLOPs Utilization / MFU** against card Tensor Core peak).
+  - **Sweep Latency:** **`1.12 ms`**.
 
 ---
 
-## 3. NVIDIA CUTLASS v4.8.0 Integration
+## 4. Long-Context Mechanics: RMSNorm, RoPE, Fused Causal SDPA & SwiGLU
 
-Writing raw CUDA kernels with nested loops will cause the compiler (`nvcc`) to target standard scalar CUDA cores, utilizing less than 5% of the RTX 4080's compute potential.
-
-Project Axiom integrates **NVIDIA CUTLASS v4.8.0**—a high-performance header-only C++ template library that instantiates optimized Tensor Core GEMM pipelines:
-
-```cpp
-#include "cutlass/gemm/device/gemm.h"
-#include "cutlass/bfloat16.h"
-
-// Define CUTLASS GEMM configuration targeting sm_89
-using ElementInputA = cutlass::bfloat16_t;
-using ElementInputB = cutlass::bfloat16_t;
-using ElementOutput = cutlass::bfloat16_t;
-using ElementAccumulator = float; // FP32 accumulation prevents underflow
-
-using Gemm = cutlass::gemm::device::Gemm<
-    ElementInputA, cutlass::layout::RowMajor,
-    ElementInputB, cutlass::layout::RowMajor,
-    ElementOutput, cutlass::layout::RowMajor,
-    ElementAccumulator,
-    cutlass::arch::OpClassTensorOp,
-    cutlass::arch::Sm89
->;
-```
-
-### Key Architectural Advantages
-1. **Brain Float Precision (`bfloat16`):** Matches the 8-bit dynamic range of IEEE FP32 while reducing memory footprint to 16 bits, preventing gradient explosion or underflow.
-2. **Double-Buffered Shared Memory Tiling:** CUTLASS tiles matrices into SM shared memory (SRAM), loading the next tile asynchronously using hardware asynchronous copy (`cp.async`) instructions while Tensor Cores multiply the current tile.
-3. **Hardware Alignment:** Guarantees 128-bit coalesced memory reads from global VRAM.
+1. **RMSNorm (`rmsnorm.cu`):** Normalizes activations over `2048D` without mean-centering overhead, stabilizing gradient norms (`|G| 0.66–0.81`) and holding dead neurons to `0.0%–0.1%` across `32,000+` training steps. Per-dimension `gamma` parameters receive gradients but bypass AdamW weight decay.
+2. **RoPE (`rope.cu`):** Applies rotary frequency encodings directly in register space (`AXIOM_HEAD_DIM = 64`, $\theta = 10^6$), enabling smooth positional extrapolation across the `1,024`-token training context and `32,768`-token paged KV capacity.
+3. **SwiGLU (`swiglu.cu`):** Projects `2048 -> 6144` via paired Gate and Up transforms (`SiLU(Gate) * Up -> Down 2048`). Analytical backward derivatives match centered finite-difference perturbations within **`< 3.1e-7`** in `test_loss.exe`.
+4. **Tiled FP32 Cross-Entropy & Logit Reduction:** Computes softmax log-sum-exp normalization in numerically stable FP32 tiles across `AXIOM_VOCAB_SIZE = 151,936`, cleanly zeroing `<PAD>` (`0`) and `<UNK>` (`1`) contributions.
 
 ---
 
-## 4. Epilogue Visitor Trees (EVT): Fused Kernel Execution
+## 5. Modularized Scaling Kernels (`PagedGQA`, `MoE`, `CUDA Graphs`, `ATen Tensor`)
 
-The forward pass of a neural network layer computes linear matrix multiplication followed by bias addition and epilogue operations:
+To keep the core engine ready for `24`-layer and `3B` scaling without cluttering the active 4-layer dense training loop, four major subsystems live cleanly alongside the main pipeline and are validated in `test.exe` (`600/600`):
+- **PagedAttention COW (`paged_gqa.cu`, `paged_cache.hpp`):** `PagedBlockManager` partitions KV storage into `2,048` blocks of `16` tokens (`32,768` max context) with Copy-on-Write page sharing for beam search or shared system prompts.
+- **Sparse Top-2 MoE (`moe_router.cu`):** Employs `1024`-thread shared-memory histogram tiling across `8` experts (`config::default_num_experts = 8`) to avoid slow global atomics during token-to-expert routing.
+- **CUDA Graphs (`cuda_graph_capture.cu`):** Captures recurring decode/forward sequences into reusable device graphs parameterized via device-resident scalars.
+- **ATen-Style Autograd Primitives (`tensor.hpp`):** `Tensor` and `AutogradTape` provide dynamic graph recording tests verified inside `test_ai` (`160/160`).
 
-$$\mathbf{y} = \mathbf{W}\mathbf{x} + \mathbf{b}$$
-
-### The Traditional Multi-Kernel Bottleneck
-In naive frameworks, this requires multiple separate CUDA kernel dispatches:
-1. **Kernel 1 (GEMM):** $\mathbf{Z} = \mathbf{W}\mathbf{x}$ $\rightarrow$ Writes intermediate matrix $\mathbf{Z}$ to global VRAM.
-2. **Kernel 2 (Bias Addition):** $\mathbf{Z}' = \mathbf{Z} + \mathbf{b}$ $\rightarrow$ Reads $\mathbf{Z}$ from VRAM, adds $\mathbf{b}$, writes $\mathbf{Z}'$ to VRAM.
-3. **Kernel 3 (Activation/Store):** Writes $\mathbf{y}$ to VRAM.
-
-Because global VRAM access requires 200–400 clock cycles, this naive pipeline wastes 80% of execution time continuously transferring intermediate data back and forth across the memory bus.
-
-### The Axiom Linear EVT Solution (Eliminating Dying ReLU)
-Axiom leverages CUTLASS **Epilogue Visitor Trees (EVT)** to fuse the entire operation into a single hardware pass:
-
-```
-+-----------------------------------------------------------------------------------+
-|                        FUSED CUTLASS EVT KERNEL EXECUTION                         |
-|                                                                                   |
-|  +--------------------+                                                           |
-|  | GEMM Multiplication|                                                           |
-|  |   (Tensor Cores)   |                                                           |
-|  +--------------------+                                                           |
-|           │                                                                       |
-|           ▼ [Accumulator Registers]                                               |
-|  +--------------------+                                                           |
-|  |   Bias Addition    | ===> Executed directly within register space!             |
-|  |     (in SRAM)      |                                                           |
-|  +--------------------+                                                           |
-|           │                                                                       |
-|           ▼ [Shared Memory]                                                       |
-|  +--------------------+                                                           |
-|  | Linear / Identity  | ===> Direct un-gated linear store epilogue                |
-|  |   Store Epilogue   |      (Allows full signed coordinate space [-1.0, +1.0])    |
-|  +--------------------+                                                           |
-|           │                                                                       |
-|           ▼                                                                       |
-|  +--------------------+                                                           |
-|  | Write Final Output | ===> SINGLE write to global VRAM.                         |
-|  |  to Device VRAM    |      (Zero intermediate memory round-trips!)              |
-|  +--------------------+                                                           |
-+-----------------------------------------------------------------------------------+
-```
-
-By performing bias addition inside accumulator registers and shared memory while data is already hot on the chip, EVT completely eliminates intermediate global memory round-trips. Furthermore, by adopting a linear store epilogue rather than a hard ReLU gate, Axiom prevents Dying ReLU deadlocks on signed continuous regression targets.
+![CUDA SM Occupancy Calculator](./ref/cuda_sm_occupancy_calculator.png)
 
 ---
 
-## 5. Branchless Embedding Gather Kernel
+## 6. Measured End-to-End Inference & Training Throughput (`output.md`)
 
-To support the learnable VRAM embedding matrix without CPU-side float overhead, Axiom implements a fast CUDA gather kernel:
-
-```cpp
-__global__ void gather_embeddings_kernel(
-    const uint32_t* __restrict__ d_tokens,
-    const __nv_bfloat16* __restrict__ d_embedding_table,
-    __nv_bfloat16* __restrict__ d_context_window,
-    int num_tokens,
-    int embedding_dim)
-{
-    int idx = blockIdx.x * blockDim.x + threadIdx.x;
-    int total_elements = num_tokens * embedding_dim;
-    if (idx < total_elements) {
-        int token_pos = idx / embedding_dim;
-        int dim_idx = idx % embedding_dim;
-        uint32_t token_id = d_tokens[token_pos];
-        d_context_window[idx] = d_embedding_table[token_id * embedding_dim + dim_idx];
-    }
-}
-```
-
-### Hardware Efficiency Highlights
-- **Zero Warp Divergence:** All threads in a warp follow identical linear index math.
-- **Coalesced Global Memory Reads:** Adjacent threads read consecutive dimension slots along memory lines, saturating the GPU L2 cache line width.
-- **Latency Hiding:** Executed in the compute stream immediately preceding the CUTLASS GEMM kernel.
-
----
-
-## 6. Sparse Mixture of Experts (MoE) & Top-2 Hardware Dispatch
-
-In dense neural networks, every token is multiplied against every parameter in the model—including weights specialized for audio when the input is purely text.
-
-Project Axiom implements **Sparse Mixture of Experts (MoE)** ([`core/src/CUDA/kernel/forward_pass.cu`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu)):
-1. **Contiguous Expert Stacks:** Dense SwiGLU FFN weight matrices are partitioned into $N = 8$ discrete expert weight stacks laid out contiguously in device VRAM.
-2. **Top-2 Gating Router (`top2_router_kernel`):** A softmax gating network computes routing logits:
-   $$G(x) = \text{TopK}(\text{Softmax}(x W_g), k=2)$$
-3. **Selective Hardware Dispatch (`moe_top2_dispatch_kernel`):** Dispatches tokens exclusively to the top-2 chosen experts; idle experts consume zero FLOPs on silicon.
-4. **Load Balancing Verification:** Verified in `test_ai.cpp` with zero dead experts across diverse batches.
-
----
-
-## 7. Fused Attention, Batched GEMMs & CUDA Graphs
-
-To eliminate memory-bound bottlenecks and driver launch overheads:
-1. **Fused Causal SDPA Kernel:** Implements FlashAttention-style causal attention with shared memory tiling and online softmax scaling:
-   $$\text{Attention}(Q, K, V) = \text{Softmax}\left(\frac{Q K^T}{\sqrt{d_{\text{head}}}} + M\right) V$$
-   Causal mask $M_{i, j} = -\infty$ for $j > i$ prevents future token leakage.
-2. **Batched CUTLASS v4.8.0 GEMMs:** Projects hidden states into Query, Key, Value tensors in `__nv_bfloat16` and executes batched backward GEMMs, replacing rank-1 outer product loops.
-3. **Static DAG Execution via CUDA Graphs:** Captures the full forward and backward pipeline into hardware DAGs (`cudaStreamBeginCapture` / `cudaStreamEndCapture`), slashing driver dispatch overhead below $<0.05\text{ ms}$ per step.
-
----
-
-## 8. The Axiom v1 Architecture: Paired Transformer Block Engine
-
-You do not choose between Multi-Head Attention and SwiGLU—the optimal architecture for Project Axiom is to use **both together** in a repeating structure called a **Transformer Block**.
-
-To generate x86_64 assembly code, Multi-Head Attention and SwiGLU operate as a paired engine solving two distinct halves of the non-linear compute problem:
-
-1. **Multi-Head Attention (The Router):** Attention handles the *relationships* between tokens (e.g., matching `push` to its corresponding register `rax` across context). Attention is linear—a dynamic weighted average of tokens.
-2. **SwiGLU (The Processor):** SwiGLU handles the *logic*. Once Attention routes and combines representations, that vector feeds into the SwiGLU feed-forward network. SwiGLU applies the physical mathematical curve that bends the 1024-dimensional space, executing non-linear "IF/THEN" deductions.
-
-### Modular Block Topology
-The unified execution pipeline wraps them into a single modular block:
-```text
-Input -> RMSNorm -> Multi-Head Attention -> RMSNorm -> SwiGLU -> Output
-```
-
-Instead of a single massive flat pass to compute final logits, 4 to 6 of these blocks are stacked in the CUDA execution graph. Output from the first SwiGLU flows directly into the next layer's Attention mechanism, matching the exact industry standard (Llama 3, Qwen) that transforms a single-layer perceptron into a Deep Neural Network.
+| Metric | Verified RTX 4080 Measurement | Pipeline Stage |
+| :--- | :--- | :--- |
+| **Time To First Token (TTFT)** | **`2.0 ms`** | Stage 1 Hardware Telemetry |
+| **Hardware Benchmark Decode** | **`552.6 tok/s`** (`1.81 ms/tok`, `315.3 GB/s`) | Stage 1 Hardware Telemetry |
+| **BFC Arena Stress Bandwidth** | **`369.3 GB/s`** (`85.5%` peak, `3.69 GB` alloc) | Stage 2 Hardware Telemetry |
+| **CUTLASS `64x64x32` Compute** | **`61.6 TFLOPs`** (`91.0%` MFU, `1.12 ms` sweep) | Stage 3 Hardware Telemetry |
+| **Active 4L Bulk Training Speed** | **`16,905 – 17,309 tok/s`** | 4-Epoch Dec 2 Run (`10.48M` BPE tokens) |
+| **Active Interactive Chat Speed** | **`247.9 – 330.7 tok/s`** | KV-cached `step_trained_transformer` |

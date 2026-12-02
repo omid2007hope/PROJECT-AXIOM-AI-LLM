@@ -1,240 +1,103 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 02. System Architecture and Pipeline
+# Chapter 02 — System Architecture & Pipeline
 
-The primary architectural challenge in high-throughput machine learning systems is **data starvation**. A graphics card equipped with thousands of computing cores can perform trillions of floating-point operations per second. If the host subsystem cannot deliver input tokens across the system buses quickly enough, the graphics processor stalls, dropping arithmetic efficiency to near zero.
-
-Project Axiom addresses this bottleneck through an event-driven, four-tier data logistics pipeline designed to treat memory as an uninterrupted conveyor belt.
+> **Updated as of 2nd December 2026.** Documents the active modular C++20 / CUDA architecture under [core/](../core/): `Identifier`, `Decompressor`, `Parser` (Byte-Level BPE), `Optimizer` (`ChunkRingBuffer<4>` + `token_seam_carry`), `AI` (4-layer Causal SwiGLU + `XIOM` v2 mmap GQA), and `cuda_transfer.dll`.
 
 ---
 
-## 1. The 4-Tier Memory Logistics Conveyor Belt
+## 1. End-to-End Pipeline Overview
 
-```
-+---------------------------------------------------------------------------------+
-|                        TIER 0: PERSISTENT STORAGE (NVMe SSD)                    |
-|                        Raw multimodal files (Gigabytes / Terabytes)             |
-+---------------------------------------------------------------------------------+
-                                        │
-                         [Sequential Buffered Streaming]
-                                        ▼
-+---------------------------------------------------------------------------------+
-|                        TIER 1: SYSTEM RAM BUFFER                                |
-|                        100,000 Categorical uint32_t Tokens                      |
-|                        Decouples slow disk I/O from compute                     |
-+---------------------------------------------------------------------------------+
-                                        │
-                           [Overlapping Sliding Window]
-                                        ▼
-+---------------------------------------------------------------------------------+
-|                        TIER 2: PINNED CONTEXT WINDOW                            |
-|                        Portion Struct: 128 Inputs (X) + 1 Target (Y)            |
-|                        Allocated via cudaHostAllocWriteCombined                 |
-+---------------------------------------------------------------------------------+
-                                        │
-                            [Zero-Copy PCIe DMA Stream]
-                                        ▼
-+---------------------------------------------------------------------------------+
-|                        TIER 3: GRAPHICS VRAM (RTX 4080)                         |
-|                        Continuous GPU VRAM: Device Weights & Activations        |
-|                        Saturated by NVIDIA CUTLASS v4.8.0 Tensor Cores          |
-+---------------------------------------------------------------------------------+
-```
-
-### Tier 0: Persistent Storage (NVMe SSD)
-Raw training corpora and model assets reside permanently on the disk. File access operations are orchestrated via persistent file streams (`std::ifstream`) that remain continuously open throughout the application lifecycle. This prevents repeated operating system kernel context switches and file descriptor spin-up costs.
-
-### Tier 1: Host System RAM (The 100,000-Token Buffer & SPSC Ring Buffer)
-To prevent the operating system from thrashing physical storage or exhausting host memory on massive multi-gigabyte datasets, [`DataLoader`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/loader.h) maintains a dedicated circular buffer holding exactly 100,000 categorical tokens (`uint32_t`). A background producer thread pre-fetches the subsequent 100,000-token chunks into a lock-free Single-Producer Single-Consumer (SPSC) ring buffer ahead of GPU consumption, completely eliminating disk I/O stalls and CPU spin-lock contention.
-
-### Tier 2: Pinned Context Windows (The Portion Structure)
-The neural network operates on discrete sliding context windows of 128 tokens. [`DataLoader::ram_to_contextWindow()`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/loader.cpp) slices the 100,000-token RAM array into [`Portion`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/loader.h) structures:
-- **Input Tensor ($X$):** 128 context token IDs (`uint32_t` integers = 512 bytes). Uploading integer token IDs across PCIe rather than high-dimensional floating-point vectors slashes bus traffic by over **93%**.
-- **Target Tensor ($Y$):** The 129th target token serving as the self-supervised ground truth.
-
-Crucially, these buffers are allocated in page-locked, write-combined physical memory (`cudaHostAllocWriteCombined`) to enable true asynchronous hardware Direct Memory Access (DMA) without CPU intervention or cache pollution.
-
-### Tier 3: GPU Video Memory (VRAM)
-Data arriving over the PCIe bus lands in dedicated VRAM allocated via [`allocate_gpu_memory()`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/tensor_cores.cu). Here:
-1. **Branchless Gather Kernel:** Maps the 128 integer token IDs directly into 32-dimensional vectors from the learnable VRAM embedding table `d_embedding_table` ($65,536 \times 32$ in `__nv_bfloat16`).
-2. **Tensor Core GEMM:** CUTLASS v4.8.0 templates execute the matrix multiplication directly within high-speed shared memory registers before linear EVT write-back.
-
----
-
-## 2. "The Seam": Eradicating Boundary Amnesia
-
-In naive chunked data loaders, reading discrete blocks of tokens from disk creates catastrophic boundary discontinuities. When Chunk 1 (tokens $1$ through $100,000$) is exhausted and Chunk 2 (tokens $100,001$ through $200,000$) is loaded, the context window is severed:
-
-```
-[Naive Chunk 1: Tokens 99,873 ... 100,000] || [Naive Chunk 2: Tokens 100,001 ... 100,128]
-                                           ^^
-                                   BOUNDARY DISCONTINUITY
-                        (Historical sequence severed, network suffers amnesia)
-```
-
-If the loader seeks backwards on the disk to recover the overlapping tokens, it invalidates the operating system's sequential file cache, severely degrading storage read throughput.
-
-### The Axiom Seam Solution
-Axiom solves this through **The Seam**—an in-memory carry-forward mechanism implemented in [`DataLoader::file_to_ram()`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/loader.cpp):
-
-```cpp
-// If the buffer already contained data, preserve the final 128 tokens
-std::vector<uint32_t> carry_forward;
-if (buffer.size() >= 128) {
-    carry_forward.assign(buffer.end() - 128, buffer.end());
-}
-
-// Clear the exhausted buffer
-buffer.clear();
-
-// Prepend the carried-forward tokens to the front of the new buffer
-buffer.insert(buffer.end(), carry_forward.begin(), carry_forward.end());
-
-// Stream the next chunk from disk sequentially
-uint32_t token;
-while (buffer.size() < 100000 && stream >> token) {
-    buffer.push_back(token);
-}
-```
-
-```
-+---------------------------------------------------------------------------------+
-| OLD BUFFER: ... [Token 99,873] ... [Token 100,000]                              |
-+---------------------------------------------------------------------------------+
-                         │
-                         ▼ Sliced (Last 128 tokens preserved)
-+---------------------------------------------------------------------------------+
-| NEW BUFFER: [Carried 128 Tokens] + [New Tokens 100,001 ... 200,000]             |
-+---------------------------------------------------------------------------------+
-```
-
-By prepending the trailing 128 tokens to the head of the new memory buffer, the sliding context window flows over the boundary with zero interruption. The neural network experiences a continuous stream of consciousness without a single backward disk seek.
-
----
-
-## 3. The Library, Book, and Page Operational Model
-
-To conceptualize the memory hierarchy and concurrency flow, Project Axiom implements the **Library, Book, and Page** architectural analogy:
-
-| Analogy | Physical Hardware | Axiom Component | Scale / Scope |
-| :--- | :--- | :--- | :--- |
-| **The Library** | NVMe Solid-State Disk | Raw Storage Corpora | Terabytes of uncompressed text and multimedia. |
-| **The Book** | Host System RAM | [`DataLoader::buffer`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/loader.h) | 100,000 categorical tokens held in volatile physical memory. |
-| **The Page** | Pinned Host RAM / VRAM | [`Portion`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/loader.h) Context Window | 128 token IDs uploaded via PCIe $\rightarrow$ gathered into $128 \times 32$ VRAM matrix for Tensor Cores. |
-
-- You do not bring the entire **Library** onto your desk (this causes an Out-Of-Memory crash).
-- You take a single **Book** (100,000 tokens) off the shelf and place it on your desk (System RAM).
-- You read the book **Page by Page** (128-token context windows) using your eyes (the GPU Tensor Cores).
-- When you reach the final page of the Book, you remember the last sentence (**The Seam**) so you can seamlessly begin the next volume without losing the story.
-
----
-
-## 4. Primary System Modules and Boundaries
-
-The engine is partitioned into four decoupled subsystems:
-
-```
-+-------------------------------------------------------------------+
-|                           app.exe (Main)                          |
-+-------------------------------------------------------------------+
-        │                     │                        │
-        ▼                     ▼                        ▼
-+---------------+     +----------------+     +---------------------+
-|    Parser     |     |   DataLoader   |     |         AI          |
-|  (parser.cpp) |     |  (loader.cpp)  |     |      (ai.cpp)       |
-+---------------+     +----------------+     +---------------------+
-                                                       │
-                                            [C ABI Boundary]
-                                            extern "C" functions
-                                                       ▼
-                                             +--------------------+
-                                             |    TensorCores     |
-                                             | (cuda_transfer.dll)|
-                                             +--------------------+
-```
-
-1. **[`Parser`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/parser.h) & Decompressors (`core/include/decompressor/`):** Orchestrates the Four-Stage Ingestion Pipeline. Detects file formats, strips compression/container wrappers (`decom_doc`, `decom_image`, `decom_audio`, `decom_video`), sanitizes text, and quantizes tokens into the dense early-fusion codebook ($V = 65,536$).
-2. **[`DataLoader`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/loader.h):** Manages disk-to-RAM streaming, the 100,000-token circular buffer, the seam carry-forward window, and pinned write-combined context allocations.
-3. **[`AI`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/ai.h):** Manages master weights, the master learnable embedding matrix, binary persistence (`weights.axiom` and `optimizer.axiom`), forward pass predictions, loss evaluations, and interactive inference.
-4. **[`TensorCores`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/tensor_cores.h):** Compiled into [`core/cuda_transfer.dll`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/cuda_transfer.dll) behind an un-mangled `extern "C"` ABI boundary. Manages physical VRAM buffers, the branchless embedding gather kernel, CUTLASS v4.8.0 EVT matrix multiplications, and dual non-blocking CUDA streams.
-
----
-
-## 5. The Four-Stage Multimodal Ingestion Pipeline
-
-Project Axiom implements the exact ingestion architecture mandated by modern frontier omni-models (such as GPT-4o and Gemini). Reading raw compressed bytes directly into a tokenizer is an architectural trap: the model wastes its capacity reverse-engineering zlib compression headers or MP4 container framing instead of learning semantics.
-
-Axiom enforces a strict four-stage pipeline:
-
-```
-  Stage 1: THE IDENTIFIER (The Switchboard)
-  • Inspects file extensions & magic bytes (e.g. 0xFF 0xD8 for JPEG, %PDF for PDF, RIFF for WAV)
-  • Routes raw file streams to the appropriate specialized decompressor
-                       │
-                       ▼
-  Stage 2: THE DECOMPRESSOR (The Extractor)
-  • Strips container wrappers to expose the raw semantic payload:
-    - .pdf / .docx  ──► Clean UTF-8 text & equations (zlib stripped via decom_doc)
-    - .mp4 / .mov   ──► Raw RGB pixel arrays (h.264 stripped via decom_video)
-    - .wav / .ogg   ──► Raw PCM audio amplitudes (RIFF headers stripped via decom_audio)
-    - .png / .jpg   ──► Uncompressed RGB bitmaps (decom_image)
-                       │
-                       ▼
-  Stage 3: THE SANITIZER & TOKENIZER (The Quantizer)
-  • Lowercases characters, strips punctuation, and maps clean tokens to dense IDs
-  • Unified Contiguous Codebook: V = 65,536 (Words, numbers, pixels, and audio share index space)
-                       │
-                       ▼
-  Stage 4: THE EMBEDDER (The VRAM Matrix)
-  • Transmits 128 integer token IDs (512 bytes) across PCIe to GPU
-  • Fast CUDA gather kernel pulls 32D geometric vectors from d_embedding_table in VRAM
-```
-
-### The Dual Ingestion Workflows
-The engine differentiates cleanly between file processing and manual input:
-
-1. **Workflow 1: File Ingestion (Bulk or Single Asset):**
-   $$\text{File on Disk} \longrightarrow \text{Identifier} \longrightarrow \text{Decompressor} \longrightarrow \text{Sanitizer} \longrightarrow \text{Tokenizer} \longrightarrow \text{Embedder}$$
-   Requires full extraction because semantic data is trapped inside compressed containers.
-
-2. **Workflow 2: Raw Manual Text Input (CLI Console):**
-   $$\text{Raw String} \longrightarrow [\text{Identifier Bypassed}] \longrightarrow [\text{Decompressor Bypassed}] \longrightarrow \text{Sanitizer} \longrightarrow \text{Tokenizer} \longrightarrow \text{Embedder}$$
-   When a user types text directly into the CLI, the data is already uncompressed UTF-8. The engine bypasses Stages 1 and 2, passing the string straight to the sanitizer and tokenizer.
-
----
-
-## 6. The Output Codec & Detokenizer (The Compressor)
-
-Generative AI models do not output formatted `.mp4` or `.pdf` files directly; they output a sequence of discrete token probabilities. To render output for humans, Axiom defines the inverse pipeline via **Output Codecs**:
-
-* **Text Detokenizer:** Inspects predicted token IDs in $[4, 64511]$, performs reverse lookup in `reverse_main_dictionary`, and streams UTF-8 strings to the console.
-* **Visual Output Codec ([`CompressImage`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/compressor/compress_image.hpp)):** Maps discrete visual tokens $[64512, 64767]$ to RGB pixel grids, serializing them into valid 24-bit uncompressed `.bmp` files with full container headers and 100% bit-accurate round-trip reconstruction.
-* **Acoustic Output Codec ([`CompressAudio`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/compressor/compress_audio.hpp)):** Maps discrete audio tokens $[64768, 65023]$ to linear PCM waveforms and serializes valid RIFF `.wav` files (44.1 kHz, 16-bit) with 100% bit-accurate round-trip reconstruction.
-
-This symmetry ensures that the core neural matrix remains modality-agnostic: the GPU processes pure geometric vectors, while the modular edges handle decompression upon entry and compression upon exit.
-
----
-
-## 7. The Axiom v1 Architecture: Paired Transformer Block (Multi-Head Attention + SwiGLU)
-
-You do not choose between them—the optimal choice for Project Axiom is to use **both together** in a repeating structure called a **Transformer Block**.
-
-To build a brain capable of generating x86_64 assembly code, Multi-Head Attention and SwiGLU must operate as a paired engine. They solve two completely different halves of the non-linear problem:
-
-### 1. Multi-Head Attention (The Router)
-Attention handles the *relationships* between tokens. It allows the 1024-dimensional vector for `push` to mathematically scan the context window and find the vector for `rax`. However, Attention by itself is still entirely linear—it is just a dynamic weighted average of the other tokens. If you only use Attention, the engine still cannot compute complex conditional logic.
-
-### 2. SwiGLU (The Processor)
-SwiGLU handles the *logic*. Once Attention has routed and combined the data from `push` and `rax`, that combined vector is fed into the SwiGLU feed-forward network. SwiGLU applies the physical mathematical curve that bends the 1024-dimensional space, executing the actual non-linear "IF/THEN" deduction.
-
-### The Axiom v1 Architecture Topology
-To scale Project Axiom into a deep learning engine, you wrap them into a single modular block:
+Project Axiom operates as a strictly layered streaming pipeline bridging raw multimodal files on NVMe storage to Tensor Core matrix multiplications on NVIDIA Ada Lovelace (`sm_89`) silicon:
 
 ```text
-Input -> RMSNorm -> Multi-Head Attention -> RMSNorm -> SwiGLU -> Output
+  [1] Storage & Decompression (CPU)
+      core/asset_sample/ (PDF, MD, TXT, PNG/JPG/BMP, WAV/PCM, RAW)
+        -> Identifier::identify_directory / Decompressor (text, visual, acoustic)
+                               |
+                               v
+  [2] Byte-Level BPE & Token Ocean Preparation (Parser)
+      register_base_bytes [772..1027] + train_from_counts [1028+] (0 <UNK>)
+        -> 10-block stratified train/val split
+        -> globally block-shuffled ~65,536-token blocks -> embedded_data.bin
+        -> AXVK + BPE1 serialized -> core/training/vocab.axiom
+                               |
+                               v
+  [3] Lock-Free Pinned Host Streaming (Optimizer)
+      Portion (FileRead -> uint32_t RAM Pool [16 MB / 4M IDs])
+        -> ChunkRingBuffer<4> (4 double/quad-buffered slots, max 64 MB ring)
+        -> 1024-token sliding context with token_seam_carry across chunk boundaries
+                               |
+                               v
+  [4] PCIe DMA & VRAM Compute (AI + cuda_transfer.dll)
+      pinned_alloc (write-combined) -> 4 KB uint32_t IDs over PCIe Gen4
+        -> GPU Embedding Gather (1024 x 2048D BF16/FP32) + RoPE (theta = 1e6)
+        -> 4-Layer Causal SwiGLU + Tied LM Head -> FP32 Tiled Cross-Entropy
+        -> 16-Step Grad Accum -> Global L2 Clip (1.0f) -> AdamW (beta2 = 0.95)
+                               |
+                               v
+  [5] Atomic Checkpoint Commit & Verification
+      AXIOM_V2 (64 B header w/ 64-bit FNV-1a vocab checksum) + TXF3 blocks
+        -> atomic staged write to core/training/weights.axiom
 ```
 
-Instead of relying on a single, massive flat pass to compute the final logit, you stack 4 to 6 of these blocks on top of each other in your CUDA execution graph. The geometric data flows out of the first SwiGLU, immediately back into the next layer's Attention mechanism, and repeats. This paired topology is the exact industry standard (used by Llama 3 and Qwen) that transforms a single-layer perceptron into a Deep Neural Network.
+---
+
+## 2. Compile-Time Architectural Constants
+
+All CPU ingestion, memory layout, and GPU kernel geometry share one source of truth in [shared_params.h](../core/include/shared_params.h) and [config.hpp](../core/include/config.hpp):
+
+| Parameter | Verified Symbol | Value | Engineering Purpose |
+| :--- | :--- | :--- | :--- |
+| **Global Vocabulary** | `AXIOM_VOCAB_SIZE` | `151,936` | Unified sparse multimodal + BPE integer space (`vocab::PAD`..`<|im_end|>`) |
+| **Hidden Dimension** | `AXIOM_TOKEN_DIM` | `2,048` | Residual stream & embedding width (`32 heads x 64 dim`) |
+| **Context Window** | `AXIOM_CONTEXT_WINDOW` | `1,024` | Training sequence width & sliding `token_seam_carry` span |
+| **Attention Heads** | `AXIOM_NUM_HEADS` / `KV` | `32` Q / `8` KV | `4:1` Grouped-Query Attention (`AXIOM_HEAD_DIM = 64`) |
+| **SwiGLU FFN Width** | `AXIOM_FFN_DIM` | `6,144` | `3x` up/gate/down expansion ratio |
+| **RoPE & Norm** | `AXIOM_ROPE_THETA` / `EPS` | `1,000,000.0f` / `1e-6f` | Long-context rotary base & numerical RMSNorm stability |
+| **Max Stacked Depth** | `AXIOM_Weight_LAYERS` | `24` | Full `XIOM` v2 mmap depth (`config::default_training_layers = 4`) |
+| **Paged KV Pool** | `TOTAL_BLOCKS` x `BLOCK_SIZE` | `2,048 x 16` | `32,768` max dynamic KV tokens across paged blocks |
+| **Host RAM Pool** | `config::ram_buffer_size` | `4,194,304` (`16 MB`) | Pinned `uint32_t` stream staging pool |
+| **Active BPE Budget** | `config::default_token_budget` | `16,384` | Default active text/merge token budget (`default_min_frequency = 3`) |
+
+---
+
+## 3. Layer-by-Layer Component Breakdown
+
+### Layer 1: Modality Routing & Decompression
+* **Files:** [identifier.cpp](../core/util/identifier.cpp), [decompress_document.cpp](../core/util/decompressor/decompress_document.cpp), [decompress_image.cpp](../core/util/decompressor/decompress_image.cpp), [compress_image.hpp](../core/include/compressor/compress_image.hpp), [compress_audio.hpp](../core/include/compressor/compress_audio.hpp).
+* **Behavior:** `Identifier::identify_directory` recursively scans target corpora, classifying files into Document/Text, Visual, and Acoustic streams. Dedicated extractors normalize PDF/Markdown/UTF-8 text, pack 256-slot quantized visual tokens (`[4..259]` / `[260..515]`), and quantize audio frames (`[516..771]`).
+
+### Layer 2: Byte-Level BPE & Stratified Ocean Builder (`Parser`)
+* **Files:** [parser.hpp](../core/include/parser.hpp), [parser.cpp](../core/util/parser.cpp).
+* **Byte-Level BPE (`0 <UNK>`):** `Parser::register_base_bytes` locks `[772..1027]` to raw bytes `0x00..0xFF`. `split_pre_tokens` and `train_from_counts` iteratively select adjacent `pack_token_pair` merges meeting `min_frequency >= 3` up to `default_token_budget` (`16,384` by default), assigning IDs `1028+`.
+* **Stratified Split & Token Ocean (`prepare_training_ocean`):** Streams tokenized files with `<EOS>` (`3`) delimiters, partitions **10 balanced validation blocks** (~10% held-out validation, `9,435,951` train / `1,048,439` val on the Dec 2, 2026 corpus), shuffles `~65,536`-token blocks globally to eliminate document-ordering autocorrelation, and persists `core/database/embedded_data.bin`.
+* **Vocab Checksum:** `compute_vocabulary_checksum` calculates a deterministic 64-bit FNV-1a signature serialized with the `AXVK` + `BPE1` table in `vocab.axiom` and stamped into `AxiomWeightHeader` (`AXIOM_V2`).
+
+### Layer 3: Async Host Streaming & Seam Preservation (`Optimizer`)
+* **Files:** [optimizer.hpp](../core/include/optimizer.hpp), [optimizer.cpp](../core/util/optimizer.cpp).
+* **Architecture:** `Portion` reads binary slices from `embedded_data.bin` into pinned RAM (`16 MB` pool) feeding `ChunkRingBuffer<4>` (`64 MB` ring ceiling) and `LockFreeSPSCRingBuffer` queues.
+* **Zero Boundary Loss:** As chunks advance, `token_seam_carry` carries the trailing `1024 - 1` tokens across sequential reads so training batches never slice a `1024`-token context abruptly across chunk seams.
+
+### Layer 4: Neural Execution & CUDA Runtime (`AI` & `cuda_transfer.dll`)
+* **Files:** [ai.hpp](../core/include/ai.hpp), [ai.cpp](../core/src/ai.cpp), [training.cpp](../core/src/training.cpp), [interface.cpp](../core/src/interface.cpp), [main.cpp](../core/src/main.cpp).
+* **Dual-Path Engine Clarity:**
+  1. **Active Training & Chat Engine (`weights.axiom`):** 4-layer Causal SwiGLU transformer (`2048D`, `32` Q / `8` KV GQA heads, `6144` FFN, learnable RMSNorm `gamma`, tied output projection, KV-cached autoregressive `step_trained_transformer` inference).
+  2. **24-Layer Memory-Mapped Loader (`axiom.axiom`):** `load_axiom_model_mmap` zero-copy maps `64`-byte `AxiomModelConfig` (`"XIOM"` v2) 24-layer GQA models from `core/models/` via Win32 `MapViewOfFile`.
+* **Verified Dec 2, 2026 Training Behavior:** On 25 asset files (`10,484,371` tokens), end-to-end RAM usage stays at **`173.91 MB`** process / **`7,253 MB` free VRAM** (`12,281.50 MB` total), training at **`16,905–17,309 tok/s`** and lowering loss `73%` by Step `32,000` (`Loss 2.6679`, `Val 3.0041` / `~20.2` PPL).
+
+### Layer 5: C ABI & Process Boundaries (`axiom_core.dll`)
+* **Files:** [axiom_c_api.cpp](../core/src/axiom_c_api.cpp), [main.cpp](../core/src/main.cpp).
+* **Boundary Contract:** `axiom_c_api.cpp` exposes stable C linkage for external hosts and GUIs without tying callers to C++ STL ABI layouts. In interactive/CLI usage (`app.exe`), `restore_brain` validates both file existence and `AXIOM_V2` vocabulary checksum before permitting chat or training resumption.
+
+---
+
+## 4. Visual Reference
+
+For conceptual illustrations of CUDA's software-to-hardware mapping and memory hierarchy layers, see:
+- [cuda_software_to_hardware_mapping.png](./ref/cuda_software_to_hardware_mapping.png)
+- [memory_hierarchy_latency_tradeoffs.png](./ref/memory_hierarchy_latency_tradeoffs.png)
+- [cognitive_architecture_pipeline.jpg](./ref/cognitive_architecture_pipeline.jpg)

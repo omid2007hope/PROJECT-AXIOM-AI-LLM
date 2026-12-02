@@ -1,149 +1,60 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 12. Public Launch and Announcement Kit
+# Chapter 12 — Public Launch & Announcement Kit
 
-This kit contains publication-ready announcement copy tailored for **LinkedIn**, **X (formerly Twitter)**, **Hacker News**, and developer communities (Reddit, Discord).
-
----
-
-## 1. LinkedIn Announcement (Technical Leadership)
-
-**Hook:** Modern AI isn't magic. It's millions or billions of mathematical weights adjusted to data. So why is the industry running it through layers of software bloat and polluted datasets?
+> **Updated as of 2nd December 2026.** All engineering metrics, test totals (`600/600` + `4/4`), tokenizer specifications (`Byte-Level BPE`, `0 <UNK>`), and RTX 4080 numbers below reflect verified runs recorded in [README.md](../README.md) and [output.md](../output.md).
 
 ---
 
-Today, I am officially open-sourcing / announcing **Project Axiom** 🌌 — a silicon-native, zero-overhead multimodal AI engine built from the ground up in **C++23** and **NVIDIA CUDA**.
+## 1. LinkedIn / Long-Form Technical Announcement
 
-Project Axiom is not a Python wrapper. It is not an abstraction layer. It rejects PyTorch, TensorFlow, and runtime interpreters entirely to establish direct, bare-metal mastery over modern silicon.
+**Hook:** Modern AI isn't magic—it's matrix multiplications, normalized gradients, and clean data flowing across physical memory buses. **Project Axiom** proves you can build an entire multimodal training and inference engine from scratch in **C++20** and **NVIDIA CUDA** without a single line of PyTorch or Python runtime bloat.
 
-### Why Axiom?
-Over the past decade, enterprise AI development has normalized colossal framework bloat:
-1. **Garbage Collection Overhead:** Non-deterministic memory reclamation inducing micro-stutters during high-throughput training.
-2. **Interpreter Latency:** CPU threads taking longer to submit operations through layered driver shims than the GPU spends executing tensor math.
-3. **Severe VRAM Fragmentation:** Continuous dynamic memory allocations leading to premature Out-Of-Memory (OOM) crashes.
-4. **The "Cancerous Data" Crisis:** Scraping uncurated web sludge that triggers synthetic feedback loops, bias amplification, and model collapse.
+### Verified Engineering Highlights (As of December 2, 2026)
 
-### What Makes Axiom Different?
-### What Makes Axiom Different?
-Axiom reclaims total control of the hardware and data pipeline:
+* **Zero Framework Runtime:** Compiled directly into `app.exe`, `cuda_transfer.dll` (`sm_89`), and `axiom_core.dll` (`C ABI`). Zero Python, zero libtorch, zero GC stalls.
+* **CUTLASS v4.8.0 `64x64x32` EVT Tensor Cores:** Hits **`61.6 TFLOPs`** (**`91.0%` Model FLOPs Utilization**) on an RTX 4080 Laptop GPU, paired with **`369.3 GB/s`** (`85.5%` peak) sustained memory bandwidth in the stream-event-deferred `CachingAllocator` BFC arena.
+* **1024x PCIe Amplification via `pinned_alloc`:** Streams only **`4.00 KB`** of `uint32_t` token IDs per `1,024`-token context window over write-combined pinned DMA, gathering **`4.00 MB`** (`1024 x 2048D` BF16) inside GDDR6 VRAM.
+* **Lossless Multimodal Byte-Level BPE (`0 <UNK>`):** Unified `151,936`-slot vocabulary packing Visual (`[4..259]`), Video (`[260..515]`), Acoustic (`[516..771]`), `256` raw UTF-8 bytes (`[772..1027]`), and native BPE merges (`1028+`). Zero dropped characters across code, markdown, and science corpora.
+* **Cryptographic Checkpoint Integrity (`AXIOM_V2`):** `64`-byte checkpoint headers store a `64`-bit FNV-1a vocabulary checksum matching `vocab.axiom` (`AXVK` + `BPE1`), failing fast on incompatible weight/tokenizer pairs instead of emitting silent garbage.
+* **Real Convergence on Consumer Silicon:** Trained `4`-layer Causal SwiGLU (`2048D`, `32` Q / `8` KV GQA, `6144` FFN) over `10.48M` BPE tokens (`9.44M` train / `1.05M` stratified held-out val) at **`16,905–17,309 tok/s`** while consuming just **`173.91 MB` host RAM** — reducing cross-entropy loss **73%** to **`2.6679`** (**`Val 3.0041`**, `~20.2` PPL) and serving local KV-cached chat at **`247.9–330.7 tok/s`** (**`2.0 ms` TTFT** / `552.6 tok/s` benchmark decode).
+* **Exhaustively Verified:** **`600 / 600`** automated tests passing across `11` suites (`test.exe --test`), plus **`4 / 4`** analytical SwiGLU Jacobian (`< 3.1e-7`) and FP64 Cross-Entropy parity checks (`test_loss.exe`).
 
-⚡ **100% Tensor Core Saturation:** Powered by NVIDIA CUTLASS v4.8.0 templates (`mma.sync.aligned.m16n8k16`) targeting Ada Lovelace (`sm_89`, RTX 40-series).  
-🌲 **Linear Epilogue Visitor Trees (EVT):** Fuses GEMM matrix multiplication and bias addition directly within shared memory registers with zero intermediate VRAM round-trips—eliminating dead ReLU gates on continuous regression spaces.  
-🚀 **PCIe Token Streaming & DMA:** Sends compact 128 integer token IDs (512 bytes) across PCIe via `cudaHostAllocWriteCombined` pinned memory, slashes bus traffic by 93.75%, and expands them via a branchless VRAM gather kernel.  
-🏓 **Ping-Pong Multi-Stream Buffering:** Two non-blocking CUDA streams completely overlap host-to-device transfers with mathematical computation. The GPU never idles.  
-♾️ **"The Seam" Continuous Context:** Slices the final 128 tokens across 100,000-token RAM chunks and carries them forward to eliminate boundary amnesia.  
-🌌 **Four-Stage Multimodal Ingestion:** Strips container compression (PDF/DOCX $\to$ text, MP4 $\to$ RGB frames, WAV $\to$ PCM waveforms) so the AI learns physics and semantics rather than reverse-engineering zlib compression entropy.  
-🎯 **Dense Early-Fusion Codebook ($V = 65,536$):** Words and numbers unified into `main_dictionary` alongside discrete vision and audio tokens in a compact 16-bit address space.  
-🧠 **Zero-Amnesia Optimizer State:** Persists AdamW momentum ($m_t$) and variance ($v_t$) into `optimizer.axiom`, allowing the AI to instantly resume its learning velocity across restarts.  
-
-### The Single-Model Architecture & Open-Source Philosophy
-Axiom is built on the philosophy that AI achieves peak intelligence when trained on **handpicked, validated data** tailored to your exact goal. 
-
-There are no bloated model managers, multi-model switching layers, or runtime registries. It is **one dedicated neural model**:
-- **End-User Experience:** Normal end-users run the pre-trained model directly for instant, zero-friction inference (`.\app.exe --use`) with zero Python dependencies.
-- **Developer & Contributor Experience:** Open-source contributors can fork the repository, run `--train` on their own curated data, produce custom release weights, or hit `[R]` for an instant **hard weight reset** to start fresh in under 1 millisecond.
-
-### The Scientific Horizon: The Rewind Test
-Beyond performance, Axiom serves as an empirical research sandbox to test the boundaries of computational determinism. By feeding hardware thermal entropy (`std::random_device`) into Axiom's unified mathematical space, we are executing **The Rewind Test** to see if a neural network can reverse-engineer physical generators and predict physical jitter.
-
-Modern AI doesn't need more cloud dependencies or bloated abstractions. It needs absolute mastery over the silicon.
-
-Check out the architecture and code here: [Insert GitHub Link]
-
-#ArtificialIntelligence #MachineLearning #CUDA #Cpp #HighPerformanceComputing #DeepLearning #NVIDIA #OpenSource #SystemsEngineering #TechInnovation
+Read the full architecture index in [00_INDEX.md](./00_INDEX.md) and live benchmarks in [output.md](../output.md).
 
 ---
 
-## 2. X (Twitter) Announcement Posts
+## 2. X (Twitter) Launch Summary
 
-### Option A: High-Impact Single Post
+Introducing **Project Axiom**: an end-to-end multimodal LLM training & inference engine built from scratch in **C++20 + NVIDIA CUDA** (`sm_89`). Zero Python. Zero PyTorch.
 
-AI isn’t magic—it’s weights adjusted to data. So why are we running it on bloated Python wrappers and uncurated web sludge?
+- `61.6 TFLOPs` (`91.0%` MFU) via CUTLASS v4.8.0 `64x64x32` EVT Tensor Cores
+- `369.3 GB/s` (`85.5%` peak) stream-event-deferred BFC VRAM arena
+- `4.00 KB` PCIe token DMA -> `4.00 MB` `2048D` BF16 VRAM gather (`1,024` ctx)
+- Native Byte-Level BPE (`0 <UNK>`, `151,936` multimodal slots)
+- `AXIOM_V2` 64-bit vocab checksum verification + atomic checkpoints
+- Live RTX 4080 run: `10.48M` tokens, Loss `2.6679 (-73%)`, Val `3.0041`, `17,306 tok/s`, `173.91 MB` RAM, chat at `248–331 tok/s`
+- `600 / 600` core tests + `4 / 4` analytical Jacobian/FP64 loss parity tests passing
 
-Introducing **Project Axiom** 🌌: A bare-metal, silicon-native multimodal AI engine built from scratch in **C++23** and **NVIDIA CUDA**.
-
-No Python. No garbage collector. Pure hardware mastery.
-
-🔥 **The Highlights:**  
-• 100% Tensor Core saturation via CUTLASS v4.8.0 (`sm_89` / Ada Lovelace)  
-• Linear Epilogue Visitor Trees (EVT): Fused GEMM + Bias in shared memory with zero VRAM round-trips  
-• Four-Stage Ingestion: Extracts uncompressed UTF-8, RGB frames, and PCM audio to defeat zlib entropy traps  
-• Direct PCIe token ID streaming via `cudaHostAllocWriteCombined` (slashes bus bandwidth by 93.75%)  
-• Branchless VRAM gather kernel pulling from learnable 32D embedding matrix  
-• Ping-pong multi-stream buffering: zero GPU idle time  
-• "The Seam": 128-token carry-forward sliding window eliminating historical amnesia  
-• Dense Early-Fusion Codebook ($V = 65,536$): text, vision, audio & numbers unified with 0 collisions  
-• Zero-Amnesia Optimizer State: Persisting AdamW momentum ($m_t, v_t$) to `optimizer.axiom`  
-• 100% local, private, and offline on consumer GPUs (RTX 4080)  
-
-Train on handpicked data. Run offline inference locally, or hit 'R' to hard-reset weights in seconds.
-
-Read the whitepaper & code: [Insert Link]
-
-#CUDA #Cpp #DeepLearning #AI #HPC #OpenSource
+Full blueprint & logs: [README.md](../README.md) | [output.md](../output.md)
 
 ---
 
-### Option B: Detailed 5-Tweet Thread
+## 3. Technical Community Summary (Show HN / r/MachineLearning / r/CUDA / r/cpp)
 
-**1/5**  
-Modern AI is drowning in software bloat: Python interpreter overhead, non-deterministic garbage collection pauses, and severe VRAM fragmentation.  
-Today, I’m introducing **Project Axiom** 🌌: a bare-metal multimodal deep learning engine built directly in **C++23** and **NVIDIA CUDA**. 🧵👇  
+**Title:** Project Axiom: Bare-Metal Multimodal Transformer Training & Inference in C++20 and CUDA (CUTLASS EVT, Byte-Level BPE, `0 <UNK>`)
 
-**2/5**  
-Axiom strips away framework bloat to achieve 100% Tensor Core saturation on Ada Lovelace (`sm_89`):  
-• CUTLASS v4.8.0 templates (`mma.sync`)  
-• Linear Epilogue Visitor Trees (EVT): Fusing GEMM + Bias in shared memory with zero intermediate VRAM round-trips  
-• Learnable 32D VRAM embedding table with branchless gather kernel  
-• FP32 master weights for numerically stable gradient descent  
+I built **Project Axiom** from scratch in C++20 and CUDA (`sm_89`) to explore training and running multimodal transformers directly against hardware limits with zero ML framework runtime.
 
-**3/5**  
-Memory logistics & ingestion matter as much as compute:  
-• Four-Stage Ingestion Pipeline: strips compression containers (PDF, MP4, WAV) to learn physics rather than zlib entropy  
-• Direct PCIe token ID streaming via `cudaHostAllocWriteCombined` pinned memory (slashing PCIe traffic by 93.75%)  
-• Ping-pong double buffering across non-blocking CUDA streams (compute & transfer 100% overlapped)  
-• "The Seam": continuous 128-token carry-forward sliding window  
+### Key Architectural Choices
 
-**4/5**  
-The Core Philosophy:  
-Throwing uncurated internet sludge at models creates cancerous data feedback loops and model collapse.  
-Axiom delivers a dedicated, unified model architecture: end-users run instant local inference ("Use it"), while developers fork the repo to train on their own curated data via `--train` with zero-amnesia optimizer state persistence (`optimizer.axiom`).  
+1. **PCIe Bottleneck Elimination:** Instead of transferring host-computed embeddings, `ChunkRingBuffer<4>` stages `16 MB` pooled `uint32_t` token streams using `cudaHostAllocWriteCombined` (`pinned_alloc`) and `1,023`-token `token_seam_carry`. Only `4.00 KB` (`1,024 x 4 B`) crosses PCIe per window; GPU gather expands it to `4.00 MB` (`2048D` BF16) inside GDDR6.
+2. **Stream-Event-Deferred BFC Arena:** `CachingAllocator` avoids `cudaMalloc`/`cudaFree` stalls by recycling slabs only after async CUDA stream events verify consumer completion, sustaining `369.3 GB/s` (`85.5%` RTX 4080 Laptop peak) with `0` leaks.
+3. **Native Byte-Level BPE (`0 <UNK>`) + Stratified Ocean:** Replaces word splitting with raw `[772..1027]` byte primitives plus learned `1028+` merges, builds 10 balanced held-out validation blocks, and shuffles `~65,536`-token blocks into `embedded_data.bin`.
+4. **CUTLASS v4.8.0 + Numerically Checked Autograd:** Active 4-layer Causal SwiGLU + RoPE ($\theta = 10^6$) + RMSNorm ($\epsilon = 10^{-6}$) + FP32 Tiled Cross-Entropy (`<PAD>`/`<UNK>` mask) + 16-step accumulation + two-pass L2 clip (`1.0`) + FP32 master AdamW ($\beta_2=0.95$). All derivatives verified against FP64 references (`test_loss.exe`: `4/4`).
+5. **`AXIOM_V2` Safety:** `64`-byte checkpoint headers verify a 64-bit FNV-1a digest of `vocab.axiom` (`AXVK` + `BPE1`) on every load so mismatched weights and tokenizers fail immediately.
 
-**5/5**  
-Axiom also tests the boundaries of physics: using our custom hardware entropy pipeline, we’re running **The Rewind Test** to see if neural networks can crack physical computational determinism.  
-No cloud lock-in. Full silicon mastery.  
-Explore the repository: [Insert Link]  
-
----
-
-## 3. Hacker News & Reddit (Show HN / r/MachineLearning, r/cpp, r/CUDA)
-
-**Title:** Show HN / Project Axiom: A Silicon-Native Multimodal AI Engine in C++23 & NVIDIA CUDA (Zero Python Bloat)
-
-Hey everyone,
-
-I built **Project Axiom**, an open-source deep learning engine written entirely in C++23 and native CUDA targeting modern NVIDIA GPUs (specifically Ada Lovelace / `sm_89`).
-
-### Motivation
-Standard Python stacks (PyTorch/TensorFlow) introduce significant abstraction penalties: runtime interpreter overhead, garbage collection micro-stalls, and VRAM fragmentation. Furthermore, training on massive uncurated internet datasets creates severe data poisoning and model collapse risks.
-
-### Architecture Highlights
-- **Four-Stage Multimodal Ingestion Pipeline:** Implements Identifier $\to$ Decompressor $\to$ Sanitizer $\to$ Tokenizer. Strips zlib compression from PDFs, h.264 wrappers from MP4s, and RIFF headers from WAVs, feeding pure semantic payloads to the codebook rather than high-entropy container noise.
-- **Direct PCIe DMA Token Streaming:** Uploads compact 128 `uint32_t` token IDs across PCIe via `cudaHostAllocWriteCombined` pinned host memory, reducing bus traffic by 93.75%.
-- **VRAM Gather & Scatter Kernels:** Expands token IDs into 32D embeddings directly in GDDR6X VRAM and dynamically updates coordinates via atomic gradient scatter.
-- **Asynchronous Ping-Pong Pipeline:** Two non-blocking CUDA streams overlap host-to-device memory copies with compute so the GPU never idles.
-- **CUTLASS v4.8.0 + Linear EVT:** Executes hardware `mma.sync` instructions on Tensor Cores, fusing GEMM and bias addition into a single kernel with zero intermediate VRAM round-trips.
-- **The Seam:** Slices the final 128 tokens from 100k-token RAM chunks and staples them to the front of the next chunk, preserving continuous sequence consciousness without backward disk seeks.
-- **Dense Early-Fusion Codebook ($V = 65,536$):** Unifies text and numerical quantities into `main_dictionary` alongside discrete visual and audio tokens, eliminating billion-scale VRAM table allocations.
-- **Curing AI Amnesia:** Persists AdamW momentum ($m_t$) and variance ($v_t$) into `optimizer.axiom`, allowing training velocity to survive restarts.
-- **The Rewind Test:** Ingests hardware thermal jitter (`std::random_device`) to empirically test computational determinism.
-
-The entire CUDA backend compiles into a clean `cuda_transfer.dll` behind an `extern "C"` boundary, tested with 200 automated unit/integration tests with zero VRAM leaks.
-
-Would love feedback from the systems and ML engineering community!
-
-GitHub: [Insert Link]  
-Documentation: [Insert Link]
+Docs Index: [00_INDEX.md](./00_INDEX.md) | Developer Context: [AI_CONTEXT.md](./AI_CONTEXT.md)

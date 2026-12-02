@@ -1,242 +1,81 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 06. Weight Persistence Specification
+# Chapter 06 — Weight & Vocabulary Persistence Specification
 
-An artificial intelligence model that exists only in volatile VRAM suffers from complete amnesia: the instant the process terminates, the adjusted parameters are lost. To establish permanent model memory across reboots and facilitate open-source distribution, Project Axiom implements a strict binary file format: **`weights.axiom`**.
-
-This document defines the binary layout of the file format, the atomic two-stage write protocol, CUDA stream synchronization, and corruption resistance safeguards.
+> **Updated as of 2nd December 2026.** Documents the exact binary formats defined in [config.hpp](../core/include/config.hpp), [ai.cpp](../core/src/ai.cpp), [parser.cpp](../core/util/parser.cpp), and [main.cpp](../core/src/main.cpp). Supersedes any older notes referencing hypothetical `AXIOM_W1`, `AXIOM_O1`, or `optimizer.axiom` files, which do not exist in the codebase.
 
 ---
 
-## 1. The `weights.axiom` Binary File Format
+## 1. Canonical Persistent File Layout (Anchored to `core_dir`)
 
-The `weights.axiom` file is divided into a 56-byte compiler-safe header followed immediately by contiguous floating-point parameter payloads (projection weights, biases, and the master learnable embedding table):
+All runtime paths are deterministically anchored relative to `core_dir` in [main.cpp](../core/src/main.cpp) so CLI behavior never drifts across launch working directories:
 
-```
-+-------------------------------------------------------------------------------+
-|                       AXIOM WEIGHT HEADER (56 Bytes)                          |
-|  +-------------------------------------------------------------------------+  |
-|  |  magic[8]        : "AXIOM_W1" (8 ASCII bytes)                           |  |
-|  |  version         : uint32_t (Value = 1)                                 |  |
-|  |  in_dim          : uint32_t (Input context dimension)                   |  |
-|  |  out_dim         : uint32_t (Output projection dimension)               |  |
-|  |  vocab_size      : uint32_t (Value = 65,536 dense codebook tokens)      |  |
-|  |  embedding_dim   : uint32_t (Value = 32 dimensions)                     |  |
-|  |  dtype           : uint32_t (Value = 0: IEEE 754 FP32)                  |  |
-|  |  data_bytes      : uint64_t (Total tensor payload byte length)          |  |
-|  |  crc32           : uint32_t (Payload checksum)                          |  |
-|  |  reserved        : uint32_t (Zero padding for 64-bit alignment)         |  |
-|  +-------------------------------------------------------------------------+  |
-+-------------------------------------------------------------------------------+
-|                       RAW TENSOR PAYLOAD                                      |
-|  +-------------------------------------------------------------------------+  |
-|  |  Projection Weights W : (out_dim * in_dim) floats                       |  |
-|  |  Projection Biases b  : out_dim floats                                  |  |
-|  |  Master Embed Table   : (vocab_size * embedding_dim) floats (8,388,608 B)| |
-|  +-------------------------------------------------------------------------+  |
-+-------------------------------------------------------------------------------+
-```
-
-### Compiler-Safe Struct Definition
-In [`core/include/ai.h`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/ai.h), the header struct is packed with strict alignment to prevent non-deterministic compiler padding:
-
-```cpp
-#pragma pack(push, 1)
-struct AxiomWeightHeader {
-    char magic[8];        // "AXIOM_W1"
-    uint32_t version;     // Format version (1)
-    uint32_t in_dim;      // Input dimensions
-    uint32_t out_dim;     // Output dimensions
-    uint32_t vocab_size;  // Dense vocabulary capacity (65,536)
-    uint32_t embedding_dim; // Vector dimensions per token (32)
-    uint32_t dtype;       // Data type (0 = FP32, 1 = BF16)
-    uint64_t data_bytes;  // Total size of following tensor payload
-    uint32_t crc32;       // Checksum / validation hash
-    uint32_t reserved;    // Padding / future flags
-};
-#pragma pack(pop)
-```
+| File / Directory | Binary Format / Magic | Purpose |
+| :--- | :--- | :--- |
+| `core/training/weights.axiom` | `AxiomWeightHeader` (`AXIOM_V2`, 64 B) or `LegacyWeightHeader` (`AXIOM_V1`, 56 B) + `TXF3` (`0x54584633`) | Embedding/head parameters + 4-layer Causal SwiGLU transformer weights |
+| `core/training/vocab.axiom` | `AXVK` (version 1) + trailing `BPE1` merge table | Active multimodal + Byte-Level BPE string-to-ID dictionary & merge ranks |
+| `core/database/embedded_data.bin` | Raw contiguous little-endian `uint32_t` stream | Globally block-shuffled `~65,536`-token training ocean (`36.0 MB` for Dec 2 run) |
+| `core/models/` (`.gitkeep`) | `AxiomModelConfig` (`0x4D4F4958U` `"XIOM"` v2, 64 B) + FP32/BF16 stacked weights | Tracked directory for `axiom.axiom`, `axiom3b.axiom`, `axiom_vocab.axiom` (`MapViewOfFile` mmap) |
 
 ---
 
-## 2. The Atomic Two-Stage Write Protocol
+## 2. `weights.axiom`: `AXIOM_V2`, `AXIOM_V1` & `TXF3` Serialization
 
-Directly writing parameters to the production `weights.axiom` file introduces a critical data integrity vulnerability. If the application crashes, the host machine loses power, or disk storage is exhausted mid-write, the existing file is truncated or corrupted, destroying the model permanently.
+### A. Header Layout (`core/include/config.hpp`)
 
-Project Axiom implements an **Atomic Two-Stage Write Protocol** in [`AI::save_weights()`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/ai.cpp):
+Project Axiom evolved from `LegacyWeightHeader` (`56 bytes`) to **`AxiomWeightHeader` (`64 bytes`)** to prevent silent vocabulary/checkpoint mismatches:
 
-```
-                        [TRAINING PROCESS]
-                                │
-               1. Pull weights from GPU & sync stream
-                                │
-                                ▼
-                   [weights.axiom.tmp]
-               2. Full write to temporary file
-                                │
-                                ▼
-                     Flush and Close Stream
-                                │
-                                ▼
-       3. Atomic File System Rename (std::filesystem::rename)
-                                │
-            [weights.axiom.tmp] ───► [weights.axiom]
-                                │
-                                ▼
-                  [PERMANENT VERIFIED WEIGHTS]
-```
+| Field | `LegacyWeightHeader` (`AXIOM_V1`, 56 B) | `AxiomWeightHeader` (`AXIOM_V2`, 64 B) | Role |
+| :--- | :--- | :--- | :--- |
+| `magic` | `"AXIOM_V1"` (`8 bytes`) | `"AXIOM_V2"` (`8 bytes`) | Format version discriminator |
+| Geometry & Metrics | Core dimensions, step/epoch metadata (`48 bytes`) | Core dimensions, step/epoch metadata (`48 bytes`) | Validates dimensions against `shared_params.h` invariants |
+| `vocabulary_checksum` | *Not present* | **`uint64_t`** (`8 bytes`) | **64-bit FNV-1a digest** over active `vocab.axiom` entries + `BPE1` merges |
 
-### Execution Steps
-1. **Device Synchronization:** The host issues `cudaStreamSynchronize()` to guarantee all active Tensor Core operations and SGD kernel updates have completed.
-2. **Device-to-Host Pull:** If weights are dirty on the GPU, the master weight array is synchronized back to host memory.
-3. **Staging File Serialization:** Parameters are serialized to a temporary staging file: `weights.axiom.tmp`.
-4. **I/O Flush:** The stream is flushed and explicitly closed, guaranteeing all data has cleared the operating system buffer cache.
-5. **Atomic Rename:** The staging file replaces the target file via `std::filesystem::rename("weights.axiom.tmp", "weights.axiom")`. 
+### B. `TXF3` Transformer Block Format (`core/src/ai.cpp`)
 
-On modern operating systems (NTFS / ext4), the rename operation is an atomic metadata swap. If any error occurs prior to the rename, the original valid `weights.axiom` remains completely intact and uncorrupted.
+Immediately following the embedding/header section, transformer weights serialize under magic **`TXF3` (`0x54584633`)**:
+1. Layer metadata (`layers`, `dim`, `ffn`).
+2. `final_scale[dim]` (final pre-LM RMSNorm learnable `gamma`).
+3. Per-layer contiguous FP32 arrays (`l = 0 .. layers - 1`):
+   - Attention projections: `Q`, `K`, `V`, `O`
+   - SwiGLU MLP projections: `Gate`, `Up`, `Down`
+   - Learnable RMSNorm scales: `attention_scale[dim]` and `feedforward_scale[dim]`
+
+### C. Strict Load-Time Integrity & `restore_brain` Behavior (`main.cpp` & `ai.cpp`)
+
+- **Hard Vocab Checksum Gate:** Loading an `AXIOM_V2` checkpoint compares the embedded `uint64_t vocabulary_checksum` against `Parser::compute_vocabulary_checksum` computed on the active `vocab.axiom`.
+  - **Mismatch Behavior:** Fails fast with an explicit vocabulary-checksum mismatch error (exit code `1` in headless checks), blocking garbage chat decoding or corrupted gradient updates.
+- **Explicit Error vs. Missing File Distinction (`restore_brain`):** `restore_brain` distinguishes a missing `weights.axiom` from a corrupt/incompatible checkpoint so transformer load failures are never misreported as `"No checkpoint found"`.
+- **Crash-Safe Atomic Commits:** Checkpoints stream to a staged temporary path and flush before replacing `weights.axiom`, ensuring Ctrl+C / `[S]` / `[Q]` interrupts cannot leave half-written headers on disk.
 
 ---
 
-## 3. GPU Stream Synchronization Prior to Serialization
+## 3. `vocab.axiom`: `AXVK` + Byte-Level BPE (`BPE1`) Specification
 
-Because CUDA operations are asynchronous, launching kernel updates followed immediately by host disk writes introduces a severe race condition:
+Defined in [parser.hpp](../core/include/parser.hpp) and implemented in [parser.cpp](../core/util/parser.cpp):
 
-```cpp
-// INCORRECT: Host reads host/device memory while GPU is still updating it!
-sgd_rank1_update_kernel<<<...>>>(...);
-save_weights("weights.axiom"); // RACE CONDITION! Partial updates written to disk.
-```
-
-### The Synchronization Barrier
-In Axiom, [`AI::save_weights()`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/ai.cpp) enforces a strict hardware barrier:
-
-```cpp
-// Ensure all device updates in stream are complete
-if (gpu_state && gpu_state->stream_compute) {
-    cudaStreamSynchronize(gpu_state->stream_compute);
-}
-```
-
-The CPU halts until the GPU's command queue has completely drained. Only when the mathematical state is settled in silicon are the parameters read and written to disk.
+1. **Primary Dictionary (`AXVK` v1):**
+   - Begins with `"AXVK"` header + version `1`.
+   - Stores each active token tuple as `[uint32_t length][raw byte sequence][uint32_t token_id]`.
+   - Slots `772..1027` preserve all **256 byte primitives** (`register_base_bytes`), guaranteeing deterministic `0 <UNK>` encoding/decoding.
+2. **Trailing BPE Merge Table (`BPE1`):**
+   - Appends magic `"BPE1"`, `uint64_t merge_count`, and `merge_count` sequential `BytePairMerge` tuples `(left, right, merged)`.
+   - On `load_vocabulary`, `rebuild_merge_ranks` reconstructs exact priority-ordered pair lookup tables in $O(M)$ time and verifies/updates the 64-bit vocabulary checksum used by `AXIOM_V2`.
 
 ---
 
-## 4. Integrity Validation and Graceful Degradation on Load
+## 4. `axiom.axiom` (`XIOM` v2) Memory-Mapped Format (`core/models/`)
 
-When [`AI::load_weights()`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/ai.cpp) is called (such as during `app.exe --use` or startup), the file undergoes forensic validation before any memory is touched:
-
-```cpp
-bool AI::load_weights(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file.is_open()) {
-        std::cerr << "[ERROR] Cannot open weight file: " << path << std::endl;
-        return false;
-    }
-
-    AxiomWeightHeader header;
-    file.read(reinterpret_cast<char*>(&header), sizeof(header));
-    if (file.gcount() != sizeof(header)) {
-        std::cerr << "[ERROR] Corrupt header in: " << path << std::endl;
-        return false;
-    }
-
-    // 1. Magic byte verification
-    if (std::memcmp(header.magic, "AXIOM_W1", 8) != 0) {
-        std::cerr << "[ERROR] Magic mismatch: Not an Axiom weight file!" << std::endl;
-        return false;
-    }
-
-    // 2. Topology verification
-    if (header.in_dim != 512 || header.out_dim != 4) {
-        std::cerr << "[ERROR] Dimension mismatch in: " << path << std::endl;
-        return false;
-    }
-
-    // 3. Payload size verification
-    uint64_t expected_bytes = (512 * 4 + 4) * sizeof(float);
-    if (header.data_bytes != expected_bytes) {
-        std::cerr << "[ERROR] Payload size corrupt in: " << path << std::endl;
-        return false;
-    }
-
-    // Read payload...
-    file.read(reinterpret_cast<char*>(weights.data()), 2048 * sizeof(float));
-    file.read(reinterpret_cast<char*>(biases.data()), 4 * sizeof(float));
-
-    // Synchronize loaded parameters to GPU
-    sync_weights_to_device();
-    return true;
-}
-```
-
-### Forensic Defenses
-1. **Magic Mismatch:** Files missing the exact 8-byte `"AXIOM_W1"` identifier are immediately rejected without attempting to parse payload data.
-2. **Dimension Mismatch:** Models saved with incompatible layer dimensions are rejected to prevent buffer overflows during matrix multiplication.
-3. **Partial File Immunity:** If a truncated file is passed, `file.gcount()` detects the missing bytes, aborts the read, and prevents memory corruption.
-4. **Graceful Fallback:** If `weights.axiom` does not exist or fails validation, the engine does not crash. It logs an explanatory message and falls back to random symmetry-breaking initialization, allowing training to begin from scratch safely.
+For full-depth **`24`-layer** (`AXIOM_Weight_LAYERS = 24U`) GQA inference without duplicating tensors into heap buffers:
+- **`AxiomModelConfig` (64 bytes, `config.hpp`):** Identified by `magic = 0x4D4F4958U` (`"XIOM"`), `version = 2U`, encoding vocabulary size, `2048` hidden dimension, `32` Q / `8` KV GQA geometry, `6144` FFN, and `24` layers.
+- **`AI::load_axiom_model_mmap` (`ai.cpp`):** Opens the model file via Win32 `MapViewOfFile`, validating header magic/version directly over the mapped virtual address space so OS page caching streams multi-gigabyte slices cleanly on demand.
 
 ---
 
-## 5. The `optimizer.axiom` Binary Specification (Curing AI Amnesia)
+## 5. Summary of Data Lifecycle
 
-To prevent the engine from experiencing amnesia across training sessions, Axiom persists the entire optimization state—including the first and second moments of the AdamW optimizer—into a companion binary file: `optimizer.axiom`.
-
-```
-+-------------------------------------------------------------------------------+
-|                       AXIOM OPTIMIZER HEADER (64 Bytes)                       |
-|  +-------------------------------------------------------------------------+  |
-|  |  magic[8]        : "AXIOM_O1" (8 ASCII bytes)                           |  |
-|  |  version         : uint32_t (Value = 1)                                 |  |
-|  |  step_count      : uint64_t (Cumulative training steps completed)      |  |
-|  |  learning_rate   : float    (Current active learning rate)              |  |
-|  |  beta1           : float    (First moment decay coefficient, e.g. 0.90) |  |
-|  |  beta2           : float    (Second moment decay coefficient, e.g. 0.999)| |
-|  |  eps             : float    (Numerical stability constant, 1e-8)        |  |
-|  |  weight_decay    : float    (Decoupled weight decay coefficient)        |  |
-|  |  num_tensors     : uint32_t (Total parameter tensor count)              |  |
-|  |  payload_bytes   : uint64_t (Total bytes of serialized moment arrays)   |  |
-|  |  crc32           : uint32_t (CRC32 checksum of moment payload)          |  |
-|  |  reserved        : uint32_t (Zero padding for 64-bit alignment)         |  |
-|  +-------------------------------------------------------------------------+  |
-+-------------------------------------------------------------------------------+
-|                       RAW MOMENT TENSOR PAYLOAD                               |
-|  +-------------------------------------------------------------------------+  |
-|  |  Momentum Array m_t (Projection W & b)   : IEEE FP32 floats             |  |
-|  |  Variance Array v_t (Projection W & b)   : IEEE FP32 floats             |  |
-|  |  Momentum Array m_t (Embedding Table)   : (65,536 * 32) FP32 floats    |  |
-|  |  Variance Array v_t (Embedding Table)   : (65,536 * 32) FP32 floats    |  |
-|  +-------------------------------------------------------------------------+  |
-+-------------------------------------------------------------------------------+
-```
-
-### Compiler-Safe Optimizer Header Struct
-```cpp
-#pragma pack(push, 1)
-struct AxiomOptimizerHeader {
-    char magic[8];         // "AXIOM_O1"
-    uint32_t version;      // Format version (1)
-    uint64_t step_count;   // Completed global steps
-    float learning_rate;   // Active learning rate
-    float beta1;           // 0.90f
-    float beta2;           // 0.999f
-    float eps;             // 1e-8f
-    float weight_decay;    // Weight decay rate
-    uint32_t num_tensors;  // Parameter groups count
-    uint64_t payload_bytes;// Byte count of moment data
-    uint32_t crc32;        // Integrity checksum
-    uint32_t reserved;     // 64-bit boundary alignment
-};
-#pragma pack(pop)
-```
-
-### Two-Stage Atomic Write for Optimizer States
-Just like `weights.axiom`, writing the optimizer state uses the two-stage atomic protocol:
-1. Stream synchronize GPU memory to settle all active AdamW updates.
-2. Serialize state to `optimizer.axiom.tmp`.
-3. Flush and close file handles.
-4. Atomically rename `optimizer.axiom.tmp` $\longrightarrow$ `optimizer.axiom`.
-
-When training is resumed with `app.exe --train`, Axiom detects `optimizer.axiom`, restores momentum and variance vectors directly into GPU memory, and continues gradient updates with zero loss of acceleration.
+1. **Bulk Training Writes:** `core/asset_sample/` $\rightarrow$ `vocab.axiom` (`AXVK` + `BPE1`) + `embedded_data.bin` (`uint32_t` shuffled blocks) $\rightarrow$ `weights.axiom` (`AXIOM_V2` w/ vocab checksum + `TXF3`).
+2. **Chat / C-API Reads:** Loads `vocab.axiom` (computes 64-bit FNV-1a checksum) $\rightarrow$ validates & restores `weights.axiom` $\rightarrow$ serves autoregressive tokens cleanly with zero drift across restarts.

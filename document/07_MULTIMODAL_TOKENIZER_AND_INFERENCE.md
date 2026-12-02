@@ -1,170 +1,104 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# 07. Multimodal Tokenizer and Inference Engine
+# Chapter 07 — Multimodal Tokenizer & Inference Engine
 
-In traditional artificial intelligence architectures, different modalities (text, vision, audio) are processed by separate, disjoint tokenizers and encoder stacks (e.g., BPE for text, ViT patches for vision, Mel-spectrogram convolutions for audio). These pipelines introduce severe software complexity and impedance mismatches when modalities interact.
-
-Project Axiom implements an **Early-Fusion Omni-Modal Architecture**—the exact foundational design pattern leveraged by frontier models like GPT-4o and Gemini. All modalities are ingested through a unified four-stage pipeline, quantized into a dense, bounded codebook ($V = 65,536$), and embedded into a learnable 32-dimensional geometric space in GPU VRAM.
+> **Updated as of 2nd December 2026.** Documents the active unified `151,936`-slot vocabulary (`AXIOM_VOCAB_SIZE`), native Byte-Level BPE (`0 <UNK>`), multimodal decompression/compression codecs, `2048D` BF16/FP32 VRAM gather, KV-cached autoregressive generation (`step_trained_transformer`), and PagedAttention block management.
 
 ---
 
-## 1. The Four-Stage Multimodal Ingestion Pipeline
+## 1. Unified Multimodal Pipeline Overview
 
-Reading raw compressed bytes directly into a neural tokenizer is an architectural trap: the network wastes its parameter capacity trying to reverse-engineer zlib/FlateDecode compression tables or MP4 box framing rather than learning physics, language, or visual geometry.
+Rather than running disconnected tokenizer binaries per modality, Project Axiom processes text, documents, imagery, video, and audio inside a single integer vocabulary `[0 .. 151,935]` defined in [config.hpp](../core/include/config.hpp) and [parser.hpp](../core/include/parser.hpp):
 
-Axiom enforces a strict, four-stage ingestion pipeline:
-
+```text
+  Raw Corpus / Interactive Prompt
+        |
+        +--> [Files on Disk] --> Identifier::identify_directory (magic bytes + extension)
+        |                              |
+        |                              +--> decompress_document (TXT, MD, PDF)
+        |                              +--> decompress_image    (RGB frames -> [4..259] / [260..515])
+        |                              +--> Decompressor Audio  (PCM -> [516..771])
+        |
+        +--> [Raw UTF-8 String] -------> Parser::encode_byte_tokens (Byte-Level BPE, 0 <UNK>)
+                                               |
+                                               v
+                             1024 x uint32_t Context Window (4.00 KB DMA)
+                                               |
+                                               v
+                             GPU Gather -> 1024 x 2048D BF16/FP32 Tensor (4.00 MB VRAM)
+                                               |
+                                               v
+                             4-Layer Causal SwiGLU / 24-Layer GQA XIOM Transformer
+                                               |
+                                               v
+                             Logits -> Top-K / Top-P / Temp Sampler -> Token ID
+                                               |
+                                               +--> [772..151039] decode_byte_tokens -> Console / C ABI
+                                               +--> [4..259]      CompressImage -> 24-bit .bmp
+                                               +--> [516..771]    CompressAudio -> 16-bit .wav
 ```
-+-----------------------------------------------------------------------------------+
-|                        THE FOUR-STAGE INGESTION PIPELINE                          |
-|                                                                                   |
-|  [Stage 1: THE IDENTIFIER] (The Switchboard)                                      |
-|  • Inspects file extensions & magic bytes (e.g. 0xFF 0xD8 for JPEG, %PDF for PDF) |
-|  • Routes raw file streams to the appropriate specialized decompressor            |
-|                                      │                                            |
-|                                      ▼                                            |
-|  [Stage 2: THE DECOMPRESSOR] (The Extractor)                                      |
-|  • Strips compression/container wrappers to expose the raw semantic payload:     |
-|    - .pdf / .docx  ──► Clean UTF-8 text & equations (zlib stripped via decom_doc) |
-|    - .mp4 / .mov   ──► Raw RGB pixel arrays (h.264 stripped via decom_video)      |
-|    - .wav / .ogg   ──► Raw PCM audio amplitudes (RIFF stripped via decom_audio)   |
-|    - .png / .jpg   ──► Uncompressed RGB bitmaps (decom_image)                     |
-|                                      │                                            |
-|                                      ▼                                            |
-|  [Stage 3: THE SANITIZER & TOKENIZER] (The Quantizer)                             |
-|  • Lowercases characters, strips punctuation, and assigns dense integer IDs       |
-|  • Dense Unified Codebook: V = 65,536 (Words, numbers, pixels, and waveforms)     |
-|                                      │                                            |
-|                                      ▼                                            |
-|  [Stage 4: THE EMBEDDER] (The VRAM Matrix)                                        |
-|  • Uploads 128 integer token IDs (512 bytes) across PCIe to GPU                   |
-|  • Fast CUDA gather kernel pulls 32D geometric vectors from d_embedding_table     |
-+-----------------------------------------------------------------------------------+
-```
-
-### The Dual Ingestion Workflows
-The engine differentiates cleanly between file processing and manual input:
-
-1. **Workflow 1: File Ingestion (Bulk or Single Asset):**
-   $$\text{File on Disk} \longrightarrow \text{Identifier} \longrightarrow \text{Decompressor} \longrightarrow \text{Sanitizer} \longrightarrow \text{Tokenizer} \longrightarrow \text{Embedder}$$
-   Requires full extraction because semantic data is locked inside compressed containers.
-
-2. **Workflow 2: Raw Manual Text Input (CLI Console):**
-   $$\text{Raw String} \longrightarrow [\text{Identifier Bypassed}] \longrightarrow [\text{Decompressor Bypassed}] \longrightarrow \text{Sanitizer} \longrightarrow \text{Tokenizer} \longrightarrow \text{Embedder}$$
-   When a user types text directly into the CLI, the data is already uncompressed UTF-8. The engine bypasses Stages 1 and 2, passing the string straight to the sanitizer and tokenizer.
 
 ---
 
-## 2. Dense Early-Fusion Codebook ($V = 65,536$)
+## 2. The `151,936`-Slot Multimodal Codebook (`namespace vocab`)
 
-Legacy sparse architectures utilized multi-billion offsets (e.g. 1B for numbers, 2B for images, 3B for video). Indexing tables across billions of slots creates catastrophic VRAM memory walls and allocation failures.
+Exact partition boundaries enforced across [shared_params.h](../core/include/shared_params.h) and [config.hpp](../core/include/config.hpp):
 
-Axiom consolidates all modalities into a **compact, contiguous 16-bit addressable range $[0, 65535]$**:
-
-| Slot Range | Capacity | Modality | Content & Generation Method |
+| Slot Range | Capacity | Modality / Partition | Encoding Semantics |
 | :--- | :--- | :--- | :--- |
-| **`[0 .. 3]`** | 4 tokens | **Special Reserved** | `<PAD>=0`, `<UNK>=1`, `<BOS>=2`, `<EOS>=3`. |
-| **`[4 .. 64,511]`** | 64,508 tokens | **Text & Numbers** | Unified vocabulary (`main_dictionary`). Preserves natural co-occurrence between words and quantities (e.g. `"gravity"` and `"9.8"`). |
-| **`[64,512 .. 64,767]`** | 256 tokens | **Discrete Vision** | Discrete byte-level pixel values (`0x00 .. 0xFF`) and spatial codebook indices. |
-| **`[64,768 .. 65,023]`** | 256 tokens | **Discrete Audio** | Discrete acoustic amplitude quantization slots (`0x00 .. 0xFF`). |
-| **`[65,024 .. 65,535]`** | 512 tokens | **Reserved** | Expansion slots for 3D spatial latents and future modality codebooks. |
-
-```
-0   3 4                                                64511 64512 64767 64768 65023 65024    65535
-+---+-------------------------------------------------------+-----+-----+-----+--------+
-|SP |       UNIFIED TEXT & NUMERICAL DICTIONARY             | VIS | AUD | EXP | FUTURE |
-+---+-------------------------------------------------------+-----+-----+-----+--------+
-```
-
-### Unifying Text and Numbers (`main_dictionary`)
-Numbers and words share the same linguistic reality: a physics model reading `"acceleration 9.8 m/s^2"` must relate the quantity `"9.8"` to `"acceleration"`. By unifying text and numbers into `main_dictionary`, numbers are ingested directly as tokens, allowing semantic clustering in the vector space.
+| **`[0 .. 3]`** | `4` | **Control Tokens** | `vocab::PAD = 0`, `vocab::UNK = 1`, `vocab::BOS = 2`, `vocab::EOS = 3` |
+| **`[4 .. 259]`** | `256` | **Visual Codebook** | Quantized discrete visual byte/patch values |
+| **`[260 .. 515]`** | `256` | **Video Codebook** | Quantized discrete video frame values |
+| **`[516 .. 771]`** | `256` | **Acoustic Codebook** | Discrete PCM amplitude quantization slots |
+| **`[772 .. 1,027]`** | `256` | **BPE Raw Byte Primitives** | Locked byte values `0x00 .. 0xFF` (`Parser::register_base_bytes`) |
+| **`[1,028 .. 151,039]`** | `150,012` | **Learned BPE Merges** | Subword/word/phrase merges (`train_from_counts`, `default_token_budget = 16,384`) |
+| **`[151,040 .. 151,551]`** | `512` | **Expansion Reserved** | Future latent/codebook slots |
+| **`151,643..151,645`** | `3` | **Chat Framing Tokens** | `<|endoftext|> = 151643`, `<|im_start|> = 151644`, `<|im_end|> = 151645` |
 
 ---
 
-## 3. Learnable VRAM Embedding Matrix ($65,536 \times 32$)
+## 3. Native Byte-Level BPE (`0 <UNK>` Lossless Tokenization)
 
-Static trigonometric formulas (e.g. `sin(id * (d+1))`) are synthetically blind: words like `"bulk"` and `"training"` receive arbitrary unrelated coordinates simply because they were ingested at different times.
+Replaced whitespace word-splitting in [parser.cpp](../core/util/parser.cpp) with native Byte-Level BPE:
 
-Axiom replaces synthetic formulas with a **Learnable Embedding Table** in GPU VRAM:
-
-* **Table Dimensions:** $V \times D = 65,536 \times 32$ elements.
-* **VRAM Footprint:**
-  $$\text{Device Table (BF16)}: 65,536 \times 32 \times 2\text{ bytes} = 4,194,304\text{ bytes} \approx 4.19\text{ MB}$$
-  $$\text{Master Table (FP32)}: 65,536 \times 32 \times 4\text{ bytes} = 8,388,608\text{ bytes} \approx 8.39\text{ MB}$$
-* **Chaos Initialization:** Weights are initialized uniformly in $[-1/\sqrt{D}, +1/\sqrt{D}] \approx [-0.1768, +0.1768]$.
-* **Semantic Emergence:** The backward scatter kernel with `atomicAdd` adjusts the master coordinates based on context, physically clustering related concepts together over time.
+1. **Base Byte Primitives (`772..1027`):** `Parser::register_base_bytes` registers all `256` single-byte states before scanning any corpus. Every possible UTF-8 character, Unicode punctuation mark, number, or code symbol already exists as an atomic byte ID.
+2. **Pre-Tokenization & Frequency Training (`split_pre_tokens`, `train_from_counts`):** Splits input text cleanly and merges frequent adjacent pairs (`pack_token_pair`, `default_min_frequency = 3`) up to `default_token_budget` (`16,384` active slots in the Dec 2, 2026 corpus: `16,128` merges + `256` bytes = `16,384`, producing **`10,484,371` tokens** with **`0 <UNK>`**).
+3. **Priority-Ordered Encoding (`encode_byte_tokens`):** Applies learned `BytePairMerge` ranks deterministically, preserving exact leading spaces (`" University"`, `" Physics"`) and subword morphology.
+4. **Vocab Serialization & 64-Bit Integrity (`vocab.axiom`):** Persisted in `AXVK` (v1) + trailing `BPE1` format; `Parser::compute_vocabulary_checksum` generates a 64-bit FNV-1a checksum verified against `AxiomWeightHeader` (`AXIOM_V2`) on every load.
 
 ---
 
-## 4. The Interactive Inference Pipeline (`--use`)
+## 4. Learnable Embedding Table (`151,936 x 2048`) & VRAM Gather
 
-When launched with `app.exe --use`, the engine executes real-time local inference:
-
-```
-[User Input Prompt]
-         │
-         ▼
-[Workflow 2: Sanitizer]    ===> Lowercase & punctuation stripping
-         │
-         ▼
-[Tokenizer Lookup]         ===> Maps words to uint32_t IDs [4 .. 64511]
-         │
-         ▼
-[Context Padding / Slice]  ===> Aligned to 128 tokens
-         │
-         ▼
-[PCIe DMA Upload]          ===> 512 bytes sent to GPU pinned buffer
-         │
-         ▼
-[CUDA Gather Kernel]       ===> Expands 128 IDs into 128x32 matrix in VRAM
-         │
-         ▼
-[Tensor Core GEMM]         ===> CUTLASS EVT linear forward pass on RTX 4080
-         │
-         ▼
-[Output Projection]        ===> Continuous prediction vector y in R^32
-         │
-         ▼
-[Top-1 Dot Product / L2]   ===> Finds best matching token in VRAM
-         │
-         ▼
-[Output Codec / Detoken]   ===> Maps token ID back to text or media
-         │
-         ▼
-[Terminal Stream Output]
-```
+- **Geometry:** $V \times D = 151,936 \times 2,048$ elements (`AXIOM_VOCAB_SIZE x AXIOM_TOKEN_DIM`).
+- **PCIe Amplification:** Uploading a `1,024`-token prompt requires `4.00 KB` over PCIe DMA; GPU lookup produces `4.00 MB` (`BF16`) or `8.00 MB` (`FP32`) inside GDDR6 (`369.3 GB/s` sustained stress bandwidth).
+- **Initialization:** Uniform `±0.0011960399f` (`±sqrt(3 / 2097152)`), seeded deterministically via `AXIOM_RANDOMIZER_SEED = 42U` / `config::random_seed = 1337U`.
 
 ---
 
-## 5. The Output Codecs (The Compressor)
+## 5. Autoregressive Inference & Sampling (`--chat`)
 
-Frontier generative architectures do not output finished `.mp4` or `.pdf` files directly; they output abstract mathematical token distributions. To render results for humans, Axiom defines the inverse pipeline via **Output Codecs**:
+### A. Active KV-Cached 4-Layer Causal SwiGLU (`step_trained_transformer`)
 
-1. **Text Detokenizer:**
-   - Evaluates token IDs in the linguistic range $[4, 64511]$.
-   - Looks up the token string in `reverse_main_dictionary`.
-   - Streams UTF-8 characters directly to the console output.
-2. **Visual Output Codec ([`CompressImage`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/compressor/compress_image.hpp)):**
-   - Evaluates discrete visual tokens $[64512, 64767]$.
-   - Maps tokens back to RGB pixel values and spatial patches.
-   - Encodes raw frames into valid 24-bit uncompressed `.bmp` files with full container headers and 100% bit-accurate round-trip reconstruction.
-3. **Acoustic Output Codec ([`CompressAudio`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/compressor/compress_audio.hpp)):**
-   - Evaluates discrete acoustic tokens $[64768, 65023]$.
-   - Maps tokens back to 16-bit 44.1 kHz linear PCM waveforms and writes valid RIFF `.wav` headers with 100% bit-accurate round-trip reconstruction.
+When running `app.exe --chat` or [axiom_c_api.cpp](../core/src/axiom_c_api.cpp):
+1. `restore_brain` validates `vocab.axiom` (`AXVK` + `BPE1`) and `weights.axiom` (`AXIOM_V2` checksum match + `TXF3` layers).
+2. Prompt tokens prefill once and update cached Key/Value slices via `AI::step_trained_transformer` (`AI::forward_transformer_step` / `AI::generate`).
+3. **Sampling Parameters (`config.hpp`):**
+   - `default_temperature = 0.7f` (`Temp 0.00` performs greedy argmax; `Temp 0.70` breaks greedy loops cleanly in observed chat runs)
+   - `default_top_k = 40`, `default_top_p = 0.9f`, `default_max_new_tokens = 512`
+4. **Measured Chat Throughput (`output.md`):** **`247.9 – 330.7 tok/s`** locally on RTX 4080 Laptop GPU, with hardware prefill benchmark TTFT at **`2.0 ms`** and decode sweep at **`552.6 tok/s`**.
 
----
+### B. 24-Layer `XIOM` v2 Memory-Mapped Path (`axiom.axiom`)
 
-## 6. PagedAttention & Copy-On-Write (COW) Prefix Caching
-
-During autoregressive generation, KV-cache allocations are managed via **PagedAttention** ([`PagedAttentionBlockTable`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/include/ai.hpp)):
-1. **Fixed 16-Token Pages:** KV caches are mapped into uniform physical blocks, eliminating both internal and external fragmentation.
-2. **Prefix Sharing & COW:** Shared prompt prefixes reuse physical pages across generation instances until output paths diverge, achieving 100% block reuse in multi-turn inference.
+`AI::load_axiom_model_mmap` zero-copy maps `64`-byte `AxiomModelConfig` (`0x4D4F4958U` `"XIOM"` v2) `24`-layer (`32` Q / `8` KV GQA) checkpoints from `core/models/` via Win32 `MapViewOfFile`.
 
 ---
 
-## 7. Verification Metrics
+## 6. Multimodal Output Codecs & Paged KV Cache
 
-All tokenizer, decompressor, compressor, and inference subsystems are comprehensively tested within the **429-test automated verification suite** (`test_decompressor.cpp`, `test_tokenization.cpp`, `test_inference.cpp`, `test_ai.cpp`), with 100% passing tests and zero memory leaks.
+- **Visual Output (`CompressImage` — [compress_image.hpp](../core/include/compressor/compress_image.hpp)):** Maps `[4..259]` tokens into 24-bit uncompressed `.bmp` containers with lossless round-trip verification (`test_decompressor`: `74/74`).
+- **Acoustic Output (`CompressAudio` — [compress_audio.hpp](../core/include/compressor/compress_audio.hpp)):** Maps `[516..771]` tokens into 16-bit linear PCM `.wav` RIFF containers.
+- **PagedAttention KV Allocation (`PagedBlockManager` — [paged_cache.hpp](../core/include/paged_cache.hpp)):** Organizes up to `2,048` physical `16`-token KV pages (`32,768` max context) with Copy-on-Write (COW) prefix sharing validated across `test_inference` (`86/86`).

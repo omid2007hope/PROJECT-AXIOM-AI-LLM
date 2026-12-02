@@ -1,47 +1,42 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
 # High-Density Curated Training Plan: Control-Token Architecture
 
+> **Updated as of 2nd December 2026.** Synchronized with Project Axiom's `151,936`-slot unified codebook (`AXIOM_VOCAB_SIZE`), native Byte-Level BPE (`0 <UNK>`), `2048D` / `1024`-context Causal SwiGLU (`4` active layers / `24` max layers), and verified CLI workflow in [08_CLI_MANUAL_AND_OPERATIONS.md](./08_CLI_MANUAL_AND_OPERATIONS.md).
+
+---
+
 ## 1. Core Philosophy
 
-This training pipeline discards the brute-force method of bulk data scraping. Instead, it utilizes High-Density Curated Data combined with Explicit Learning Instructions (Control Tokens). By manually engineering the text and injecting structural markers, we mathematically force the attention mechanism to focus on logical rules, drastically steepening the gradient and reducing training time from 48 hours to less than 5 hours.
+This training strategy complements raw bulk corpora with **High-Density Curated Data** paired with explicit structural markers (**Control Tokens**). Injecting semantic delimiters guides grouped-query causal attention directly onto logical boundaries, steepening early loss convergence across compact runs rather than forcing the network to guess structural transitions over noisy dumps.
 
 ---
 
-## 2. Tokenizer Engineering (The Learning Instructions)
+## 2. Tokenizer Integration in Axiom (`AXIOM_VOCAB_SIZE = 151,936`)
 
-Before writing a single line of training data, you must define the markers that will guide the engine. These markers are added to the tokenizer's vocabulary as `special_tokens` so they are never split into smaller byte-chunks.
+Control markers work best when treated distinctly from ordinary prose tokens:
 
-### Recommended Control Tokens for Assembly
-- `<|concept_start|>` and `<|concept_end|>`: Bounds a specific logical rule.
-- `<|rule_register|>`: Anchors attention to register manipulation.
-- `<|rule_memory|>`: Anchors attention to memory addressing and pointers.
-- `<|rule_control_flow|>`: Anchors attention to jumps and loops.
-- `<|commentary|>`: Separates the code from your plain-English explanations.
+### Recommended Control Tags (Example: Assembly / Systems Corpus)
+* `<|concept_start|>` and `<|concept_end|>`: Delimits a self-contained logical rule.
+* `<|rule_register|>`: Anchors attention onto register state changes.
+* `<|rule_memory|>`: Anchors attention onto memory addressing and pointers.
+* `<|rule_control_flow|>`: Anchors attention onto branches, jumps, and loops.
+* `<|commentary|>`: Separates raw instructions from plain-English explanations.
 
-### Implementation Note
-When initializing your tokenizer (e.g., in HuggingFace/PyTorch), add these explicitly:
-
-```python
-tokenizer.add_special_tokens({'additional_special_tokens': ['<|concept_start|>', '<|rule_register|>', ...]})
-```
-
-> [!IMPORTANT]
-> **Critical:** You must resize the model's embedding matrix afterward:
-> ```python
-> model.resize_token_embeddings(len(tokenizer))
-> ```
+### How Project Axiom Handles Special & Custom Tokens
+* **Zero External Framework Required:** Unlike PyTorch/HuggingFace setups that dynamically call `resize_token_embeddings()`, Project Axiom pre-allocates **`AXIOM_VOCAB_SIZE = 151,936`** slots natively in CUDA VRAM (`2048D` BF16/FP32) via [shared_params.h](../core/include/shared_params.h) and [config.hpp](../core/include/config.hpp).
+* **Reserved Framing & Expansion Slots:** Built-in chat tags occupy `151643..151645` (`<|endoftext|>`, `<|im_start|>`, `<|im_end|>`), while `[151040..151551]` (`EXPANSION`) reserves `512` expansion slots alongside `[772..151,039]` for native **Byte-Level BPE** (`[772..1027]` raw bytes + `[1028+]` frequent merges, **`0 <UNK>`**).
+* **Automatic BPE Compaction:** With `default_min_frequency = 3`, recurring delimiters such as `<|concept_start|>` or `<|rule_register|>` collapse deterministically into single merge tokens inside `vocab.axiom` (`AXVK` + `BPE1`) when repeated across the curated corpus.
 
 ---
 
-## 3. Dataset Architecture (The Handpicked Data)
+## 3. Dataset Formatting Specification
 
-Your `.md` or `.txt` training files must be strictly formatted. Every example should follow a predictable sequence: Introduction -> Code -> Instruction Marker -> Explanation.
+Curated `.md` or `.txt` files placed under [core/asset_sample/](../core/asset_sample/) follow a uniform rhythm: *Introduction -> Code -> Marker -> Commentary*:
 
-### Example Training Block
 ```text
 <|concept_start|>
 Moving immediate values into a 32-bit register.
@@ -49,48 +44,30 @@ Moving immediate values into a 32-bit register.
 MOV EAX, 42
 <|rule_register|>
 <|commentary|>
-The MOV instruction copies the decimal value 42 directly into the EAX register. 
-The destination is always on the left, the source is on the right.
+The MOV instruction copies the decimal value 42 directly into EAX.
+The destination operand is on the left; the source operand is on the right.
 <|concept_end|>
 ```
 
-By placing `<|rule_register|>` right after the code, the engine's attention query ($Q$) matrix forms a massive weight correlation between the token `MOV`, the register `EAX`, and your English explanation. Multi-Head Attention acts as **The Router**, binding the relationship between opcode and register. The downstream SwiGLU feed-forward network acts as **The Processor**, applying the non-linear curvature to compute the conditional logic within the paired Transformer Block (`Input -> RMSNorm -> MHA -> RMSNorm -> SwiGLU -> Output`).
+Inside each Causal SwiGLU layer (`RMSNorm -> 32Q/8KV GQA + RoPE -> RMSNorm -> 6144D SwiGLU`), Grouped-Query Attention routes relationships between opcode, register (`EAX`), and explanation, while gated SwiGLU transforms that bound representation inside the `1,024`-token context window.
 
 ---
 
-## 4. Curriculum Design (The Training Sequence)
+## 4. Curriculum Discipline & Axiom's Shuffled Ocean
 
-To prevent the loss curve from plateauing, you must feed the data to the engine sequentially, from lowest complexity to highest complexity. Do not shuffle the dataset across the entire corpus during the first epoch.
-
-### Epoch 1: Progressive Staging
-- **Phase 1: Foundational Syntax**
-  - **Focus:** Basic `MOV`, `ADD`, `SUB`, and register architecture.
-  - **Data:** ~1,000 highly curated blocks.
-- **Phase 2: Memory & Pointers**
-  - **Focus:** `PUSH`, `POP`, `LEA`, stack manipulation, and offsets (e.g., `[EBP-4]`).
-  - **Data:** ~1,500 curated blocks with heavy use of `<|rule_memory|>`.
-- **Phase 3: Control Flow & Logic**
-  - **Focus:** `JMP`, `JZ`, `JNZ`, `CMP`, loops, and function prologues/epilogues.
-  - **Data:** ~2,000 curated blocks.
-
-### Epochs 2–3: Reinforcement
-Now, you can shuffle the entire dataset. The engine has learned the foundational rules and will now solidify the matrix weights.
+Notice how [Parser::prepare_training_ocean](../core/util/parser.cpp) works:
+- For general multi-domain runs (`app.exe --bulk`), Axiom partitions `10` balanced held-out validation blocks (~10%) and globally shuffles `~65,536`-token blocks into `core/database/embedded_data.bin` to avoid file-order bias.
+- For **staged curriculum learning**, feed smaller curated batches sequentially across runs (`AXIOM_V2` checkpoints preserve learned weights safely across stages):
+  1. **Stage 1 (Foundational Syntax):** Place core register/arithmetic examples in `core/asset_sample/`, train with `--bulk`, and verify validation descent (`Val`) before archiving via `--archive`.
+  2. **Stage 2 (Memory & Pointers):** Add stack/addressing blocks (`<|rule_memory|>`), continuing cleanly from the checksum-verified `weights.axiom` (`AXIOM_V2`) + `vocab.axiom`.
+  3. **Stage 3 (Control Flow & Reinforcement):** Train across the combined shuffled corpus (`--epochs 4`) to cement cross-topic generalization.
 
 ---
 
-## 5. Hyperparameter Configuration
+## 5. Hyperparameter Guidance for Small High-Density Corpora
 
-Because this data is mathematically dense and contains zero noise, standard bulk-training hyperparameters will destroy the model (causing catastrophic overfitting).
+Small, hyper-clean corpora memorize quickly if trained unchecked:
 
-- **Learning Rate (LR):** Use a significantly lower learning rate than bulk training (e.g., $1 \times 10^{-5}$ instead of $5 \times 10^{-4}$). The data is so clean that you don't need large gradient steps to escape noise.
-- **Batch Size:** Keep it relatively small (e.g., 4 to 8). Large batch sizes average out the gradients, but you want the engine to deeply feel the impact of each specific `<|concept_start|>` block.
-- **Epochs:** 2 to 4 maximum. High-density data gets memorized very quickly. If you train for 10 epochs, the model will just memorize your exact `.md` files and fail to write novel assembly code.
-- **Weight Decay:** Set this slightly higher (e.g., 0.1) to aggressively punish the network for memorizing and force it to generalize the underlying rules.
-
----
-
-## 6. Execution & Monitoring
-
-- **Monitor the Loss Curve:** You should see a rapid, near-vertical drop in loss within the first 30 minutes, followed by a smooth, low-slope decline.
-- **Evaluate on Unseen Prompts:** After Epoch 2, pause the training and ask the model to generate a block of assembly it has never seen before (e.g., *"Write a loop that counts to 10 in ECX"*).
-- **Check the Control Tokens:** In your testing, prompt the model using your markers (e.g., `User: Write a memory offset <|rule_memory|>`). If the training worked, the model's output will instantly snap to the correct syntax.
+* **Learning Rate (`--lr`):** Active bulk training defaults to `0.0003f` (`16`-step gradient accumulation, global L2 clip `1.0f`, AdamW $\beta_2 = 0.95$). For tiny ultra-dense curated updates (`< 1M` tokens), test lower overrides such as `--lr 0.00005` or `--lr 0.0001` to avoid overshooting narrow loss valleys.
+* **Epochs & Early Stopping (`--epochs`, `--target-loss`):** Cap epochs (`2..4`) and monitor held-out `Val` alongside training `Loss`; stop before `Val` begins rising relative to `Loss`.
+* **Sampling Evaluation (`--chat`):** After checkpoints commit (`weights.axiom` `AXIOM_V2`), verify unseen prompt synthesis using `Temp 0.70` (`Top-K = 40`, `Top-P = 0.9`) via `.\core\build\app.exe --chat`.

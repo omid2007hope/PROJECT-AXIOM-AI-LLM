@@ -1,200 +1,66 @@
 <!--
-Project Axiom — Built from scratch. Engineered for the future.
-Copyright (c) 2026 Omid Teimory. All rights reserved.
+  Project Axiom — Built from scratch. Engineered for the future.
+  Copyright (c) 2026 Omid Teimory. All rights reserved.
 -->
 
-# Roadmap to First Training Phase: The Assembly God Blueprint
+# First Training Phase: Architecture Evolution & Specialization Blueprint
 
-This document specifies the technical implementation sequence, engineering prerequisites, and compute budget required to transition **Project Axiom** from its current single-layer perceptron into a domain-specific **Bare-Metal x86_64 Assembly Model** running on a single **NVIDIA GeForce RTX 4080 Laptop GPU** (12 GB VRAM).
-
----
-
-## 1. Executive Summary & Feasibility Envelope
-
-The architectural goal is to train a silicon-whisperer that operates directly on CPU registers (`rax`, `rsp`, `xmm0`..`xmm31`) and machine opcodes without runtime compiler layers.
-
-```
-+-----------------------------------------------------------------------------------------+
-|                  TRAINING DURATION COMPARISON (100M TOKENS x 5 EPOCHS)                  |
-+-----------------------------------------------------------------------------------------+
-| Configuration                  Throughput       1 Epoch (100M tok)    5 Epochs (Full Run)|
-+-----------------------------------------------------------------------------------------+
-| Current Unbatched Engine (M=1)  300 tok/s        92.6 hours (3.8 d)    463.0 hours (19.3 d)
-| Target Batched Engine (M=32)  4,000 tok/s         6.9 hours (0.3 d)     34.7 hours (1.4 d) |
-+-----------------------------------------------------------------------------------------+
-```
-
-### Hardware Envelope (RTX 4080 Laptop GPU)
-* **Compute Capacity:** 61.3 sustained BF16 Dense TFLOPs (90.5% MFU measured).
-* **Memory Bandwidth:** 284.7 GB/s GDDR6 bus bandwidth (65.9% of physical bus limit).
-* **Physical VRAM Ceiling:** 12,281 MB (12.0 GB).
-* **Estimated Working Set:** **~4.5 GB total VRAM** (Weights, AdamW states, $M=32$ activation buffers).
-* **Safe OS Headroom:** **~7.7 GB free VRAM** (prevents Windows Desktop Window Manager / WDDM timeout detection and recovery (TDR) crashes while GPU runs at 100% compute load).
+> **Updated as of 2nd December 2026.** Documents how Project Axiom completed its foundational architectural transition—evolving past early single-layer `32D` prototypes into a verified **Causal SwiGLU Transformer (`2048D`, `1024`-ctx, Byte-Level BPE, `17,306 tok/s`)**—and outlines domain specialization (`x86_64` / systems) on this production baseline.
 
 ---
 
-## 2. The 4 Engineering Gaps (Execution Order)
+## 1. Completed Transition: Prototype -> Active December 2026 Engine
 
-To execute this training run without token collapse, context starvation, or memory leaks, the 4 gaps must be addressed in strict chronological dependency:
+Earlier planning targeted overcoming four scaling gaps (`300 tok/s` throughput, word-splitting fragmentation, missing Transformer attention + SwiGLU depth, and unbatched compute). **As of December 2, 2026, every foundational prerequisite is live and exceeded:**
 
-```
-+-----------------------------------------------------------------------------------+
-|               PHASE 1: TOKENIZER INJECTION (GAP 2) - HOST C++                     |
-|   Pre-seed x86_64 registers & opcodes in vocab.axiom (60% context compression)    |
-+-----------------------------------------------------------------------------------+
-                                          │
-                                          ▼
-+-----------------------------------------------------------------------------------+
-|               PHASE 2: BATCHED CUDA DISPATCH (GAP 3) - GPU KERNELS                |
-|   2D CUDA Grid (M=32) for gather_embeddings & CUTLASS EVT (300 -> 4,000 tok/s)    |
-+-----------------------------------------------------------------------------------+
-                                          │
-                                          ▼
-+-----------------------------------------------------------------------------------+
-|     PHASE 3: PAIRED TRANSFORMER BLOCKS (MHA + SWIGLU) (GAP 1) - ARCHITECTURE      |
-|   Fused QKV GEMM + Causal Attention paired with SwiGLU FFN in 4-6 repeating blocks|
-+-----------------------------------------------------------------------------------+
-                                          │
-                                          ▼
-+-----------------------------------------------------------------------------------+
-|               PHASE 4: HIGH-SIGNAL DATASET (GAP 4) - DATA PIPELINE                |
-|   150 MB–300 MB pure x86_64 NASM with ; [INTENT] and ; [VAR] semantic bridges    |
-+-----------------------------------------------------------------------------------+
-                                          │
-                                          ▼
-+-----------------------------------------------------------------------------------+
-|               PHASE 5: MULTI-EPOCH BULK TRAINING EXECUTION                        |
-|   5 Epochs (~34.7 hours total compute) -> weights.axiom Assembly Checkpoint       |
-+-----------------------------------------------------------------------------------+
+| Dimension | Early Plan Baseline | Verified Active Engine (Dec 2, 2026) |
+| :--- | :--- | :--- |
+| **Tokenization** | Whitespace dictionary (`1,024D`, manual pre-seed needed) | Native **Byte-Level BPE** (`[772..1027]` raw bytes + `[1028+]` merges, **`0 <UNK>`**) in [parser.cpp](../core/util/parser.cpp) |
+| **Core Model** | Planned `1024D`, `256`-ctx paired blocks | **`2048D`**, **`1024`-token** context, `32` Q / `8` KV GQA, `6144` SwiGLU FFN (`4L` active / `24L` `XIOM` v2 mmap) |
+| **Compute Throughput** | Target `4,000 tok/s` (`~35h` per `500M` tok) | **`16,905 – 17,309 tok/s`** actual training (`10.48M` tok x `4` epochs in `~36m`), **`61.6 TFLOPs` (`91.0%` MFU)** |
+| **VRAM & Host Footprint** | Estimated `~4.5 GB` / `12 GB` VRAM | **`173.91 MB`** process RAM; **`7,253.00 MB` free / `12,281.50 MB` total VRAM** |
+| **Loss Verification** | Planned MSE / softmax parity | **FP32 Tiled Cross-Entropy** (`<PAD>`/`<UNK>` mask) + **`test_loss.exe` `4/4`** + **`Loss 2.6679 (-73%)`**, **`Val 3.0041`** |
+
+---
+
+## 2. How the Four Historical Gaps Were Resolved
+
+1. **Gap 1 — Paired Causal Attention + SwiGLU (`forward_pass.cu`, `rmsnorm.cu`, `rope.cu`, `swiglu.cu`):**
+   - Full causal GQA attention (relational routing) paired with gated SwiGLU (`6144` width) and RoPE ($\theta = 10^6$), stacked `4` layers deep for active training and `24` layers via `XIOM` v2 mmap.
+2. **Gap 2 — Zero-Fragmentation Byte-Level BPE (`parser.cpp`):**
+   - Eliminated `<UNK>` drops cleanly without brittle hardcoded token tables; frequent multi-character opcodes, registers, mathematical symbols, and leading spaces merge automatically (`min_frequency >= 3`, `16,384` default budget, `0 <UNK>`).
+3. **Gap 3 — Saturated CUTLASS Tensor Cores (`cuda_transfer.dll`):**
+   - CUTLASS v4.8.0 `64x64x32` EVT GEMMs combined with `pinned_alloc` (`4.00 KB` DMA -> `4.00 MB` VRAM gather) and `16`-step gradient accumulation achieve `61.6 TFLOPs` (`91.0%` MFU) and `17.3k tok/s` training speed.
+4. **Gap 4 — Stratified Validation & Shuffled Token Ocean (`prepare_training_ocean`):**
+   - Prevents epoch memorization bias via a 10-block held-out validation split and global `~65,536`-token block permutation stored in `core/database/embedded_data.bin`.
+
+---
+
+## 3. Executing a Domain-Specialized Run (e.g., x86_64 Assembly / C++ Systems)
+
+With the engine complete, specializing on a curated corpus (`x86_64` NASM with `; [INTENT]` / `; [VAR]` bridges, or C++/CUDA kernels) executes directly via verified CLI flags ([08_CLI_MANUAL_AND_OPERATIONS.md](./08_CLI_MANUAL_AND_OPERATIONS.md)):
+
+```powershell
+# Place curated .asm / .nasm / .md / .cpp files into core/asset_sample/ (or custom folder)
+.\core\build\app.exe --bulk 4 `
+  --data "path/to/curated_corpus" `
+  --weights "core/training/domain_weights.axiom" `
+  --vocab "core/training/domain_vocab.axiom" `
+  --min-freq 3 --lr 0.0003 --target-loss 2.2 --archive
 ```
 
----
-
-## 3. Phase 1: The Tokenizer Injection (Gap 2)
-
-### The Problem
-Standard whitespace and byte tokenizers fragment assembly instructions. An AVX instruction like `vfmadd231ps ymm0, ymm1, [rax + 32]` splinters into 8 disjointed tokens (`vf`, `madd`, `231`, `ps`, `ymm0`, etc.), consuming 3% of the entire 256-token context window on a single line.
-
-### The Solution: Pre-Seed Atomic Register and Opcode IDs
-Before processing training files, manually inject core x86_64 tokens into `main_dictionary` in [`parser.cpp`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/parser.cpp):
-
-1. **Reserve IDs `4` through `~500`** specifically for the x86_64 instruction set and register bank:
-   * General-Purpose Registers: `rax`, `rbx`, `rcx`, `rdx`, `rsi`, `rdi`, `rbp`, `rsp`, `r8`–`r15`
-   * 32-bit / 16-bit / 8-bit slices: `eax`, `ax`, `al`, etc.
-   * Vector Registers: `xmm0`–`xmm31`, `ymm0`–`ymm31`, `zmm0`–`zmm31`
-   * Core Opcodes: `mov`, `lea`, `add`, `sub`, `xor`, `cmp`, `test`, `jmp`, `je`, `jne`, `call`, `ret`, `push`, `pop`, `syscall`, `vfmadd231ps`, etc.
-2. **Greedy Longest-Prefix Matching:**
-   * Tokenizer matches complete strings like `vfmadd231ps` *before* attempting sub-string splits.
-3. **Impact:** Instantly compresses assembly sequence length by **~60%**, allowing complete 80–120 instruction functions to fit cleanly within the 256-token context window.
+- **Byte Safety on Assembly Mnemonics:** Punctuation (`[rax + 32]`, `0x5f3759df`, newlines, indentation) never turns into `<UNK>`; recurring mnemonics (`movss`, `vfmadd231ps`) automatically promote into single BPE IDs in `domain_vocab.axiom`.
+- **Safe Checkpoint Binding (`AXIOM_V2`):** `domain_weights.axiom` locks its `64`-bit FNV-1a checksum to `domain_vocab.axiom`, enabling instant isolated chat testing:
+  ```powershell
+  .\core\build\app.exe --chat --weights "core/training/domain_weights.axiom" --vocab "core/training/domain_vocab.axiom"
+  ```
 
 ---
 
-## 4. Phase 2: Batched CUDA Dispatch ($M = 32$) (Gap 3)
+## 4. Milestone Status Checklist (As of 2nd December 2026)
 
-### The Problem
-At batch size $M = 1$, Tensor Cores starve (yielding only ~300 tok/s) because single-vector GEMMs do not fill the Ada Lovelace warp MMA tiles ($16 \times 16 \times 16$ or $32 \times 8 \times 16$).
-
-### The Solution: 2D Grid Launch Layout
-Upgrade [`gather_embeddings_kernel`](file:///c:/Users/Omid/My Work Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu) and the CUTLASS EVT launcher to use a 2D grid:
-
-1. **Host Launch Grid:**
-   ```cpp
-   constexpr int BATCH_SIZE = 32;
-   dim3 block(256);
-   dim3 grid((context_window_size * embedding_dim + 255) / 256, BATCH_SIZE);
-   ```
-2. **Kernel Global Offset Calculation:**
-   Inside `gather_embeddings_kernel`, use `blockIdx.y` to partition parallel sliding windows:
-   ```cuda
-   size_t batch_idx = blockIdx.y;
-   size_t global_offset = batch_idx * (context_window_size * embedding_dim);
-   ```
-3. **CUTLASS GEMM Parameters:**
-   Configure CUTLASS with dimension $M = 32$, $N = 1024$, $K = 262,144$ (or per-token attention matrix).
-4. **Impact:** Elevates training throughput from **300 tok/s $\rightarrow$ 3,500–5,000 tok/s** with near-zero additional wall-clock overhead.
-
----
-
-## 5. Phase 3: Paired Transformer Blocks (Multi-Head Attention + SwiGLU) (Gap 1)
-
-### The Problem
-A single-layer perceptron computes an un-gated static sum ($Y = X \cdot W + B$). It cannot establish causal relationships across time, such as tracking when a register pushed to the stack is popped, or identifying jump target labels. Furthermore, attention by itself is still entirely linear—it is just a dynamic weighted average of tokens that cannot compute conditional branching or logical deductions.
-
-### The Solution: Paired Transformer Blocks
-You do not choose between them—the optimal choice for Project Axiom is to use **both together** in a repeating structure called a **Transformer Block**.
-
-To build a brain capable of generating x86_64 assembly code, Multi-Head Attention and SwiGLU must operate as a paired engine. They solve two completely different halves of the non-linear problem:
-
-1. **Multi-Head Attention (The Router):**
-   * Attention handles the *relationships* between tokens. It allows the 1024-dimensional vector for `push` to mathematically scan the context window and find the vector for `rax`:
-     $$\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{Q K^T}{\sqrt{d_k}} + M_{\text{causal}}\right) V$$
-   * Where $d_k = 128$ (8 heads across 1,024 dimensions) and $M_{\text{causal}}$ enforces upper-triangle masking ($j > i$).
-   * However, Attention by itself is still entirely linear—it is just a dynamic weighted average of the other tokens. If you only use Attention, the engine still cannot compute complex conditional logic.
-
-2. **SwiGLU (The Processor):**
-   * SwiGLU handles the *logic*. Once Attention has routed and combined the data from `push` and `rax`, that combined vector is fed into the SwiGLU feed-forward network. SwiGLU applies the physical mathematical curve that bends the 1024-dimensional space, executing the actual non-linear "IF/THEN" deduction.
-
-3. **The Axiom v1 Architecture Topology:**
-   * To scale Project Axiom into a deep learning engine, you wrap them into a single modular block:
-     ```text
-     Input -> RMSNorm -> Multi-Head Attention -> RMSNorm -> SwiGLU -> Output
-     ```
-   * Instead of relying on a single, massive flat pass to compute the final logit, you stack 4 to 6 of these blocks on top of each other in your CUDA execution graph. The geometric data flows out of the first SwiGLU, immediately back into the next layer's Attention mechanism, and repeats. This paired topology is the exact industry standard (used by Llama 3 and Qwen) that transforms a single-layer perceptron into a Deep Neural Network.
-
----
-
-## 6. Phase 4: High-Signal Dataset & Semantic Bridges (Gap 4)
-
-Because a ~130M parameter model cannot infer abstract algorithms from bare opcodes alone, the training corpus must incorporate structured semantic intent headers.
-
-### Corpus Formatting Standard
-
-```nasm
-; [INTENT] Fast inverse square root calculation (Quake III algorithm)
-; [VAR] xmm0 = input float (number)
-; [VAR] xmm1 = threehalfs constant (1.5)
-; [REG] eax  = bit-level integer representation
-movss   xmm1, dword [rel magic_number]  ; Load 0x5f3759df
-movd    eax, xmm0                       ; Bit-cast float to int
-sar     eax, 1                          ; eax >> 1
-sub     eax, 0x5f3759df                 ; Magic subtract
-movd    xmm0, eax                       ; Bit-cast back to float
-ret
-```
-
-### Ingestion Target
-* **Volume:** 150 MB to 300 MB of pure `.nasm` / `.asm` text (~50M to 100M tokens).
-* **Sources:**
-  1. Linux kernel x86_64 boot and math subroutines.
-  2. Musl libc and glibc assembly primitives (`memcpy`, `memmove`, `strlen`, `math`).
-  3. Agner Fog’s vector assembly library.
-  4. Curated GitHub repositories containing standalone x86_64 NASM algorithms.
-
----
-
-## 7. Compute & Hardware Budget Summary
-
-| Parameter | Value |
-| :--- | :--- |
-| **Model Parameters** | ~120 Million to 135 Million parameters |
-| **Active Vocabulary Size ($V$)** | 65,536 tokens |
-| **Embedding Dimension ($D$)** | 1,024 channels |
-| **Context Window ($K$)** | 256 tokens (expandable to 512) |
-| **Batch Size ($M$)** | 32 parallel sliding windows |
-| **Dataset Volume** | 100 Million high-signal tokens (150–300 MB) |
-| **Target Epochs** | 5 Epochs (shuffled sliding window order) |
-| **Total Cumulative Tokens** | 500 Million tokens processed |
-| **Hardware Throughput** | ~4,000 tokens/second |
-| **Epoch Duration** | ~6.9 hours |
-| **Full 5-Epoch Duration** | **~34.7 hours (Single Weekend Run)** |
-| **VRAM Consumption** | **~4.5 GB / 12.0 GB (leaves ~7.7 GB safe headroom)** |
-
----
-
-## 8. Actionable Checklist to Start Training
-
-- [ ] **Milestone 1:** Pre-seed registers and instructions in `parser.cpp` and generate updated `vocab.axiom`.
-- [ ] **Milestone 2:** Implement 2D grid gathering (`blockIdx.y`) and $M=32$ CUTLASS EVT launch in `forward_pass.cu`.
-- [ ] **Milestone 3:** Implement fused $W_{QKV}$ projection and causal attention kernel in `attention.cu`.
-- [ ] **Milestone 4:** Run scraping and annotation pass to assemble 150 MB of commented NASM files into `core/asset_sample/`.
-- [ ] **Milestone 5:** Launch `app.exe --bulk-train` over 5 epochs and verify continuous loss convergence on the terminal HUD.
+- [x] **Milestone 1:** Lossless Byte-Level BPE (`772..1027` raw bytes + merges, `0 <UNK>`) + `AXVK`/`BPE1` serialization in [parser.cpp](../core/util/parser.cpp).
+- [x] **Milestone 2:** `4.00 KB` DMA -> `4.00 MB` `2048D` VRAM gather + CUTLASS v4.8.0 `64x64x32` EVT GEMMs (`61.6 TFLOPs`).
+- [x] **Milestone 3:** Full 4-layer Causal SwiGLU + RoPE + RMSNorm + FP32 Tiled Cross-Entropy forward/backward (`test_loss.exe` `4/4`, `test.exe` `600/600`).
+- [x] **Milestone 4:** Stratified 10-block validation holdout + globally shuffled token ocean + 4-epoch convergence verification (`Loss 2.6679`, `Val 3.0041` at `17,306 tok/s`).
+- [ ] **Next Scaling Milestone:** Expose `--vocab-budget <N>`, UTF-8 multi-byte callback buffering, cosine LR scheduling, and `>100M`-token domain pre-training across `8–24` layers.
