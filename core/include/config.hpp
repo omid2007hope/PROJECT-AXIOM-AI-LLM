@@ -44,7 +44,7 @@ private:
 
 #pragma pack(push, 1)
 
-struct AxiomWeightHeader
+struct LegacyWeightHeader
 {
 	char magic[8] = {'A', 'X', 'I', 'O', 'M', '_', 'V', '1'};
 	uint64_t input_elements_x_total = 0;
@@ -55,9 +55,22 @@ struct AxiomWeightHeader
 	uint64_t embedding_dim = 0;
 };
 
+struct AxiomWeightHeader
+{
+	char magic[8] = {'A', 'X', 'I', 'O', 'M', '_', 'V', '2'};
+	uint64_t input_elements_x_total = 0;
+	uint64_t target_elements_y_total = 0;
+	uint64_t weight_count = 0;
+	uint64_t bias_count = 0;
+	uint64_t vocab_size = 0;
+	uint64_t embedding_dim = 0;
+	uint64_t vocabulary_checksum = 0;
+};
+
 #pragma pack(pop)
 
-static_assert(sizeof(AxiomWeightHeader) == 56, "AxiomWeightHeader must be exactly 56 bytes");
+static_assert(sizeof(LegacyWeightHeader) == 56, "LegacyWeightHeader must be exactly 56 bytes");
+static_assert(sizeof(AxiomWeightHeader) == 64, "AxiomWeightHeader must be exactly 64 bytes");
 
 enum class AppMode
 {
@@ -87,6 +100,7 @@ struct Config
 	// Training & CLI defaults
 	static constexpr size_t default_training_epochs = 4;
 	static constexpr uint32_t default_min_frequency = 3;
+	static constexpr size_t default_token_budget = 16384;
 	static constexpr double default_target_stop_loss = 2.2;
 
 	// Optimization for test
@@ -175,6 +189,7 @@ constexpr uint32_t random_seed = Config::random_seed;
 constexpr size_t default_training_layers = Config::default_training_layers;
 constexpr size_t default_training_epochs = Config::default_training_epochs;
 constexpr uint32_t default_min_frequency = Config::default_min_frequency;
+constexpr size_t default_token_budget = Config::default_token_budget;
 constexpr double default_target_stop_loss = Config::default_target_stop_loss;
 
 // Streaming, buffering & progress display

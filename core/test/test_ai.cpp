@@ -273,6 +273,70 @@ bool test_ai() {
 	// Clean up test file
 	std::filesystem::remove(test_weights_path);
 
+	// AXIOM_V2 vocabulary checksum enforcement & AXIOM_V1 legacy compatibility
+	{
+		const std::string v2_path = "test_v2_checksum.axiom";
+		const std::string v1_path = "test_v1_legacy.axiom";
+		Input vocab_a;
+		Input vocab_b;
+		Parser vocab_parser(true, test_embedded_path(), test_asset_dirs());
+		vocab_parser.train_byte_tokenizer(vocab_a, {"alpha alpha alpha beta beta"}, 2);
+		vocab_parser.train_byte_tokenizer(vocab_b, {"gamma gamma gamma delta delta"}, 2);
+		const uint64_t checksum_a = compute_vocabulary_checksum(vocab_a);
+		const uint64_t checksum_b = compute_vocabulary_checksum(vocab_b);
+		test_check(checksum_a != 0ULL && checksum_b != 0ULL && checksum_a != checksum_b,
+			   "Distinct BPE vocabularies yield distinct non-zero 64-bit checksums",
+			   s_pass, s_fail);
+
+		test_check(ai.save_weights(v2_path, checksum_a),
+			   "ai.save_weights() writes AXIOM_V2 header with vocabulary checksum",
+			   s_pass, s_fail);
+		test_check(AI::verify_weight_checksum(v2_path, checksum_a),
+			   "verify_weight_checksum() accepts matching AXIOM_V2 checkpoint",
+			   s_pass, s_fail);
+		test_check(!AI::verify_weight_checksum(v2_path, checksum_b),
+			   "verify_weight_checksum() rejects mismatched vocabulary checksum",
+			   s_pass, s_fail);
+
+		const std::vector<float> untouched_weights = ai.host_weights;
+		test_check(!ai.load_weights(v2_path, checksum_b),
+			   "ai.load_weights() hard-rejects mismatched weights.axiom / vocab.axiom pair",
+			   s_pass, s_fail);
+		test_check(ai.host_weights == untouched_weights,
+			   "Failed checksum load leaves live weights completely untouched",
+			   s_pass, s_fail);
+		test_check(ai.load_weights(v2_path, checksum_a),
+			   "ai.load_weights() succeeds when AXIOM_V2 vocabulary checksum matches",
+			   s_pass, s_fail);
+		test_check_eq(ai.vocabulary_checksum, checksum_a,
+			      "Loaded AI instance records verified AXIOM_V2 vocabulary checksum",
+			      s_pass, s_fail);
+
+		// Legacy 56-byte AXIOM_V1 compatibility check
+		{
+			std::ofstream v1_out(v1_path, std::ios::binary | std::ios::trunc);
+			LegacyWeightHeader v1_hdr {};
+			v1_hdr.input_elements_x_total = in_dim;
+			v1_hdr.target_elements_y_total = out_dim;
+			v1_hdr.weight_count = ai.host_weights.size();
+			v1_hdr.bias_count = ai.host_bias.size();
+			v1_hdr.vocab_size = ai.vocab_size;
+			v1_hdr.embedding_dim = ai.embedding_dim;
+			v1_out.write(reinterpret_cast<const char*>(&v1_hdr), sizeof(v1_hdr));
+			v1_out.write(reinterpret_cast<const char*>(ai.host_weights.data()),
+				     static_cast<std::streamsize>(ai.host_weights.size() * sizeof(float)));
+			v1_out.write(reinterpret_cast<const char*>(ai.host_bias.data()),
+				     static_cast<std::streamsize>(ai.host_bias.size() * sizeof(float)));
+			v1_out.write(reinterpret_cast<const char*>(ai.host_embeddings.data()),
+				     static_cast<std::streamsize>(ai.host_embeddings.size() * sizeof(float)));
+		}
+		test_check(ai.load_weights(v1_path),
+			   "ai.load_weights() remains backward-compatible with legacy 56-byte AXIOM_V1 checkpoints",
+			   s_pass, s_fail);
+		std::filesystem::remove(v2_path);
+		std::filesystem::remove(v1_path);
+	}
+
 	// Nested directory creation and persistence test
 	{
 		const std::string nested_path = "test_artifacts/nested/weights.axiom";

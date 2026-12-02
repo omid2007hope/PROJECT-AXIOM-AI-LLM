@@ -112,7 +112,8 @@ bool load_session_checkpoint(EngineSession& session, const char* model_path, con
 		std::ifstream probe(model_path, std::ios::binary);
 		char header_bytes[8] = {};
 		if (probe.read(header_bytes, sizeof(header_bytes))) {
-			is_trained_format = (std::memcmp(header_bytes, "AXIOM_V1", 8) == 0);
+			is_trained_format = (std::memcmp(header_bytes, "AXIOM_V1", 8) == 0 ||
+					     std::memcmp(header_bytes, "AXIOM_V2", 8) == 0);
 		} else {
 			return false;
 		}
@@ -135,7 +136,9 @@ bool load_session_checkpoint(EngineSession& session, const char* model_path, con
 				return false;
 			}
 		}
-		if (!session.model->load_weights(model_path)) {
+		const uint64_t expected_checksum =
+			compute_vocabulary_checksum(session.vocabulary_state);
+		if (!session.model->load_weights(model_path, expected_checksum)) {
 			return false;
 		}
 		session.trained_checkpoint = true;
@@ -190,7 +193,7 @@ int generate_session_text(EngineSession& session,
 			static_cast<size_t>(max_new_tokens),
 			sampling,
 			[&](const std::string& token_text) {
-				if (!first_piece) {
+				if (!first_piece && !session.vocabulary_state.byte_pair_enabled) {
 					result += ' ';
 				}
 				result += token_text;

@@ -151,35 +151,53 @@ bool test_tokenization() {
 	std::filesystem::remove(trunc_vocab_file, ec);
 	std::filesystem::remove(zero_vocab_file, ec);
 
-	// ── Phase 1.3: Vocabulary Bounding & Frequency Filtering Invariants ────────
-	std::cout << "\n[+] Phase 1.3: Vocabulary Bounding & Frequency Filtering Invariants\n";
+	// ── Phase 1.3: Native Byte-Level BPE, Zero-<UNK> Lossless Roundtrip & Freeze ─
+	std::cout << "\n[+] Phase 1.3: Native Byte-Level BPE & Zero-<UNK> Invariants\n";
 	const std::filesystem::path freq_test_dir = test_core_dir() / "test_sandbox_freq";
 	std::filesystem::create_directories(freq_test_dir, ec);
 	const std::filesystem::path freq_sample_file = freq_test_dir / "frequency_corpus.txt";
+	const std::string original_corpus =
+		"common common common common common\n"
+		"frequent frequent frequent\n"
+		"rare rarely singleton unbelievably\n"
+		"std::vector<uint32_t> caf\xC3\xA9 na\xC3\xAFve \xCE\x94=42;\n";
 	{
-		std::ofstream freq_out(freq_sample_file);
-		freq_out << "common common common common common\n";
-		freq_out << "frequent frequent frequent\n";
-		freq_out << "rare rare\n";
-		freq_out << "singleton\n";
+		std::ofstream freq_out(freq_sample_file, std::ios::binary);
+		freq_out.write(original_corpus.data(),
+			       static_cast<std::streamsize>(original_corpus.size()));
 	}
 
 	Input freq_input;
 	Parser freq_parser(true, test_embedded_path(), {freq_test_dir});
 	size_t freq_files = freq_parser.bulk_tokenize_directory(freq_test_dir, freq_input, 0, 3);
 
-	test_check_eq(freq_files, static_cast<size_t>(1), "bulk_tokenize_directory processed frequency corpus", s_pass, s_fail);
-	test_check(freq_input.main_dictionary.find("common") != freq_input.main_dictionary.end(), "Frequent word 'common' (count 5) admitted into vocabulary", s_pass, s_fail);
-	test_check(freq_input.main_dictionary.find("frequent") != freq_input.main_dictionary.end(), "Frequent word 'frequent' (count 3) admitted into vocabulary", s_pass, s_fail);
-	test_check(freq_input.main_dictionary.find("rare") == freq_input.main_dictionary.end(), "Rare word 'rare' (count 2) rejected from vocabulary", s_pass, s_fail);
-	test_check(freq_input.main_dictionary.find("singleton") == freq_input.main_dictionary.end(), "Singleton word 'singleton' (count 1) rejected from vocabulary", s_pass, s_fail);
+	test_check_eq(freq_files, static_cast<size_t>(1), "bulk_tokenize_directory processed BPE corpus", s_pass, s_fail);
+	test_check(freq_input.byte_pair_enabled, "bulk_tokenize_directory enables native byte-level BPE", s_pass, s_fail);
+	test_check(freq_input.main_dictionary.size() > 256, "BPE vocabulary includes 256 base bytes plus learned merges", s_pass, s_fail);
+	test_check(!freq_input.byte_pair_merges.empty(), "BPE learned frequent subword merges (count >= 3)", s_pass, s_fail);
 
-	uint32_t common_id = freq_input.main_dictionary["common"];
-	uint32_t frequent_id = freq_input.main_dictionary["frequent"];
-	test_check(common_id >= vocab::TEXT_START_ID && common_id <= vocab::TEXT_MAX_ID,
-		   "'common' token ID in text partition [TEXT_START_ID, TEXT_MAX_ID]", s_pass, s_fail);
-	test_check(frequent_id >= vocab::TEXT_START_ID && frequent_id <= vocab::TEXT_MAX_ID,
-		   "'frequent' token ID in text partition [TEXT_START_ID, TEXT_MAX_ID]", s_pass, s_fail);
+	bool all_base_bytes_in_partition = true;
+	for (uint32_t byte_value = 0; byte_value < 256U; ++byte_value) {
+		const uint32_t expected_id = vocab::TEXT_START_ID + byte_value;
+		auto rev_it = freq_input.reverse_main_dictionary.find(expected_id);
+		if (rev_it == freq_input.reverse_main_dictionary.end() ||
+		    rev_it->second.size() != 1 ||
+		    static_cast<unsigned char>(rev_it->second[0]) != byte_value) {
+			all_base_bytes_in_partition = false;
+			break;
+		}
+	}
+	test_check(all_base_bytes_in_partition, "All 256 base bytes mapped at [TEXT_START_ID..TEXT_START_ID+255]", s_pass, s_fail);
+
+	bool all_bpe_ids_in_bounds = true;
+	for (const auto& [word, id] : freq_input.main_dictionary) {
+		(void)word;
+		if (id < vocab::TEXT_START_ID || id > vocab::TEXT_MAX_ID) {
+			all_bpe_ids_in_bounds = false;
+			break;
+		}
+	}
+	test_check(all_bpe_ids_in_bounds, "All BPE token IDs strictly in [TEXT_START_ID, TEXT_MAX_ID]", s_pass, s_fail);
 
 	size_t unk_tokens = 0;
 	for (uint32_t id : freq_input.tokenized_data) {
@@ -187,22 +205,63 @@ bool test_tokenization() {
 			++unk_tokens;
 		}
 	}
-	test_check_eq(unk_tokens, static_cast<size_t>(3), "Sub-threshold words (2 'rare' + 1 'singleton') safely mapped to <UNK> (ID 1)", s_pass, s_fail);
+	test_check_eq(unk_tokens, static_cast<size_t>(0), "Native byte-level BPE emits 0 <UNK> tokens across rare/inflected/UTF-8 text", s_pass, s_fail);
+	test_check(freq_parser.decode_byte_tokens(freq_input, freq_input.tokenized_data) == original_corpus,
+		   "Byte-level BPE corpus decode matches original UTF-8 text byte-for-byte", s_pass, s_fail);
 
-	// Capacity overflow test: when next_text_id exceeds TEXT_MAX_ID, words cleanly map to <UNK>
+	// Unseen rare/inflected/UTF-8 prompt at inference: zero <UNK>, zero vocab mutation, lossless roundtrip
+	const std::string unseen_prompt =
+		"Supercalifragilisticexpialidocious -> na\xC3\xAFve_caf\xC3\xA9(0xFF) == \xCE\x94\n";
+	const size_t dict_size_before = freq_input.main_dictionary.size();
+	const std::vector<uint32_t> unseen_tokens =
+		freq_parser.tokenize_for_inference(freq_input, unseen_prompt);
+	size_t unseen_unk_count = 0;
+	for (uint32_t id : unseen_tokens) {
+		if (id == vocab::UNK) {
+			++unseen_unk_count;
+		}
+	}
+	test_check(!unseen_tokens.empty() && unseen_unk_count == 0,
+		   "tokenize_for_inference encodes unseen rare/UTF-8 text with 0 <UNK>", s_pass, s_fail);
+	test_check_eq(freq_input.main_dictionary.size(), dict_size_before,
+		      "tokenize_for_inference keeps BPE vocabulary read-only", s_pass, s_fail);
+	test_check(freq_parser.decode_byte_tokens(freq_input, unseen_tokens) == unseen_prompt,
+		   "tokenize_for_inference + decode_byte_tokens roundtrips unseen UTF-8 losslessly", s_pass, s_fail);
+
+	// BPE vocabulary save/load roundtrip preserves merges, checksum, and exact encoding
+	const std::filesystem::path bpe_vocab_file = "test_bpe_roundtrip.vocab";
+	const uint64_t original_checksum = compute_vocabulary_checksum(freq_input);
+	test_check(original_checksum != 0ULL, "compute_vocabulary_checksum returns non-zero 64-bit hash", s_pass, s_fail);
+	test_check(freq_parser.save_vocabulary(bpe_vocab_file, freq_input),
+		   "save_vocabulary() persists BPE1 merge table cleanly", s_pass, s_fail);
+	Input loaded_bpe_input;
+	test_check(freq_parser.load_vocabulary(bpe_vocab_file, loaded_bpe_input),
+		   "load_vocabulary() restores BPE1 vocabulary cleanly", s_pass, s_fail);
+	test_check(loaded_bpe_input.byte_pair_enabled, "Loaded BPE vocabulary enables byte_pair_enabled", s_pass, s_fail);
+	test_check_eq(loaded_bpe_input.byte_pair_merges.size(), freq_input.byte_pair_merges.size(),
+		      "Loaded BPE merge table count matches original", s_pass, s_fail);
+	test_check_eq(compute_vocabulary_checksum(loaded_bpe_input), original_checksum,
+		      "Vocabulary checksum is bit-for-bit identical after save/load roundtrip", s_pass, s_fail);
+	test_check(freq_parser.tokenize_for_inference(loaded_bpe_input, unseen_prompt) == unseen_tokens,
+		   "Restored BPE tokenizer produces identical token IDs", s_pass, s_fail);
+	std::filesystem::remove(bpe_vocab_file, ec);
+
+	// Capacity boundary test: preserved vocabulary at TEXT_MAX_ID never allocates past capacity
 	Input full_input;
 	full_input.next_text_id = vocab::TEXT_MAX_ID + 1;
-	freq_parser.bulk_tokenize_directory(freq_test_dir, full_input, 0, 1);
+	freq_parser.bulk_tokenize_directory(freq_test_dir, full_input, 0, 1, {}, false,
+					    config::random_seed, nullptr, true);
 	bool full_in_bounds = true;
 	for (const auto& [word, id] : full_input.main_dictionary) {
+		(void)word;
 		if (id > vocab::TEXT_MAX_ID && id != vocab::UNK) {
 			full_in_bounds = false;
 			break;
 		}
 	}
-	test_check(full_in_bounds, "Capacity boundary: Tokens safely map to <UNK> when dictionary partition reaches capacity", s_pass, s_fail);
+	test_check(full_in_bounds, "Capacity boundary: preserved dictionary never exceeds TEXT_MAX_ID", s_pass, s_fail);
 
-	// Continual-training vocabulary freeze: existing IDs never shift when adding new documents
+	// Continual-training BPE vocabulary freeze: prior IDs and merges stay immutable when adding new documents
 	{
 		const std::filesystem::path cont_dir = test_core_dir() / "test_sandbox_continual";
 		std::filesystem::create_directories(cont_dir, ec);
@@ -213,21 +272,46 @@ bool test_tokenization() {
 		Input cont_input;
 		Parser cont_parser(true, test_embedded_path(), {cont_dir});
 		cont_parser.bulk_tokenize_directory(cont_dir, cont_input, 0, 2);
-		const uint32_t alpha_orig = cont_input.main_dictionary["alpha"];
-		const uint32_t beta_orig = cont_input.main_dictionary["beta"];
+		const auto prior_dictionary = cont_input.main_dictionary;
+		const auto prior_merges = cont_input.byte_pair_merges;
+		const uint64_t prior_checksum = compute_vocabulary_checksum(cont_input);
 		{
 			std::ofstream f2(cont_dir / "doc_b.txt");
 			f2 << "gamma gamma gamma gamma gamma gamma alpha beta\n";
 		}
 		cont_parser.bulk_tokenize_directory(cont_dir, cont_input, 0, 2, {}, false,
 						    config::random_seed, nullptr, true);
-		test_check_eq(cont_input.main_dictionary["alpha"], alpha_orig,
-			      "preserve_vocabulary keeps existing 'alpha' ID immutable", s_pass, s_fail);
-		test_check_eq(cont_input.main_dictionary["beta"], beta_orig,
-			      "preserve_vocabulary keeps existing 'beta' ID immutable", s_pass, s_fail);
-		test_check(cont_input.main_dictionary.count("gamma") == 1 &&
-			   cont_input.main_dictionary["gamma"] > std::max(alpha_orig, beta_orig),
-			   "preserve_vocabulary appends unseen 'gamma' strictly after existing IDs",
+
+		bool prior_ids_immutable = true;
+		for (const auto& [token_text, token_id] : prior_dictionary) {
+			auto it = cont_input.main_dictionary.find(token_text);
+			if (it == cont_input.main_dictionary.end() || it->second != token_id) {
+				prior_ids_immutable = false;
+				break;
+			}
+		}
+		bool prior_merges_immutable =
+			(cont_input.byte_pair_merges.size() >= prior_merges.size());
+		for (size_t i = 0; prior_merges_immutable && i < prior_merges.size(); ++i) {
+			if (cont_input.byte_pair_merges[i].left_token != prior_merges[i].left_token ||
+			    cont_input.byte_pair_merges[i].right_token != prior_merges[i].right_token ||
+			    cont_input.byte_pair_merges[i].merged_token != prior_merges[i].merged_token) {
+				prior_merges_immutable = false;
+			}
+		}
+		test_check(prior_ids_immutable,
+			   "preserve_vocabulary keeps every existing BPE token ID immutable", s_pass, s_fail);
+		test_check(prior_merges_immutable,
+			   "preserve_vocabulary keeps existing BPE merge ranks immutable", s_pass, s_fail);
+		test_check(cont_input.byte_pair_merges.size() > prior_merges.size() &&
+			   compute_vocabulary_checksum(cont_input) != prior_checksum,
+			   "preserve_vocabulary appends new merges and updates vocabulary checksum", s_pass, s_fail);
+		const std::string cont_probe = "alpha beta gamma unseenneologism!";
+		const std::vector<uint32_t> cont_tokens =
+			cont_parser.tokenize_for_inference(cont_input, cont_probe);
+		test_check(std::find(cont_tokens.begin(), cont_tokens.end(), vocab::UNK) == cont_tokens.end() &&
+			   cont_parser.decode_byte_tokens(cont_input, cont_tokens) == cont_probe,
+			   "Continual BPE encodes old + new + unseen terms losslessly with 0 <UNK>",
 			   s_pass, s_fail);
 		std::filesystem::remove_all(cont_dir, ec);
 	}

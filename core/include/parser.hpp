@@ -14,6 +14,7 @@
 #ifndef include_parser
 #define include_parser
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -43,6 +44,12 @@ struct Test {
 	std::vector<std::string> data_voice = {};
 };
 
+struct BytePairMerge {
+	uint32_t left_token = 0;
+	uint32_t right_token = 0;
+	uint32_t merged_token = 0;
+};
+
 struct Input {
 	std::vector<uint32_t> tokenized_data = {};
 	std::vector<std::bfloat16_t> embedded_data = {};
@@ -59,6 +66,11 @@ struct Input {
 	// text, number, symbols
 	std::unordered_map<std::string, uint32_t> main_dictionary = {};
 	std::unordered_map<uint32_t, std::string> reverse_main_dictionary = {};
+
+	// Native byte-level BPE merge rules (ordered by merge rank)
+	bool byte_pair_enabled = false;
+	std::vector<BytePairMerge> byte_pair_merges = {};
+	std::unordered_map<uint64_t, uint32_t> merge_rank_table = {};
 
 	std::unordered_map<uint8_t, uint32_t> image_dictionary = {};
 	std::unordered_map<uint8_t, uint32_t> video_dictionary = {};
@@ -77,6 +89,73 @@ struct Input {
 	uint32_t next_video_id = vocab::VIDEO_START_ID;
 	uint32_t next_voice_id = vocab::ACOUSTIC_START_ID;
 };
+
+inline uint64_t pack_token_pair(uint32_t left_token, uint32_t right_token) {
+	return (static_cast<uint64_t>(left_token) << 32) | static_cast<uint64_t>(right_token);
+}
+
+inline void rebuild_merge_ranks(Input& input) {
+	input.merge_rank_table.clear();
+	input.merge_rank_table.reserve(input.byte_pair_merges.size());
+	for (size_t rank = 0; rank < input.byte_pair_merges.size(); ++rank) {
+		const BytePairMerge& merge = input.byte_pair_merges[rank];
+		input.merge_rank_table[pack_token_pair(merge.left_token, merge.right_token)] =
+			static_cast<uint32_t>(rank);
+	}
+}
+
+// Deterministic 64-bit FNV-1a checksum over token IDs, bytes, and merge rules
+inline uint64_t compute_vocabulary_checksum(const Input& input) {
+	if (input.main_dictionary.empty()) {
+		return 0ULL;
+	}
+	uint64_t hash_state = 14695981039346656037ULL;
+	constexpr uint64_t hash_prime = 1099511628211ULL;
+	auto mix_bytes = [&](const void* data, size_t count) {
+		const uint8_t* bytes = static_cast<const uint8_t*>(data);
+		for (size_t i = 0; i < count; ++i) {
+			hash_state ^= static_cast<uint64_t>(bytes[i]);
+			hash_state *= hash_prime;
+		}
+	};
+	auto mix_value = [&](auto value) {
+		mix_bytes(&value, sizeof(value));
+	};
+
+	const char version_tag[8] = {'A', 'X', 'V', 'O', 'C', 'A', 'B', '2'};
+	mix_bytes(version_tag, sizeof(version_tag));
+	mix_value(static_cast<uint8_t>(input.byte_pair_enabled ? 1U : 0U));
+
+	std::vector<std::pair<uint32_t, const std::string*>> sorted_entries;
+	sorted_entries.reserve(input.main_dictionary.size());
+	for (const auto& entry : input.main_dictionary) {
+		sorted_entries.emplace_back(entry.second, &entry.first);
+	}
+	std::sort(sorted_entries.begin(), sorted_entries.end(), [](const auto& left, const auto& right) {
+		if (left.first != right.first) {
+			return left.first < right.first;
+		}
+		return *left.second < *right.second;
+	});
+
+	mix_value(static_cast<uint64_t>(sorted_entries.size()));
+	for (const auto& entry : sorted_entries) {
+		mix_value(entry.first);
+		mix_value(static_cast<uint64_t>(entry.second->size()));
+		if (!entry.second->empty()) {
+			mix_bytes(entry.second->data(), entry.second->size());
+		}
+	}
+
+	mix_value(static_cast<uint64_t>(input.byte_pair_merges.size()));
+	for (const BytePairMerge& merge : input.byte_pair_merges) {
+		mix_value(merge.left_token);
+		mix_value(merge.right_token);
+		mix_value(merge.merged_token);
+	}
+
+	return (hash_state == 0ULL) ? 1ULL : hash_state;
+}
 
 // Computes Tensor Core 8-aligned active vocabulary upper bound across all loaded modalities
 inline size_t compute_active_vocabulary(const Input& input, size_t max_vocabulary) {
@@ -420,8 +499,16 @@ public:
 	// Tokenizes a text prompt string into discrete token IDs, registering any unseen words
 	std::vector<uint32_t> tokenize_prompt(Input& input, const std::string& prompt);
 
-	// Read-only variant for inference: unseen words become <UNK>, the vocabulary never grows
+	// Read-only variant for inference: byte-level BPE uses zero <UNK>; legacy word mode maps unseen words to <UNK>
 	std::vector<uint32_t> tokenize_for_inference(const Input& input, const std::string& prompt);
+
+	// Native byte-level BPE training, encoding, and lossless byte decoding
+	void train_byte_tokenizer(Input& input, const std::vector<std::string>& corpus_texts,
+							  uint32_t min_frequency = 2,
+							  size_t max_vocabulary = config::default_token_budget,
+							  bool preserve_vocabulary = false);
+	std::vector<uint32_t> encode_byte_tokens(const Input& input, const std::string& text) const;
+	std::string decode_byte_tokens(const Input& input, const std::vector<uint32_t>& tokens) const;
 
 	// Pre-seeds x86_64 primitives and control tokens into vocabulary
 	void init_reserved_vocabulary(Input& input);

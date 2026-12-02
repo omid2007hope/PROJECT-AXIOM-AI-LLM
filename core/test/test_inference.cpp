@@ -393,7 +393,7 @@ bool test_inference() {
 	std::vector<float> baseline_weights = ai.host_weights;
 	std::vector<float> baseline_bias = ai.host_bias;
 
-	// 6.1 Sub-56-byte truncated header file
+	// 6.1 Sub-56-byte and partial 60-byte AXIOM_V2 truncated header files
 	{
 		std::string trunc_path = "test_trunc_header.axiom";
 		std::ofstream out(trunc_path, std::ios::binary);
@@ -405,6 +405,19 @@ bool test_inference() {
 			   s_pass,
 			   s_fail);
 		std::filesystem::remove(trunc_path);
+
+		std::string trunc_v2_path = "test_trunc_v2_header.axiom";
+		std::ofstream out_v2(trunc_v2_path, std::ios::binary);
+		AxiomWeightHeader partial_hdr {};
+		partial_hdr.input_elements_x_total = in_dim;
+		partial_hdr.target_elements_y_total = out_dim;
+		out_v2.write(reinterpret_cast<const char*>(&partial_hdr), 60);
+		out_v2.close();
+		test_check(!ai.load_weights(trunc_v2_path),
+			   "load_weights() rejects truncated 60-byte AXIOM_V2 header",
+			   s_pass,
+			   s_fail);
+		std::filesystem::remove(trunc_v2_path);
 	}
 
 	// 6.2 Header with dimension mismatch

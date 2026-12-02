@@ -281,7 +281,7 @@ bool AI::flush_accumulated_gradients(float learning_rate) {
 	return true;
 }
 
-bool AI::save_weights(const std::string& path) {
+bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 	// 1. Synchronize CUDA streams to ensure in-flight work completes
 	synchronize_stream(&gpu_portion, 0);
 	synchronize_stream(&gpu_portion, 1);
@@ -307,18 +307,21 @@ bool AI::save_weights(const std::string& path) {
 		}
 	}
 
-	// 3. Populate binary header
+	// 3. Populate binary AXIOM_V2 header with 64-bit vocabulary checksum
 	const bool has_embeddings =
 		(!host_embeddings.empty() && vocab_size > 0 && embedding_dim > 0 &&
 		 host_embeddings.size() == vocab_size * embedding_dim);
+	const uint64_t active_checksum =
+		(checkpoint_checksum != 0ULL) ? checkpoint_checksum : vocabulary_checksum;
 	AxiomWeightHeader header {};
-	std::memcpy(header.magic, "AXIOM_V1", 8);
+	std::memcpy(header.magic, "AXIOM_V2", 8);
 	header.input_elements_x_total = input_elements_x_total;
 	header.target_elements_y_total = target_elements_y_total;
 	header.weight_count = host_weights.size();
 	header.bias_count = host_bias.size();
 	header.vocab_size = has_embeddings ? vocab_size : 0;
 	header.embedding_dim = has_embeddings ? embedding_dim : 0;
+	header.vocabulary_checksum = active_checksum;
 
 	const bool has_legacy_flat = !host_weights.empty() || !host_bias.empty();
 	const bool expect_legacy_flat = !enable_transformer || has_legacy_flat;
@@ -519,6 +522,7 @@ bool AI::save_weights(const std::string& path) {
 		}
 	}
 
+	vocabulary_checksum = header.vocabulary_checksum;
 	if (has_transformer) {
 		const size_t xform_total =
 			xform_layers * (4 * (xform_dim * xform_dim) + 3 * (xform_dim * xform_ffn));

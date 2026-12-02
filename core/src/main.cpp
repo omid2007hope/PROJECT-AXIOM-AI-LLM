@@ -564,7 +564,8 @@ void run_chat_engine(AI& ai,
 				char magic_bytes[8] = {};
 				probe.seekg(0);
 				probe.read(magic_bytes, 8);
-				if (std::memcmp(magic_bytes, "AXIOM_V1", 8) == 0)
+				if (std::memcmp(magic_bytes, "AXIOM_V1", 8) == 0 ||
+				    std::memcmp(magic_bytes, "AXIOM_V2", 8) == 0)
 				{
 					is_perceptron = true;
 				}
@@ -613,17 +614,6 @@ void run_chat_engine(AI& ai,
 	}
 	else if (is_perceptron)
 	{
-		std::cout << "\033[90m[..] Loading trained Axiom weights from: "
-		          << target_weights.filename().string() << "...\033[0m\n"
-		          << std::flush;
-		if (!ai.load_weights(target_weights.string()))
-		{
-			std::cerr << "\033[31m[!] Failed to load model weights from: " << target_weights
-			          << "\033[0m\n"
-			          << std::flush;
-			return;
-		}
-
 		if (!std::filesystem::exists(target_vocab))
 		{
 			const std::vector<std::filesystem::path> perceptron_vocab_candidates = {
@@ -647,14 +637,31 @@ void run_chat_engine(AI& ai,
 			std::cout << "\033[90m[..] Restoring vocabulary from: "
 			          << target_vocab.filename().string() << "...\033[0m\n"
 			          << std::flush;
-			if (parser.load_vocabulary(target_vocab, input))
+			if (!parser.load_vocabulary(target_vocab, input))
 			{
-				const size_t active_bound = compute_active_vocabulary(input, ai.vocab_size);
-				if (active_bound > 0)
-				{
-					ai.active_vocab_size = active_bound;
-				}
+				std::cerr << "\033[31m[!] Failed to load vocabulary from: " << target_vocab
+				          << "\033[0m\n"
+				          << std::flush;
+				return;
 			}
+		}
+
+		const uint64_t expected_vocabulary_checksum = compute_vocabulary_checksum(input);
+		std::cout << "\033[90m[..] Loading trained Axiom weights from: "
+		          << target_weights.filename().string() << "...\033[0m\n"
+		          << std::flush;
+		if (!ai.load_weights(target_weights.string(), expected_vocabulary_checksum))
+		{
+			std::cerr << "\033[31m[!] Failed to load model weights from: " << target_weights
+			          << "\033[0m\n"
+			          << std::flush;
+			return;
+		}
+
+		const size_t active_bound = compute_active_vocabulary(input, ai.vocab_size);
+		if (active_bound > 0)
+		{
+			ai.active_vocab_size = active_bound;
 		}
 
 		const bool is_trained_transformer = (ai.enable_transformer && !ai.layer_weights.empty() &&
@@ -817,8 +824,16 @@ void run_chat_engine(AI& ai,
 					            first_token = false;
 				            }
 				            ++token_count;
-				            std::cout << tok << " " << std::flush;
-				            assistant_reply += tok + " ";
+				            if (input.byte_pair_enabled)
+				            {
+					            std::cout << tok << std::flush;
+					            assistant_reply += tok;
+				            }
+				            else
+				            {
+					            std::cout << tok << " " << std::flush;
+					            assistant_reply += tok + " ";
+				            }
 			            });
 			std::cout << "\n";
 		}
@@ -931,31 +946,6 @@ void run_inference_engine(AI& ai,
 			std::cerr << "\033[1;31m[!] Failed to map transformer model weights.\033[0m\n\n";
 		}
 	}
-	else if (std::filesystem::exists(target_weights))
-	{
-		std::cout << "\033[1;36m[..] Loading model weights from: "
-		          << target_weights.filename().string() << "\033[0m\n";
-		if (ai.load_weights(target_weights.string()))
-		{
-			std::cout << "\033[1;32m[OK] Model weights successfully loaded into VRAM.\033[0m\n\n";
-		}
-		else
-		{
-			std::cerr << "[!] Failed to load model weights. Using baseline weights.\n\n";
-		}
-	}
-	else if (target_weights.filename().string() != config::weights_file)
-	{
-		std::cerr << "[!] Specified weights file not found: " << target_weights.string() << "\n"
-		          << "[!] Running with baseline initialized weights.\n\n";
-	}
-	else
-	{
-		std::cout << "[!] Notice: '" << target_weights.filename().string() << "' not found.\n"
-		          << "[!] Running with baseline initialized weights.\n"
-		          << "[!] Tip: Run 'app.exe --bulk' to train and save trained weights.\n\n";
-	}
-
 	if (!is_transformer)
 	{
 		if (std::filesystem::exists(target_vocab))
@@ -967,11 +957,47 @@ void run_inference_engine(AI& ai,
 				std::cout << "[OK] Vocabulary successfully restored ("
 				          << input.main_dictionary.size() << " tokens).\n\n";
 			}
+			else
+			{
+				std::cerr << "\033[1;31m[!] Failed to load vocabulary from: "
+				          << target_vocab.string() << "\033[0m\n\n";
+				return;
+			}
 		}
 		else if (target_vocab.filename().string() != config::vocab_file)
 		{
 			std::cerr << "[!] Specified vocabulary file not found: " << target_vocab.string()
 			          << "\n";
+		}
+
+		const uint64_t expected_vocabulary_checksum = compute_vocabulary_checksum(input);
+		if (std::filesystem::exists(target_weights))
+		{
+			std::cout << "\033[1;36m[..] Loading model weights from: "
+			          << target_weights.filename().string() << "\033[0m\n";
+			if (ai.load_weights(target_weights.string(), expected_vocabulary_checksum))
+			{
+				std::cout
+				    << "\033[1;32m[OK] Model weights successfully loaded into VRAM.\033[0m\n\n";
+			}
+			else
+			{
+				std::cerr
+				    << "\033[1;31m[!] Refusing inference: failed to load compatible weights from "
+				    << target_weights.string() << ".\033[0m\n\n";
+				return;
+			}
+		}
+		else if (target_weights.filename().string() != config::weights_file)
+		{
+			std::cerr << "[!] Specified weights file not found: " << target_weights.string() << "\n"
+			          << "[!] Running with baseline initialized weights.\n\n";
+		}
+		else
+		{
+			std::cout << "[!] Notice: '" << target_weights.filename().string() << "' not found.\n"
+			          << "[!] Running with baseline initialized weights.\n"
+			          << "[!] Tip: Run 'app.exe --bulk' to train and save trained weights.\n\n";
 		}
 
 		parser.build_embedding_table(input);
@@ -1126,8 +1152,17 @@ void run_inference_engine(AI& ai,
 		            input,
 		            128,
 		            SamplingConfig {0.7f, 40, 0.9f},
-		            [](const std::string& token_string)
-		            { std::cout << token_string << " " << std::flush; });
+		            [&](const std::string& token_string)
+		            {
+			            if (input.byte_pair_enabled)
+			            {
+				            std::cout << token_string << std::flush;
+			            }
+			            else
+			            {
+				            std::cout << token_string << " " << std::flush;
+			            }
+		            });
 		std::cout << "\n";
 	}
 }
@@ -1448,7 +1483,9 @@ bool run_training_loop(AI& ai,
 			std::cerr << "[!] Failed to flush accumulated gradients before saving.\n";
 			return false;
 		}
-		const bool weights_ok = ai.save_weights(weights_path.string());
+		const uint64_t active_vocabulary_checksum = compute_vocabulary_checksum(input);
+		const bool weights_ok =
+		    ai.save_weights(weights_path.string(), active_vocabulary_checksum);
 		if (!weights_ok)
 		{
 			std::cerr << "[!] Failed to save weights to " << weights_path.string() << "\n";
@@ -2115,9 +2152,10 @@ bool execute_training_session(AI& ai,
 	const std::filesystem::path staging_path = embedded_path.string() + ".staging.tmp";
 	size_t ingested_tokens = 0;
 
-	// Continual-training safety: freeze existing vocab IDs BEFORE tokenizing if weights exist
+	// Continual-training safety: freeze existing vocab IDs and verify V2 checksum BEFORE tokenizing
 	std::error_code ckpt_ec;
 	const bool resuming_checkpoint = std::filesystem::exists(weights_path, ckpt_ec);
+	uint64_t prior_vocabulary_checksum = 0ULL;
 	if (resuming_checkpoint)
 	{
 		if (!std::filesystem::exists(vocab_path, ckpt_ec))
@@ -2133,8 +2171,15 @@ bool execute_training_session(AI& ai,
 			          << " for continual training.\n";
 			return false;
 		}
+		prior_vocabulary_checksum = compute_vocabulary_checksum(input);
+		if (!AI::verify_weight_checksum(weights_path.string(), prior_vocabulary_checksum))
+		{
+			std::cerr << "[!] Refusing continual training: " << weights_path.filename().string()
+			          << " does not match " << vocab_path.filename().string() << ".\n";
+			return false;
+		}
 		std::cout << "[OK] Loaded existing vocabulary (" << input.main_dictionary.size()
-		          << " tokens) to preserve token-ID alignment with "
+		          << " tokens) and verified checksum alignment with "
 		          << weights_path.filename().string() << ".\n";
 	}
 
@@ -2285,7 +2330,7 @@ bool execute_training_session(AI& ai,
 		std::cout << "[..] Pre-existing weights found at " << weights_path.filename().string()
 		          << ". Loading checkpoint...\n"
 		          << std::flush;
-		if (!ai.load_weights(weights_path.string()))
+		if (!ai.load_weights(weights_path.string(), prior_vocabulary_checksum))
 		{
 			std::cerr << "[!] Checkpoint load failed for " << weights_path.string()
 			          << ". Aborting training to prevent overwriting existing file.\n";
@@ -2362,7 +2407,8 @@ bool execute_training_session(AI& ai,
 	        : config::default_grad_accum;
 	ai.accumulation_micro_step = 0;
 
-	if (!parser.save_vocabulary(vocab_path, input))
+	ai.vocabulary_checksum = compute_vocabulary_checksum(input);
+	if (!resuming_checkpoint && !parser.save_vocabulary(vocab_path, input))
 	{
 		std::cerr << "[!] Failed to persist vocabulary to " << vocab_path.string() << "\n";
 		portion.free_pinned();

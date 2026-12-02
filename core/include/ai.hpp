@@ -66,6 +66,7 @@ public:
 	size_t vocab_size = config::default_vocab_size;
 	size_t embedding_dim = axiom::TOKEN_DIM;
 	size_t active_vocab_size = 0;
+	uint64_t vocabulary_checksum = 0;
 	uint32_t random_seed = config::random_seed;
 	size_t gradient_accumulation_steps = 1;
 	size_t accumulation_micro_step = 0;
@@ -174,10 +175,16 @@ public:
 	                         size_t window_size,
 	                         double& validation_loss);
 
-	// Weight persistence methods
-	bool save_weights(const std::string& path = config::weights_file);
+	// Weight persistence methods (AXIOM_V2 header stores 64-bit vocabulary checksum)
+	bool save_weights(const std::string& path = config::weights_file,
+	                  uint64_t checkpoint_checksum = 0);
 
-	bool load_weights(const std::string& path = config::weights_file);
+	bool load_weights(const std::string& path = config::weights_file,
+	                  uint64_t expected_vocabulary_checksum = 0);
+
+	static bool verify_weight_checksum(const std::string& path,
+	                                   uint64_t expected_vocabulary_checksum,
+	                                   uint64_t* file_vocabulary_checksum = nullptr);
 
 	// Forward Inference Engine (no gradient updates)
 	bool predict(const std::vector<std::bfloat16_t>& context_window,
