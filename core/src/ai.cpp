@@ -617,7 +617,7 @@ bool AI::step_trained_transformer(uint32_t token_id,
 	                               ? active_vocab_size
 	                               : vocab_size;
 	gpu_embeddings.active_vocab_size = vocab_bound;
-	gpu_embeddings.temperature = 1.0f;
+	gpu_embeddings.temperature = config::default_gpu_embedding_temperature;
 
 	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
 	if (out_logits && (!logits_ptr || trained_logits_capacity < vocab_bound))
