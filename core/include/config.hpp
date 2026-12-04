@@ -144,7 +144,7 @@ struct Config
 	static constexpr float adamw_beta2 = 0.95f;
 	static constexpr size_t default_num_experts = 8;
 	static constexpr int default_graph_benchmark_iterations = 100;
-	static constexpr float default_gpu_embedding_temperature = axiom::GPU_EMBEDDING_TEMPERATURE;
+	static constexpr float default_gpu_embedding_temperature = 1.0;
 
 	// Transformer weights and  memory allocation in memory_allocation.cu
 	// Brings back Transformer weights to initial random state
