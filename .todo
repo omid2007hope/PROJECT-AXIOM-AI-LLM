@@ -1,252 +1,519 @@
-### Part B — Complete Codebase Problem Registry
+# PROJECT-AXIOM — Full-Codebase Technical Audit & AI Engineer `.todo`
 
-#### 1. Explicit Test Failures, Paths & Checkpoint Lifecycle
-
-1. **[HIGH] Missing `models/` folder (`test_path` FAIL) & CWD-dependent checkpoint paths**
-   - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L62), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L176)
-   - **Location:** [test_path.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_path.cpp#L30-L35), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L2112-L2118)
-   - **Cause:** `main.cpp:2114` auto-creates `training_dir` (`training`) but never creates `models_dir` (`models`), which does not exist anywhere on disk. Furthermore, `training_dir` (`main.cpp:2112`) and `models_dir` (`main.cpp:2117`) are resolved relative to process CWD instead of `core_dir` (unlike `embedded_path` at `main.cpp:2108-2109` and `asset_dir` at `main.cpp:2176`), causing checkpoints to scatter depending on launch directory.
-   - **Solution:** Anchor `training_dir` and `models_dir` to `core_dir` (or repo root consistently), auto-create `models_dir` at startup (or track `models/.gitkeep`), and align `test_path.cpp` to the canonical resolved root.
-
-2. **[HIGH] `test_identifier` FAIL (`Documents count >= 70`) from non-recursive scan & brittle hardcoded count**
-   - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L871-L872)
-   - **Location:** [test_identifier.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_identifier.cpp#L152-L185)
-   - **Cause:** `Identifier::identify_directory(..., false)` is invoked **non-recursively** (`lines 152, 156, 161, 166`), skipping all 25 `.md` files in `core/asset_sample/text/` and all 28 PDFs in `core/pdfs/{Foundation,Programming,Useless}/`, leaving only 66 root PDFs + `sample.txt` = `67 < 70`. Hardcoding `>= 70` against live user directories also breaks whenever corpus files are archived/purged.
-   - **Solution:** Build a self-contained deterministic temporary fixture directory in `test_identifier.cpp` with known counts per modality (and explicitly test both `recursive = false` and `recursive = true`).
-
-3. **[HIGH] `restore_brain()` masks checkpoint load errors as `"No checkpoint found"` and leaves transformer-only brains empty**
-   - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L965)
-   - **Location:** [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1430-L1443), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L2198-L2201)
-   - **Cause:** `if (exists(weights_path) && ai.load_weights(...))` merges missing-file and failed-load into one fallback branch that unconditionally prints `[OK] No checkpoint found`. Because `ai` is constructed with `allocate_legacy_flat = false, allocate_embeddings = false`, `ai.reset_weights()` + `ai.upload_weights()` does not reallocate/reset transformer layers (`layer_weights` remains empty).
-   - **Solution:** Separate `exists()` check from `load_weights()` (logging explicit load failure on corruption/OOM) and ensure reset semantics match the active transformer architecture.
-
-4. **[HIGH] Interactive `[1] Chat` after `[4] Bulk Training` uses stale startup paths & empty `Input`**
-   - **Location:** [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L2120-L2158), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L2244-L2282)
-   - **Cause:** `llm_weights_path` and `llm_vocab_path` are resolved once at startup before the menu loop. Running `[4] Bulk Training` creates `training/weights.axiom` and `training/vocab.axiom` using `session_input`, but subsequently selecting `[1] Chat` passes the stale startup `llm_weights_path` (still pointing at non-existent `models/axiom_7b.axiom`) and the empty startup `input`.
-   - **Solution:** Re-resolve candidate weight/vocab paths dynamically inside `run_chat_engine()` (or on each menu dispatch) and pass `session_input` consistently.
-
-5. **[CRITICAL] Continual Bulk Training silently desynchronizes `vocab.axiom` from pre-existing `weights.axiom`**
-   - **Location:** [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1561-L1563), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1625), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1672-L1697), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L747-L800)
-   - **Cause:** `execute_training_session()` builds a fresh frequency-sorted vocabulary from scratch (`line 1561`), **immediately overwrites `vocab.axiom` at `line 1625`**, and only _afterward_ loads pre-existing `weights.axiom` at `line 1672`. The loaded embedding rows still correspond to the _old_ token-ID mapping, silently corrupting continual training.
-   - **Solution:** When resuming from an existing `weights.axiom`, load and freeze existing `vocab.axiom` IDs before tokenizing (appending new words only to unused IDs, or rejecting vocab-hash mismatch via a vocab checksum stored in `AxiomWeightHeader`).
-
-6. **[MEDIUM] Ignored checkpoint/vocab save return values & overwritten `std::error_code` on fallback copy**
-   - **Location:** [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1175-L1179), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1342-L1346), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1369-L1373), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1420-L1423), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1729), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L1214-L1222), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L1418-L1426)
-   - **Cause:** Every training save path ignores the `bool` returned by `ai.save_weights()` and `parser.save_vocabulary()`, unconditionally printing `[OK] Model checkpoint saved` even on disk-full or NaN rejection. In `parser.cpp:1214-1222` and `1421-1425`, `remove(..., ec)` overwrites `ec` from `copy_file(..., ec)`, masking copy failures.
-   - **Solution:** Check both save booleans before logging success or setting `checkpoint_saved = true`, and check `copy_ec` immediately after `copy_file()` using a separate `std::error_code`.
+> **Audit Date:** 2026-12-07 | **Baseline Commit:** `06177a03` | **Scope:** 100% line-by-line read-only audit of every first-party file in `PROJECT-AXIOM` (`core/include/`, `core/src/`, `core/src/CUDA/`, `core/util/`, `core/tools/scripts/`, `core/tools/mcp/`, `core/test/`, `We_Know/`, `ui/`, build configs, CI, hooks, docs, `output.md`, and live `core/asset_sample/text/*.md` corpus).
+> **Rule for Executing Engineer:** Follow the **Sprint Order (Section 3)** strictly. Do NOT retrain a model until **Sprints 0, 1, and 2** are complete—otherwise you will keep baking broken corpus noise and broken sampling behavior into new checkpoints.
 
 ---
 
-#### 2. Training Pipeline, ML Math & Convergence Issues
+## 0. Executive Diagnosis — Why Axiom Produces "Bullshit" Output Right Now
 
-7. **[HIGH] Final training summary erases held-out validation loss, grad norm, dead fraction & throughput**
-   - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L58)
-   - **Location:** [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1309-L1330), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1352-L1375)
-   - **Cause:** Live status lines (`| Val X.XXXX | |G| ... | Dead ... | tok/s`) are cleared with `\r\033[K` at `line 1355`, and the completion line omits `last_validation_loss`, `telemetry.gradient_norm`, `telemetry.dead_fraction`, throughput, and wall-clock time.
-   - **Solution:** Print final `val_loss`, `rolling_loss`, `|G|`, `dead%`, average `tok/s`, and elapsed duration on `[OK] Done`, and emit a persistent newline summary at every epoch boundary.
+Every single failure visible in `output.md` (verbatim loops, `int x1; int y2; int z3; x5==y4 = 7; z6 += y8;`, `$$`, `■ Chapter Five`, `### void f(int n) {`, `Ex 11.7∗A`, `Discussions94.`, textbook continuation instead of answering questions) is caused by **8 compounding engineering bugs**, NOT random bad luck:
 
-8. **[CRITICAL] Word-level `<UNK>` collapse (125,325 terms), cross-entropy training on `<UNK>`, and softmax mass leak to `<PAD>`**
-   - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L22)
-   - **Location:** [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L746-L809), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L222-L242), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L344-L349), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L426), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L604), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L667)
-   - **Cause:** (a) Whitespace word-splitting + `min_frequency >= 3` maps `125,325` rare/inflected words to `vocab::UNK` (ID 1). (b) `compute_cross_entropy_and_dz_kernel` (`backward_pass.cu:344`) and `evaluate_sequence_ce_kernel` (`backward_pass.cu:426`) mask `target_tok_id == 0` (`<PAD>`) but **compute loss and gradients on `target_tok_id == 1` (`<UNK>`)**, incentivizing `<UNK>` prediction and artificially depressing loss. (c) `compute_softmax_stats` (`backward_pass.cu:225-242`) and `softmax_argmax_kernel` (`forward_pass.cu:667`) include index `0` (`<PAD>`) in the softmax denominator and argmax scan.
-   - **Solution:** Mask `target_tok_id == vocab::UNK` in CE/validation kernels (or better: switch training tokenization to byte-level BPE to eliminate `<UNK>` completely), and exclude `<PAD>` (logit `-inf` or start loop at `v = 1`) from softmax/argmax.
-
-9. **[HIGH] Batch size = 1 (1,024 tok/step), no gradient accumulation, no global L2 clipping, silent elementwise clamps & `beta2=0.999`**
-   - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L52), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L58)
-   - **Location:** [training.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/training.cpp#L142-L196), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L509), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L701), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L921-L936), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L991), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2436-L2464), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2562)
-   - **Cause:** Every single 1,024-token window immediately runs AdamW (`22.05M / 21,540 = 1,024` tok/update). Instead of global L2 norm clipping (`max_norm = 1.0`), gradients are distorted directionally by silent per-element clamps at `[-10, 10]` (`backward_pass.cu:509, 701, 2436-2464`) and `[-100, 100]` (`line 921`), weights are hard-clamped to `[-2.0, 2.0]` (`line 936`), and `beta2 = 0.999f` (`lines 991, 2562`) slows variance adaptation on noisy small batches.
-   - **Solution:** Separate gradient accumulation (`grad_accum_steps = 16–32` -> `16K–32K` tok/step) from the optimizer step, compute global L2 grad norm across all parameters to scale gradients uniformly (removing elementwise `±10` / `[-2, 2]` clamps), and tune `beta2 = 0.95f`.
-
-10. **[HIGH] Parameterless RMSNorm in training & architectural mismatch with GQA Chat inference**
-    - **Location:** [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L527-L586), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L2100-L2106), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L2179-L2185), [ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/ai.cpp#L1311-L1381)
-    - **Cause:** `normalize_tokens_out` (`forward_pass.cu:527-586`) has no learnable `gamma` scale parameters and training uses 1:1 MHA without QKV biases or final RMSNorm `gamma`, whereas GQA inference (`ai.cpp:1311, 1363, 1381`) requires learnable `d_input_layernorm`, `d_post_attn_layernorm`, `d_final_norm_weight_`, QKV biases, and 4:1 GQA — forcing trained checkpoints onto a slow non-KV-cached legacy generation path.
-    - **Solution:** Add learnable FP32 `gamma` vectors (initialized to `1.0f`, updated with zero weight decay) to training RMSNorm forward/backward and checkpoint serialization, and unify training/inference architecture so trained checkpoints execute via KV-cached `forward_transformer_step`.
-
-11. **[MEDIUM] BF16 quantization of logits, in-place logit gradients, and all backward upstream GEMM gradients**
-    - **Location:** [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L380-L409), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L1220-L1255), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2606-L2714)
-    - **Cause:** `d_seq_logits` (`[S × V]`) is stored in BF16 (only 7 mantissa bits) before softmax and overwritten in-place with `dz = (p - y)/S` in BF16 (`~1e-6` values suffer ~0.8% rounding noise per element), and every backward sub-block downcasts FP32 upstream gradients to BF16 before GEMMs.
-    - **Solution:** Compute/store `d_seq_logits` in FP32 (or chunked tiled FP32 cross-entropy over `S` to keep VRAM bounded) and retain FP32 for small-magnitude gradient reductions where precision matters.
-
-12. **[HIGH] Oversized `151,936`-row embedding allocation wastes 4.35 GB VRAM / 1.24 GB disk + empty-hole explosion on media**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L48), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L62)
-    - **Location:** [shared_params.h](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/shared_params.h#L25), [memory_allocation.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/memory_allocation.cu#L187-L218), [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L82-L111), [training.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/training.cpp#L271-L282)
-    - **Cause:** Always allocates and serializes all `151,936 × 2048 = 311,164,928` embedding params (`~4.35 GB` VRAM across BF16+FP32+`m`+`v`, `1.24 GB` on disk) even when only 54,209 tokens exist. Worse, `compute_active_vocabulary()` (`parser.hpp:93-104`) jumps `active_vocab_size` from `54,216` to `151,040` the instant any single image/video/audio file is present, forcing dense GEMMs/AdamW across ~96,000 unmapped empty text rows.
-    - **Solution:** Size embedding allocations dynamically to the actual model vocabulary (e.g., `16k–32k` for small corpora) and pack media byte IDs immediately above special tokens (e.g., IDs `4..515`) rather than at `150,528+`.
-
-13. **[MEDIUM] Missing `recency_weight` in legacy backward scatter + unbounded divergence loop & partial checkpoint reset**
-    - **Location:** [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L318-L320), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L784-L808), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1258-L1268), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1682-L1696)
-    - **Cause:** (a) `gather_embeddings_kernel` scales forward embeddings by `lag^(-3/4)`, but `backward_scatter_embeddings_kernel` omits that chain-rule factor (`181×` gradient mismatch at `lag=1024`). (b) `main.cpp:1258-1268` resets `step = 0` on persistent divergence with no retry cap (potential infinite loop). (c) `main.cpp:1694-1695` calls `ai.reset_weights()` when a loaded checkpoint has `val_loss > 16.0`, which does not reinitialize `layer_weights`.
-    - **Solution:** Multiply `backward_scatter_embeddings_kernel` gradients by `recency_weight`, cap divergence resets (e.g., max 3 with LR halving before aborting), and rebuild/re-seed `layer_weights` + embeddings on diverged-checkpoint reset.
+1. **Inverted & Over-Aggressive Repetition Penalty (`1.35f` Applied EVEN in Greedy `Temp: 0.00`):**
+   - `output.md:59` wrongly diagnoses "Missing Repetition Penalty." In reality, `core/src/interface.cpp:267` hardcodes `constexpr float repetition_penalty = 1.35f` (standard for base models is `1.05–1.12`, and **1.00 / disabled** in greedy mode) over a fixed **64-token lookback** (`interface.cpp:466`), and applies it inside the `temperature <= 1e-4f` greedy branch (`interface.cpp:288-295`).
+   - **Direct proof in `output.md`:**
+     - At `Temp: 0.00`, `hello` (`output.md:170-179`), `What is a pointer in C++?` (`183-188`), and `Explain how memory allocation works.` (`194-199`) all loop verbatim right after **~64 tokens**—the exact moment the opening tokens fall out of the 64-token penalty window!
+     - At `Temp: 0.70` (`output.md:221-225`), penalizing recently used variable/digit/operator tokens by `1.35×` forces the model to invent nonsensical incrementing tokens: `int x1; int y2; int z3; $$ x5==y4 = 7; $$ z6 += y8;`.
+2. **Greedy Default (`Temp: 0.00`), Stateless Trained Chat, & Hardcoded 128-Token Cap:**
+   - `core/src/main.cpp:726` initializes `float current_temp = 0.0f;` (ignoring `config::default_temperature = 0.7f`).
+   - `core/src/main.cpp:812-839` (the trained-checkpoint chat branch) **completely ignores `conversation_history`** and feeds raw `user_input` as a bare single-turn prompt with hardcoded `max_new_tokens = 128` (ignoring `config::default_max_new_tokens = 512`), while `clear`/`reset` (`main.cpp:748-754`) pretends to reset context.
+3. **Severely Polluted Training Corpus (`core/asset_sample/text/*.md`) from `gen_corpus.c` / `gen_corpus.py` Defects:**
+   - Measured directly across all 25 training `.md` files currently in `core/asset_sample/text/`:
+     - **`23,196` lines of `$$`** (`gen_corpus.c:123-132, 2499-2573` treats ASCII `<`, `=`, `>`, `_`, `^` as math operators, wrapping C++ code like `x5==y4 = 7;` and `vector<int>` in `$$` and chopping multi-line equations into broken fragments—seen verbatim at `output.md:189, 222, 224`).
+     - **`3,081` lines of broken/ungrounded `![Figure ...](../images/...)`** paths (many with unescaped spaces/parens like `Computer Architecture... ( PDFDrive )_p64_fig35.png`), feeding raw relative filesystem paths as text tokens.
+     - **`1,974` lines of `■`** running textbook headers/footers leaked by `gen_corpus.c:4968-5002 vs 5235-5255` (Pass 1 vs Pass 2 key-formatting mismatch) and the `40%` document-wide chrome threshold (`5162-5166`), then **spliced mid-sentence across pages** (`5959-5986`)—seen verbatim at `output.md:196, 199, 233, 235`.
+     - **`1,032` lines of `. . . . .`** Table-of-Contents leader dots (`CUDA_C_Programming_Guide.md:19-120`), **`36` lines** of `This page intentionally left blank`, plus full copyright pages, ISBNs, fax numbers, and publisher addresses (`Stroustrup.md:11-47`).
+     - **Bold C++ code turned into `###` headings** (`gen_corpus.c:5423-5427` only excludes `.,;:` from heading endings, missing `{`, `}`, `;`, `)`—producing `### void f(int n) {` and `### int main(...)` verbatim at `output.md:183, 188, 228`).
+     - **Glued footnotes/exponents/symbols** (`gen_corpus.c:4828` joins spans with zero spacing and ignores superscripts—proven verbatim in corpus: `d2l-en.md:7685` = `Discussions94.` -> `output.md:208`; `Szeliski_CVAABook_2ndEd.md:20186` = `Ex 11.7: Chromatic aberration.` -> `output.md:241`).
+     - **Destructive dehyphenation** (`gen_corpus.c:113-120, 1959-2094` keeps `in-`, `re-`, `ex-`, `pro-`, `sub-` creating `re-sults`, `pro-gramming`, `ex-ample`, while deleting real hyphens creating `domainspecific`, `floatingpoint`, and gluing em-dashes).
+4. **Pre-Tokenizer Glues Non-ASCII Symbols onto Words & Splits UTF-8 Mid-Codepoint:**
+   - `core/util/parser.cpp:511-513` defines `is_letter_byte(b)` as `std::isalpha(b) || b >= 0x80U`. Every multi-byte UTF-8 punctuation/math/box symbol (`∗`, `■`, `—`, `•`, `∈`, `→`) is treated as a letter and glued onto adjacent ASCII words (causing `Ex 11.7∗A` at `output.md:241`), and `max_word_bytes = 128` (`parser.cpp:544, 568`) slices blindly on raw byte index without UTF-8 lead-byte checks.
+5. **Extreme Under-Training, Wide-Shallow Bottleneck, & Zero Chat/Instruction SFT:**
+   - `285.2M` parameters trained on only `9.43M` unique tokens (`0.033` tokens/param — **~600× below Chinchilla-optimal** `20` tokens/param) for only `32,000 / 16 = 2,000` AdamW optimizer steps across only **4 transformer layers** (`D=2048, FFN=6144`), with `48%` of the `67.1M` embedding table completely unallocated (`V=32768` vs `active_bound=17160`).
+   - Zero post-pretraining Supervised Fine-Tuning (SFT) on Q&A/instruction pairs—so even a healthy base model will continue prompts as textbook chapters/exercises instead of answering user questions.
+6. **Fixed-Phase Non-Overlapping Training Windows Every Epoch:**
+   - `core/util/optimizer.cpp:292-326` slices `embedded_data.bin` at fixed stride `1024` starting at offset `0` every epoch. Tokens straddling every `1024`-token seam never share a context window across epochs.
+7. **Document-Splitting Validation Leakage & 3.1% Validation Sample:**
+   - `core/util/parser.cpp:1698-1744` carves 10 validation slices out of the *middle* of segments (splitting the same textbook chapters between train and val), and `core/src/training.cpp:605` evaluates at most `32` windows (`32,768` of `1,048,439` validation tokens = `3.1%`), making `Val 3.0041` artificially optimistic.
+8. **Broken `rolling_loss` EMA & Per-Turn KV-Cache Reallocation TTFT Spikes:**
+   - `core/src/main.cpp:1676` updates `0.95 * rolling + 0.05 * current` only once per `report_interval = 1000` steps (`27` updates by step `27,645`), leaving `25%` weight on step-1 untrained random loss (`~9.7`) and reporting `Rolling 4.7759` when true loss is `2.6340` (`output.md:34-36`).
+   - `core/src/ai.cpp:534-555` + `core/src/interface.cpp:442-444` tear down and reallocate all 8 VRAM KV-cache buffers whenever a prompt is longer than the previous max, driving the `380.8 ms -> 153.5 ms -> 47.1 ms` TTFT spikes (`output.md:229, 236, 243`).
 
 ---
 
-#### 3. CUDA Memory, Concurrency & Kernel Defects
+## 1. Verification of `output.md` Claims & Hidden Discrepancies
 
-14. **[CRITICAL] BFC `CachingAllocator::deallocate()` ignores `cudaStream_t` -> Use-After-Free in `fused_causal_backward`**
-    - **Location:** [caching_allocator.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/caching_allocator.cu#L133-L152), [caching_allocator.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/caching_allocator.cu#L158-L215), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2343), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2388-L2423)
-    - **Cause:** `CachingAllocator::deallocate(ptr, stream)` immediately marks arena blocks `is_free = true` and coalesces them on the host without recording/waiting on a `cudaEvent_t` for `stream`. `fused_causal_backward` allocates `d_stats` (`d_lse`/`d_delta`), launches asynchronous kernels using it, and immediately calls `free_vram(d_stats, s)` before the GPU finishes — allowing the next `allocate_vram()` to overwrite live kernel scratchpad memory. Additionally, fallback allocations (`cudaMallocAsync`/`cudaMalloc` at `lines 134-152`) are excluded from `allocated_bytes` and `is_allocated()`.
-    - **Solution:** Record a stream event on `deallocate(ptr, stream)` and defer returning blocks to the free list until `cudaEventQuery` completes (or wait on the event before reuse), or use persistent pre-allocated `d_stats` in `GpuTransformerActivations`. Track fallback allocations in a map so `get_allocated_vram()` / `is_vram_allocated()` stay accurate.
-
-15. **[MEDIUM] `cudaHostAllocWriteCombined` used for D2H telemetry readbacks (CPU stall penalty)**
-    - **Location:** [memory_allocation.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/memory_allocation.cu#L405-L414), [download.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/gpu/download.cu#L67), [download.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/gpu/download.cu#L91-L99), [download.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/gpu/download.cu#L131-L151)
-    - **Cause:** `pinned_alloc()` always passes `cudaHostAllocWriteCombined`, which disables CPU caching. `download_telemetry()` and `poll_loss_telemetry()` use it for `h_pinned_loss` (D2H) and then read it on the CPU, incurring heavy uncached PCIe/memory read stalls.
-    - **Solution:** Add a separate `pinned_alloc_readback()` (using `cudaHostAllocDefault` / `cudaHostAllocPortable`) for all D2H buffers, keeping write-combined strictly for H2D-only streaming buffers.
-
-16. **[HIGH] Async H2D DMA from stack-local variables in `AI::forward_transformer_step`**
-    - **Location:** [ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/ai.cpp#L1294-L1297), [ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/ai.cpp#L1452-L1457), [memory_allocation.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/memory_allocation.cu#L484-L490)
-    - **Cause:** `u_token_id` and `s_token_pos` are stack locals passed to `upload_device_buffer_async(..., compute_stream_)` during the unsynchronized prefill loop (`ai.cpp:1452-1457`), risking stack-lifetime UB (or forcing implicit CUDA driver synchronization on pageable memory).
-    - **Solution:** Pass `token_id` and `token_pos` directly as scalar kernel parameters (eliminating the H2D DMA completely) or stage them in persistent pinned host memory.
-
-17. **[HIGH] Broken MoE kernel & integration (48 KiB smem wall, OOB on resize, non-reset histogram, in-place mutation, no backward pass)**
-    - **Location:** [moe_router.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/moe_router.cu#L223-L245), [moe_router.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/moe_router.cu#L288-L289), [moe_router.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/moe_router.cu#L305-L318), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L2188-L2199), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2500-L2750)
-    - **Cause:** (a) Dynamic shared memory is `2 * FFN * 4` bytes = `49,152 B` (48 KiB exact default cap at `FFN=6144`; any larger FFN fails launch without `cudaFuncSetAttribute`). (b) Scratch buffers (`d_top_experts`, `d_top_weights`, `d_expert_histogram`) are allocated once and never reallocated if `sequence_length` or `num_experts` increases -> GPU OOB writes; `d_expert_histogram` is never zeroed on subsequent calls. (c) `forward_pass.cu:2189` passes `d_normalized_feedforward` into `forward_mixture_experts`, which adds it in-place as a residual (`moe_router.cu:307-317`), and `transformer_backward_block` has zero MoE backward implementation.
-    - **Solution:** Track allocated MoE scratch capacities and reallocate on growth, `cudaMemsetAsync` the histogram each call, tile FFN shared memory (or opt into extended smem via `cudaFuncSetAttribute`), separate residual input/output buffers, and implement MoE router + expert backward kernels before enabling `use_moe`.
-
-18. **[HIGH] CUDA Graph capture covers only legacy flat linear layer and freezes AdamW `step_count` & `learning_rate`**
-    - **Location:** [cuda_graph_capture.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/cuda_graph_capture.cu#L46-L77), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L889-L901), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L1146), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L1381), [cuda_graph.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/cuda_graph.cpp#L20-L48)
-    - **Cause:** Never captures the Transformer stack, and bakes CPU-computed AdamW bias-correction scalars (`inverse_bias_one`/`inverse_bias_two` at capture step 2) and scalar `learning_rate` directly into the static graph kernel arguments — freezing step count and LR schedule across every replay.
-    - **Solution:** Move `step_count` and `learning_rate` into device-side scalar pointers read by kernels inside the graph, and capture the actual Transformer forward/backward DAG.
-
-19. **[HIGH] PagedAttention bugs: broken causal bound, VRAM leaks on OOM, unvalidated buffer reuse & sequence ID collision**
-    - **Location:** [paged_gqa.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/paged_gqa.cu#L177-L188), [paged_gqa.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/paged_gqa.cu#L294-L303), [paged_gqa.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/paged_gqa.cu#L397-L398), [paged_cache.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/paged_cache.cpp#L46), [paged_cache.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/paged_cache.cpp#L82-L90), [paged_cache.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/paged_cache.cpp#L122-L125)
-    - **Cause:** (a) `paged_gqa.cu:177` computes `max_attend_j = (query_length == 1) ? (context_length - 1) : q_idx`, which is wrong for chunked prefill (`1 < query_length < context_length`, should be `(context_length - query_length) + q_idx`) and OOB when `query_length > context_length`. (b) `allocate_paged_cache:294-303` leaks earlier buffers if a subsequent `cudaMalloc` fails. (c) `paged_cache.cpp:122-125` reuses `gpu_activations.d_query`/`d_attention_output` without validating allocated byte capacity. (d) `paged_cache.cpp:46` assigns `child.sequence_id = parent.sequence_id + 1` (collides on multiple forks). (e) `paged_cache.cpp:82,90` ignore copy return values and pass pageable `std::vector` pointers to async upload.
-    - **Solution:** Fix causal index formula with bounds guard, add rollback cleanup on OOM, allocate/verify dedicated paged attention buffers, use a monotonic atomic sequence ID generator, and check all CUDA transfer errors.
-
-20. **[MEDIUM] Partial VRAM leaks on OOM, non-atomic `load_weights` mutation & 32-bit kernel index overflow**
-    - **Location:** [memory_allocation.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/memory_allocation.cu#L28), [memory_allocation.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/memory_allocation.cu#L259-L278), [memory_allocation.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/util/memory_allocation.cu#L580-L594), [ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/ai.cpp#L652-L751), [upload.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/gpu/upload.cu#L172), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L310), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L650), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L1221), [swiglu.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/swiglu.cu#L25)
-    - **Cause:** `allocate_transformer_weights:580-594` returns `false` without freeing already-allocated matrices if a later allocation fails; `free_gpu_embeddings:259-278` leaves stale `vocab_size`/`embedding_dim`; `ai.cpp:652-751` mutates live host weights/embeddings before later fallible transformer allocations/uploads; 5 kernels compute `blockIdx.x * blockDim.x + threadIdx.x` in 32-bit `unsigned int` before widening to `size_t` (overflows above `2^32` elements).
-    - **Solution:** Call `free_transformer_weights()` on failure, zero metadata in `free_gpu_embeddings()`, stage all GPU allocations before committing host state in `load_weights()`, and cast `static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x`.
-
-21. **[MEDIUM] Silent no-op `#if __CUDA_ARCH__ >= 800` in WMMA attention kernels**
-    - **Location:** [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L1797), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L1975), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L1878), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2125), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L2358)
-    - **Cause:** If compiled for `< sm_80`, WMMA attention forward/backward kernels compile to empty bodies while host wrappers launch them and return `true`.
-    - **Solution:** Add `#else` static_assert / `#error` (or runtime compute-capability check returning `false`) when `__CUDA_ARCH__ < 800`.
-
-22. **[CRITICAL] `Tensor` / Autograd (`tensor.hpp`): dangling-pointer UAF in views/transposes, host deref of CUDA pointers, stride-blind ops & double-free copyability**
-    - **Location:** [tensor.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/tensor.hpp#L67-L149), [tensor.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/tensor.hpp#L191-L231), [tensor.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/tensor.hpp#L329-L346), [tensor.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/tensor.hpp#L377-L386), [tensor.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/tensor.hpp#L468-L471), [tensor.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/tensor.hpp#L514-L516)
-    - **Cause:** (a) `create_view()` and `transpose_matrix()` store raw `data_pointer` with `owns_memory = false` **without retaining a `std::shared_ptr<TensorImplementation>` to the storage owner** -> instant Use-After-Free if the parent tensor dies first. (b) `tensor_matmul`, `tensor_add`, `tensor_scale`, `accumulate_gradient`, and `backward()` directly dereference `data_ptr()` in CPU loops even when `device == DeviceType::CUDA` -> immediate segfault. (c) `tensor_add`, `tensor_scale`, and `accumulate_gradient` ignore `strides` (corrupting transposed views). (d) `TensorImplementation` has defaulted copy ctor/assignment (double-free risk), `data_as_float()` ignores `DataType::BFloat16`, and `AutogradTape` is an unsynchronized global singleton that leaks closures if `backward()` is skipped.
-    - **Solution:** Retain `std::shared_ptr<TensorImplementation> storage_owner` in views, delete copy operations on `TensorImplementation`, guard `device == DeviceType::CPU` (or dispatch CUDA kernels), honor strides in all elementwise ops, and validate `data_type`.
+| `output.md` Item / Metric | Verdict | Exact Code Evidence & True Root Cause |
+| :--- | :---: | :--- |
+| **#1 Greedy Default `Temp: 0.00`** (`output.md:58`) | **CONFIRMED** | `core/src/main.cpp:726` sets `float current_temp = 0.0f;` instead of `config::default_temperature` (`0.7f`). |
+| **#2 "Missing Repetition Penalty"** (`output.md:59, 71`) | **FALSE / INVERTED** | `core/src/interface.cpp:267, 288-295, 466` ALREADY applies a harsh hardcoded `repetition_penalty = 1.35f` over 64 tokens—even at `Temp: 0.00`! That causes the 64-token greedy loops AND the `x1/y2/z3/x5/y4/z6/y8` corruption at `Temp: 0.70`. Only the separate mmap GQA path (`core/src/ai.cpp:1819-2061`) lacks repetition penalty. |
+| **#3 Incomplete Multi-Byte UTF-8 Streaming** (`output.md:60`) | **CONFIRMED** | `core/src/interface.cpp:479-481`, `core/src/main.cpp:829`, and `core/src/axiom_c_api.cpp:199` emit raw single-token byte strings without buffering incomplete UTF-8 lead/continuation sequences. |
+| **#4 Console Echo Artifact (`What is a pointer...?What is a pointer...?`)** (`output.md:61, 181`) | **CONFIRMED (CODE CAUSE)** | `core/src/main.cpp:2630` disables stdio sync (`sync_with_stdio(false)`), `main.cpp:731` writes `You ❯ ` without `std::flush`, combined with Windows VT mode (`main.cpp:494`) and `_getch()` flushing (`main.cpp:293-299`). |
+| **#5 First-Turn TTFT Variance `380.8 -> 153.5 -> 47.1 ms`** (`output.md:62`) | **CONFIRMED (ROOT CAUSE FOUND)** | `core/src/interface.cpp:442-444` passes exact `tokens.size() + max_new_tokens + 1` to `ensure_trained_cache()`, which frees & reallocates all 8 VRAM KV buffers (`core/src/ai.cpp:534-555`) every time prompt length increases; plus first-call CUDA JIT warmup, 1-token-at-a-time prefill (`interface.cpp:455-461`), and `std::sort` over `17,160` floats on CPU (`interface.cpp:304-370`). |
+| **#6 Unused Embedding Headroom (`V=32768` vs `17160`)** (`output.md:63`) | **CONFIRMED** | `core/include/shared_params.h` allocates `32,768` rows (`67.1M` params); `48%` sit completely unused while inflating checkpoint size and VRAM. |
+| **#7 Shallow-Wide Architecture (`4L, D=2048`)** (`output.md:64`) | **CONFIRMED** | `4` layers is too shallow for compositional reasoning; `8–12L, D=1024, FFN=3072` with `V=16384` uses ~half the parameters/VRAM with far better depth-to-width ratio. |
+| **Hidden: `Rolling Loss` `7.72 -> 6.01 -> 4.77` vs `Train 2.63`** (`output.md:34-36`) | **NEW BUG** | `core/src/main.cpp:1676` updates `0.95/0.05` EMA only once per 1,000 steps instead of per step. |
+| **Hidden: Benchmark `552.6 t/s` vs Chat `248–331 t/s` & `(Steady-State Clock Locked)`** (`output.md:147-161`) | **NEW BUG** | `core/include/telemetry.hpp:113, 135, 244` records events on stream `0` against `cudaStreamNonBlocking` (`compute_stream_`, which does not sync with stream `0`), and `telemetry.hpp:347` hardcodes `(Steady-State Clock Locked)` without locking clocks. Live chat pays pageable D2H logit `cudaMemcpy` (`ai.cpp:649-650`), CPU sort/sampling, and `std::cout << std::flush` per token. |
+| **Hidden: `Saved 0 weights, 0 biases, ... 218103808` vs `218,120,192`** (`output.md:5, 131`) | **NEW BUG** | Save log prints legacy `0 weights, 0 biases` and excludes the `16,384` RMSNorm gamma parameters (`4 × 2 × 2048`) and `2,048` final norm gamma from the printed count. |
+| **Hidden: Double-bracket progress bar `[[=============> ]`** (`output.md:129`) | **NEW BUG** | Formatting typo in `core/src/main.cpp` training progress bar renderer. |
 
 ---
 
-#### 4. Inference, Tokenizer, Modality & Decompressor Bugs
+## 2. Master Defect Registry (All Files, Exact Lines, Root Causes & Solutions)
 
-23. **[CRITICAL] `AI::generate()` (trained path) samples unmapped vocab holes (50/50 garbage), has broken Top-P, replaces early `<EOS>` with `<UNK>` & runs `O(S^2)` without KV cache**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L794)
-    - **Location:** [interface.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/interface.cpp#L214-L365) (specifically `L244-L277`, `L299-L320`, `L348-L354`, `L362-L363`), [test_inference.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_inference.cpp#L220-L244)
-    - **Cause:** (a) Adding 1 image/video/voice entry sets `active_vocab_size = 151,040`; `interface.cpp:248,269` iterates `id = 1..151,039` without checking whether `id` exists in the vocabulary, so all 50 generated tokens in `output.md:794` are unmapped garbage IDs (`[Token #145110]`, etc.). (b) Top-P (`lines 299-309`) accumulates unnormalized probabilities _after_ Top-K truncation and repetition penalty (if Top-K sums < 0.9, Top-P never truncates). (c) Recreates `std::random_device` + `std::mt19937_64` on every token (`lines 318-320`). (d) Converts `<EOS>` at `step < 4` into `<UNK>` (`lines 348-350`) instead of masking `<EOS>` before sampling. (e) Recomputes the full `1024`-token window from scratch on every generated token (`lines 227, 362-363`).
-    - **Solution:** Filter candidate logits/probabilities to mapped vocabulary IDs (and mask `<PAD>`/`<UNK>` and `<EOS>` when `step < min_tokens`), re-normalize Top-K probabilities _before_ applying Top-P nucleus cutoff, hoist RNG outside the loop, and route trained Transformer generation through a KV-cached decode path.
+### 2.1 Inference, Sampling, Chat UX & C-ABI
 
-24. **[HIGH] Image and Video vocabularies share identical token IDs `[150528..150783]`**
-    - **Location:** [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L76-L77), [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L195-L202), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L459-L468)
-    - **Cause:** Both `image_dictionary` and `video_dictionary` map byte `b` to `VISUAL_START_ID + b` (`150528..150783`). `token_to_string()` checks `video_dictionary` before `image_dictionary`, so once any video is ingested, every image token decodes as `[Video byte: ...]`.
-    - **Solution:** Assign disjoint ID partitions (or modality-prefix delimiters `<IMG>` / `<VID>` around shared visual codebook tokens) and keep `token_to_string` unambiguous.
+- [ ] **`[P0-CRITICAL]` `INF-01` — `--use` CLI flag silently launches Bulk Training (`core/src/main.cpp:2928-2977`, dead `858-1168`)**
+  - **Cause:** `L2928` accepts `--use` into `primary_mode_arg`, but mode dispatch (`L2963-2977`) only checks `--chat`, `--benchmark`, `--bulk`, `--train-bulk`, leaving `mode = AppMode::BulkTrain` (`L2960`). Passing `--weights foo.axiom` alone also starts `BulkTrain`. `run_inference_engine()` (`L858-1168`, 310 lines) is unreachable dead code.
+  - **Fix:** Dispatch `primary_mode_arg == "--use"` to `AppMode::Use` (or `AppMode::Chat` if unified) and wire `run_inference_engine()` or remove the dead branch; never default to `BulkTrain` when `--weights` is explicitly passed without `--bulk`.
+  - **Verify:** `app.exe --use --weights core/training/weights.axiom` enters inference/chat and never starts training.
 
-25. **[HIGH] Raw byte-level media tokenization (`1 byte = 1 token`) cannot scale & causes ~69.5 GB SSD test burn**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L199-L256)
-    - **Location:** [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L946-L1003), [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L262-L322), [test_embeddings.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_embeddings.cpp#L80), [test_tokenization.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_tokenization.cpp#L36)
-    - **Cause:** `Video.mp4` (7.7 MB) expands into `8,096,817` byte-tokens (larger than the entire 25-file text corpus), while a 1024-token window sees only 1 KB of compressed container bytes. Both `test_embeddings` and `test_tokenization` materialize `8,289,605 × 2048 × 2 B = 31.62 GB` to `embedded_data.bin` (`63.24 GB` + `~6.26 GB` checkpoints = `~69.5 GB` per test run).
-    - **Solution:** Replace `test_sandbox_assets/Video.mp4` with a tiny synthetic ~10–20 KB MP4 fixture (and delete/skip legacy FP16-expanded `embedded_data.bin` streaming tests once token-ID oceans are standard). Architecturally, move media ingestion to patch/frame/audio-codec tokenizers rather than raw compressed bytes.
+- [ ] **`[P0-CRITICAL]` `INF-02` — `AI::load_weights` double-allocates VRAM (~10 GB peak -> OOM on 12 GB GPU) (`core/src/ai.cpp:1049-1170`)**
+  - **Cause:** Allocates all staged VRAM buffers (embeddings + all transformer layers, ~5 GB) *while* existing resident VRAM weights are still allocated, spiking peak VRAM to ~10 GB before swapping pointers.
+  - **Fix:** Validate checkpoint header, checksum, dimensions, and host payload finiteness *first* on CPU; once verified valid, release old GPU buffers (`free_gpu_weights`/`free_gpu_embeddings`) before allocating and uploading the new weights.
+  - **Verify:** Reloading a 285M+ checkpoint twice consecutively in one process keeps peak VRAM ≤ 1.1× single-model footprint.
 
-26. **[HIGH] Media "decompressors" do NOT decode JPEG/PNG/WEBP/OGG/MP3/MP4/MKV + unaligned UB + PDF/DOCX extraction gaps**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L898-L917)
-    - **Location:** [decompress_image.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_image.cpp#L35-L47), [decompress_image.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_image.cpp#L192-L271), [decompress_audio.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_audio.cpp#L144-L210), [decompress_video.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_video.cpp#L108-L159), [decompress_document.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_document.cpp#L65), [decompress_document.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_document.cpp#L289-L325), [decompress_document.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_document.cpp#L465-L504), [decompress_document.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/decompressor/decompress_document.cpp#L538-L604), [axiom_c_api.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/axiom_c_api.cpp#L46-L58)
-    - **Cause:** (a) `decompress_jpeg/png/webp` copy raw compressed file bytes into `img.pixels` (`decompress_webp` leaves `width=height=0`); `decompress_ogg/mp3` copy compressed Vorbis/Opus/MP3 bitstreams (plus headers) into `audio.pcm_bytes` (breaking `axiom_c_api.cpp:50` duration calculation by ~10× and falsifying `output.md:911`); `decompress_mp4/mkv` copy raw compressed `mdat`/file bytes into `raw_frames` and compute `frame_count` as if uncompressed RGB24. (b) Unaligned `reinterpret_cast<uint32_t*>` at `decompress_image.cpp:35` (offset 10) and `decompress_audio.cpp:144` is C++ UB. (c) `decode_image/audio/video` `default:` branches fall through to JPEG/OGG/MP4 instead of failing cleanly. (d) `decompress_pdf` ignores `/Length` (scanning for literal `"endstream"`), drops PDF hex strings `<...> Tj` and `/ToUnicode` CMaps; `decompress_docx` stops ZIP scan at any `"PK"` inside compressed data, skips XML entity decoding (`&amp;`, etc.), and splits mid-word styled `<w:t>` runs with extra spaces.
-    - **Solution:** Either integrate lightweight decoders (`stb_image`, `stb_vorbis`/`dr_mp3`, `ffmpeg`/libav, `pdfium`/MuPDF) or explicitly rename/flag raw-bitstream containers so callers never treat compressed bytes as RGB/PCM. Replace unaligned casts with `std::memcpy`, return invalid structs in `default:`, and parse PDF `/Length` + ZIP central directory + XML entities.
+- [ ] **`[P0-CRITICAL]` `INF-03` — C++ exceptions can unwind across `extern "C"` boundary (`core/src/axiom_c_api.cpp:107-340`)**
+  - **Cause:** None of the 9 exported C API functions (`axiom_required_size`, `axiom_extract_document`, `axiom_create_engine`, `axiom_destroy_engine`, `axiom_load_engine`, `axiom_generate_engine`, `axiom_load_model`, `axiom_generate_text`, `axiom_free_model`) have `try { ... } catch (...)` guards. Any `std::bad_alloc` or `filesystem_error` aborts Python `ctypes` with UB.
+  - **Fix:** Wrap every `extern "C"` function body in `try { ... } catch (...)` returning clean negative error codes (and `nullptr` for creators).
+  - **Verify:** Unit test (`test_c_api.cpp`) passes invalid paths, null handles, and zero-capacity buffers without aborting.
 
-27. **[MEDIUM] Global `std::cout` `setprecision(1)` leak + leftover debug print**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L194-L248), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L456-L683)
-    - **Location:** [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L611-L613), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L833), [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L256)
-    - **Cause:** `print_ingestion_progress()` (`parser.cpp:611-613`) sets `std::fixed << std::setprecision(1)` directly on `std::cout` without saving/restoring stream flags, corrupting every subsequent floating-point printout across the process (`0.8414` -> `0.8`, `4.0 us (0.0 ms)`, `Max diffs: 0.0`). `main.cpp:833` similarly leaks `setprecision(4)`. `parser.hpp:256` unconditionally prints `Found in\n<path>`.
-    - **Solution:** Wrap `parser.cpp:611` and `main.cpp:833` in a scoped RAII `FormatGuard` (like `main.cpp` already uses elsewhere) and remove the debug print at `parser.hpp:256`.
+- [ ] **`[P0-CRITICAL]` `INF-04` — Windows UTF-8 vs. ANSI Code Page (CP1252) path mismatch in C-ABI (`core/src/axiom_c_api.cpp:67-80` & `We_Know/orchestrator.py:68`)**
+  - **Cause:** Python encodes paths as UTF-8 (`filepath.encode("utf-8")`), while `axiom_c_api.cpp:71,78,80` implicitly constructs `std::filesystem::path(const char*)`, which on Windows decodes using ACP (CP1252), failing with `-2` on any non-ASCII filename (e.g., `Göschka`).
+  - **Fix:** Construct `std::filesystem::path(reinterpret_cast<const char8_t*>(filepath))` (C++20/23 UTF-8 path constructor) once and pass it to `Identifier::identify`, `DecompressDocument::extract_text`, and `DecompressAudio::decode_audio`.
+  - **Verify:** `axiom_extract_document` succeeds on a temporary file with UTF-8 accents in its path.
 
-28. **[MEDIUM] Parser & Ocean pipeline defects (dict growth, double decompression, shuffling, reload state, chat token ID conflict)**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L326)
-    - **Location:** [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L187-L191), [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L276), [parser.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/parser.hpp#L313), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L747-L772), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L1242-L1289), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L1502-L1539), [config.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/config.hpp#L251-L253)
-    - **Cause:** (a) `parser.hpp:187-191` inserts every overflow word into `main_dictionary` mapped to `vocab::UNK` -> unbounded RAM growth. (b) `parser.hpp:276,313` reads `input.tokenized_data.size()` instead of `active_token_count(input)`. (c) `parser.cpp:747-772` clears dictionaries without clearing `embedding_table`/`decode_*` and decompresses every PDF/DOCX twice (pass 1 frequency count + pass 2 tokenization). (d) `prepare_training_ocean` (`parser.cpp:1242-1289`) does zero shuffling when `train_count < 2 * 65536` (`output.md:326`), leaves the trailing remainder unshuffled, and inserts no `<EOS>` across spliced block boundaries. (e) `load_vocabulary` (`parser.cpp:1502-1508`) fails to reset `next_text_id` or clear `embedding_table`/`decode_*`. (f) `init_reserved_vocabulary` (`parser.cpp:1515-1539`) assigns `<|im_start|>`, `<|im_end|>`, `<|endoftext|>` to IDs `70–72`, conflicting with `config.hpp:251-253` (`151643–151645`).
-    - **Solution:** Return `vocab::UNK` without inserting overflow words; reset `next_text_id`/`embedding_table`/`decode_*` on clear/load; cache extracted text or stream via temp file; scale shuffle block size dynamically (`min(chunk_tokens, train_count / 8)`) with `<EOS>` block separators; unify reserved chat token IDs in one header.
+- [ ] **`[P1-HIGH]` `INF-05` — Harsh `repetition_penalty = 1.35f` applied even in greedy mode (`core/src/interface.cpp:267, 288-295, 466`)**
+  - **Cause:** Hardcoded `1.35f` penalty inside `temperature <= 1e-4f` over 64 tokens causes exact 64-token deterministic loops in greedy mode and destroys code/identifiers (`x1/y2/z3/x5/y4/z6/y8`) in sampled mode. Meanwhile mmap GQA `AI::generate` (`core/src/ai.cpp:1819-2061`) has zero repetition penalty and starts sampling at `v = 0` (`ai.cpp:1943`), failing to mask `<PAD>`.
+  - **Fix:** Add `float repetition_penalty = 1.08f` and `size_t repetition_window = 128` to `SamplingConfig`; disable repetition penalty when `temperature <= 1e-4f` (true greedy argmax) unless explicitly requested; port the same configurable repetition penalty + `<PAD>` mask (`v = 1`) into `ai.cpp:1819-2061`.
+  - **Verify:** Greedy decoding is 100% deterministic pure argmax; sampled code generation at `temp=0.7, rep_penalty=1.08` preserves normal identifiers (`x`, `y`, `i`).
 
----
+- [ ] **`[P1-HIGH]` `INF-06` — Chat defaults to `Temp: 0.00`, ignores `conversation_history` on trained models, hardcodes 128 tokens, & never trims GQA history (`core/src/main.cpp:726, 748-768, 801-839`)**
+  - **Cause:**
+    1. `L726`: `current_temp = 0.0f` ignores `config::default_temperature` (`0.7f`).
+    2. `L759`: `std::stof` lacks `std::isfinite` and `>= 0.0f` validation (`temp -5` or `temp nan` accepted).
+    3. `L812-839`: Trained checkpoint branch ignores `conversation_history`, passes only raw single-turn `user_input`, and hardcodes `max_new_tokens = 128` (ignoring `config::default_max_new_tokens = 512`).
+    4. `L803`: `conversation_history.find("<|im_start|>user", 64)` searches from offset `64`, which is *before* the end of the 105-byte system prompt—so it always finds the **first** user turn instead of the second, causing `conversation_history` to **never trim** past `12288` bytes!
+    5. `L731`: Missing `std::flush` on `You ❯ ` with `sync_with_stdio(false)` (`L2630`) contributes to console echo glitches (`output.md:181`).
+  - **Fix:** Default `current_temp = config::default_temperature`; validate `std::isfinite(t) && t >= 0.0f && t <= 5.0f`; support configurable `max_new_tokens` (default `config::default_max_new_tokens`), `rep_penalty`, `top_k`, `top_p` commands; wire multi-turn history into trained chat (using clean Q/A or ChatML template once SFT-trained, or optional `--raw` continuation flag for base checkpoints); fix `L803` to find the *second* `<|im_start|>user` after the first user turn; add `std::flush` on `L731` and `L770`.
+  - **Verify:** Multi-turn chat preserves context, `clear` genuinely resets it, trimming drops turn 1 cleanly once >12 KB, and `temp nan`/`temp -1` are rejected.
 
-#### 5. Telemetry, Benchmarks & UI Banners
+- [ ] **`[P1-HIGH]` `INF-07` — Incomplete multi-byte UTF-8 streaming splits codepoints across tokens (`core/src/interface.cpp:479-481`, `core/src/main.cpp:829`, `core/src/axiom_c_api.cpp:199`)**
+  - **Cause:** Byte-Level BPE emits single raw bytes for rare non-ASCII characters; callbacks print/deliver partial UTF-8 sequences before continuation bytes arrive.
+  - **Fix:** Add a tiny reusable `Utf8StreamDecoder` accumulator (4-byte pending buffer that holds incomplete trailing UTF-8 sequences until completed or replaced with U+FFFD on invalid byte / stream end) in `interface.cpp` (before invoking `token_callback`) and `axiom_c_api.cpp`.
+  - **Verify:** Streaming a 3-byte/4-byte UTF-8 sequence split 1 byte per token emits only complete UTF-8 strings to callbacks.
 
-29. **[MEDIUM] Isolation test (`test_forward_backward.cu`): dead `pred_id=0` telemetry, misleading `dead_out` metric & 1-layer scope**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L975-L1017)
-    - **Location:** [test_forward_backward.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/CUDA/isolation/test_forward_backward.cu#L698-L699), [test_forward_backward.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/CUDA/isolation/test_forward_backward.cu#L949), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L445-L498), [backward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/backward_pass.cu#L1204-L1206)
-    - **Cause:** `compute_output_probs = !call_transformer_forward_block` (`false`), so `d_pred_id` is never written (`pred_id=0` forever). `dead_out` is the raw unnormalized 100-step sum of scalars with `|y| < 1e-6` in the final token vector only (`2,048` elems/step -> `47 / 204,800 = 0.023%`), printed as `47.000000`. Test also exercises only 1 layer on a single fixed batch.
-    - **Solution:** Compute argmax on final-token logits when logging, normalize `dead_out` by `(log_interval * D)` as a percentage, and add a multi-layer (4-layer) + finite-difference gradient-check profile.
+- [ ] **`[P1-HIGH]` `INF-08` — Decode loop continues sampling stale logits after `current_pos == max_cache_len` + missing `inference_mutex_` (`core/src/interface.cpp:441-492`)**
+  - **Cause:** At `L484`, when `current_pos == max_cache_len`, the `if` skips `step_trained_transformer` yet the outer `for` loop continues sampling the unchanged `logits` vector repeatedly. Also the trained `AI::generate` overload never acquires `inference_mutex_` (unlike mmap `generate`), racing on shared GPU buffers under concurrent calls.
+  - **Fix:** Add `else { break; }` when `current_pos >= max_cache_len` (or slide/evict KV cache), and acquire `std::lock_guard<std::mutex> lock(inference_mutex_);` at entry to trained `AI::generate`.
+  - **Verify:** Generating with `prompt.size() + max_new_tokens > max_cache_len` stops cleanly at cache limit with zero repeated stale tokens.
 
-30. **[MEDIUM] Hardware Benchmark misrepresentations & hardcoded RTX 4080 constants**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L113-L148)
-    - **Location:** [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L906-L996), [forward_pass.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/CUDA/kernel/forward_pass.cu#L1244-L1291), [telemetry.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/telemetry.hpp#L350)
-    - **Cause:** (a) Stage 1 times a **1-layer** `S=1` block with no embedding lookup, no KV-cache growth, and no LM head (`2215 tok/s`), and syncs on `i == 0` only (inflating `TTFT = 8.1 ms` with WDDM flush while `i=1..99` pipeline asynchronously). (b) Stage 2 caps at `MAX_BUF_PER_SIDE = 3 GB` (`6.00 GB` total) yet logs `(leaving 2.00 GB OS safety headroom)` even with `10.80 GB` free, hardcodes `58 * 8` grid blocks (`forward_pass.cu:1266`, `main.cpp:996`), and prints `100% memory integrity verified` (`main.cpp:986`) **without reading back or comparing a single byte**. (c) Stage 3 HUD hardcodes `100.0% Pass (Locked Boost Frequency)` (`telemetry.hpp:350`) without measuring SM clock variance.
-    - **Solution:** Benchmark full `N`-layer + LM-head decode, print actual remaining free VRAM (not hardcoded `2.00 GB`), run a real GPU/host checksum verify before claiming integrity, query `cudaDeviceProp::multiProcessorCount`, and compute actual per-iteration latency variance/CV for stability.
+- [ ] **`[P1-HIGH]` `INF-09` — Per-turn KV-cache reallocation & single-token prefill cause TTFT spikes (`core/src/ai.cpp:534-555`, `core/src/interface.cpp:442-461`)**
+  - **Cause:** `interface.cpp:442-443` requests exact `tokens.size() + max_new_tokens + 1`, so any longer prompt tears down and reallocates all 8 VRAM KV-cache buffers in `ensure_trained_cache()`. Furthermore, prefill loops 1 token at a time (`interface.cpp:455-461`) and decode copies logits via synchronous pageable `cudaMemcpy` (`ai.cpp:649-650`).
+  - **Fix:** Pre-allocate `trained_cache_capacity` in geometric/fixed increments (e.g., default `std::max<size_t>(1024, required)` up to `max_seq_len_cap`, ~32–64 MB VRAM total), use a pinned host logits buffer (`cudaMallocHost`) for D2H copies, and add batched prompt prefill (`M = prompt_len`) as a follow-up.
+  - **Verify:** TTFT across varying prompt lengths (5 -> 40 -> 100 tokens) shows zero mid-session `cudaMalloc` spikes (`< 25 ms` steady state).
 
-31. **[LOW] Misleading runtime banners & premature Bulk Training VRAM telemetry**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L48), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L599)
-    - **Location:** [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L445), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L510-L515), [main.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/main.cpp#L1711), [ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/ai.cpp#L451)
-    - **Cause:** GQA Chat banner (`main.cpp:445`) claims `(Paged Dynamic KV-Cache)` though it uses flat contiguous KV buffers; trained Chat banner (`main.cpp:510-511`) displays `(0 weights | 0 biases)` instead of transformer + embedding parameter counts; `print_hardware_telemetry` (`main.cpp:1711`) runs _before_ `run_training_loop` allocates the 4-layer Transformer (~3+ GB VRAM); `ai.cpp:451` only prints `expected 'AXIOM_V1'`.
-    - **Solution:** Report actual parameter counts and flat vs. paged cache accurately, log VRAM telemetry _after_ transformer allocation (or both before/after), and keep magic/version messages current.
+- [ ] **`[P1-HIGH]` `INF-10` — `load_axiom_model_mmap` KV-cache OOB, integer overflow, missing header validation, & unguarded Win32 calls (`core/src/ai.cpp:1532, 1651-1705`)**
+  - **Cause:** (1) Allocates KV cache for `config_.max_seq_len` instead of `num_blocks * paged_block_size` -> GPU OOB when `max_seq_len % 16 != 0`. (2) `min_required_elements * 2` (`L1532`) can overflow `size_t` on crafted files. (3) Never validates `config_.version`, `rms_norm_eps > 0`, `rope_theta > 0`, or `num_q_heads % num_kv_heads == 0`. (4) `d_curr_token_`/`d_curr_pos_` (`L1651-1652`) are allocated and never used. (5) Win32 `CreateFileMappingA`/`MapViewOfFile` calls lack `#ifdef _WIN32` / POSIX `mmap` fallback.
+  - **Fix:** Allocate `num_blocks * paged_block_size * ...`, use overflow-safe multiplication (`<= SIZE_MAX / 2`), validate all header invariants up front, remove dead `d_curr_token_`/`d_curr_pos_`, and guard platform mmap APIs.
 
----
+- [ ] **`[P1-HIGH]` `INF-11` — Incompatible `AI::load_vocabulary` binary format & silent truncated reads (`core/src/ai.cpp:1411-1449`)**
+  - **Cause:** Reads headerless `[uint32 count, (id, len, bytes)...]` instead of `Parser::save_vocabulary`'s `"AXVK"` + `"BPE1"` format, and ignores `ifstream` EOF/fail state, silently returning `true` on truncated files.
+  - **Fix:** Unify on `"AXVK"`/`"BPE1"` or version-tag legacy GGUF-converted vocab files explicitly, validate `in.good()` after every read, and return `false` on truncation.
 
-#### 6. Test Suite Weaknesses & False-Green Assertions
+- [ ] **`[P1-HIGH]` `INF-12` — `axiom_c_api.cpp` bypasses vocab checksum when `vocab_path == nullptr`, leaks half-loaded state, & uses CWD-relative DB path (`core/src/axiom_c_api.cpp:32, 85-91, 130-185`)**
+  - **Cause:** `vocab_path == nullptr` on `AXIOM_V2` skips checksum verification (`expected = 0ULL`) and leaves vocab empty; failed `load_weights` leaves `session.model` partially initialized; `Parser` hardcodes relative `"database/embedded_data.bin"` (`L32`); audio duration (`L85-91`) overflows 32-bit `int` `sample_rate * sample_bytes` and yields `0` for `bits_per_sample < 8`.
+  - **Fix:** Require valid `vocab_path` for `AXIOM_V2`, reset `session` cleanly on any load error, resolve database path relative to DLL module directory or caller config, and compute audio duration in `double`.
 
-32. **[HIGH] `test_inference` VRAM leak test always passes & Gate 1 does not test the Transformer**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L763-L764), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L791-L797)
-    - **Location:** [test_inference.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_inference.cpp#L50-L58), [test_inference.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_inference.cpp#L363-L365), [test_inference.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_inference.cpp#L524-L566)
-    - **Cause:** Line 363–365 checks `vram_free_end >= vram_free_start || diff < 1MB || get_allocated_vram() < 1MB` — because the BFC allocator only holds `755 KB` (`< 1 MB`), the 3rd disjunct makes the assertion pass even if `cudaMalloc` leaks gigabytes! Gate 1 (`lines 524-566`) runs a 16-token legacy flat linear layer (`in_dim = 32768`, 0 transformer layers) and passes `unique_tokens > 1` on 50 unmapped `[Token #...]` IDs.
-    - **Solution:** Replace `|| get_allocated_vram() < 1MB` with `&& (alloc_end <= alloc_start)`, assert all generated tokens resolve to mapped vocabulary strings (no `[Token #...]`), and add a Gate 1 benchmark covering the actual 4-layer Transformer.
+- [ ] **`[P1-HIGH]` `INF-13` — Unvalidated CLI numeric parsing & missing `--seed` in `--help` (`core/src/main.cpp:2678-2691, 2730-2920`)**
+  - **Cause:** `--lr nan` passes `lr <= 0.0f` (since `NaN <= 0.0f` is `false`!); `--epochs -1` / `--min-count -5` wrap via `std::stoull`/`std::stoul` to `UINT64_MAX`; `--seed` is omitted from `--help`.
+  - **Fix:** Reject leading `'-'` before unsigned parsing, verify `pos == str.size()` (no trailing garbage), require `std::isfinite(val)` for floats, and document `--seed` (and `--vocab-budget`) in `--help`.
 
-33. **[HIGH] `test_loss.cu` does not test production loss kernels & mixes raw `cudaMalloc` with BFC `free_vram`**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L1028-L1043)
-    - **Location:** [test_loss.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/CUDA/test_loss.cu#L83-L97), [test_loss.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/CUDA/test_loss.cu#L173-L188), [test_loss.cu](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/CUDA/test_loss.cu#L233-L299)
-    - **Cause:** Tests 1 & 3 only launch a dummy `atomicAdd` simulator (never calling `compute_cross_entropy_and_dz_kernel`), allocate `activations.d_loss` via raw `cudaMalloc` then free it through `free_gpu_activations` -> BFC `free_vram` (`cudaFreeAsync` error fallback), and Test 2 feeds constant inputs while checking only `[-10, 10]` instead of the analytical SwiGLU Jacobian.
-    - **Solution:** Invoke the real cross-entropy forward/backward kernels against a CPU FP64 reference, allocate `d_loss` via `allocate_vram()`, and verify SwiGLU gradients element-by-element on varied positive/negative inputs against exact analytical derivatives.
+- [ ] **`[P2-MEDIUM]` `INF-14` — Ignored return values in `cuda_graph.cpp` & missing `block_table` bounds check in `paged_cache.cpp` (`core/src/cuda_graph.cpp:26, 30`, `core/src/paged_cache.cpp:133-139`)**
+  - **Cause:** `cuda_graph.cpp` ignores `bool` returns of `load_context_window` and `upload_tokens_to_gpu`; `paged_cache.cpp` never checks `block_table.size() >= ceil(sequence_length / block_size)` before kernel launch (risking GPU OOB on malformed `SequenceContext`).
+  - **Fix:** Propagate `false` on error in `cuda_graph.cpp` and assert `block_table` capacity in `paged_cache.cpp`.
 
-34. **[MEDIUM] Superficial assertions & hidden cross-test dependencies across `test_optimizer`, `test_ai`, and `test_cuda_transfer`**
-    - **Location:** [test_optimizer.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_optimizer.cpp#L79-L89), [test_optimizer.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_optimizer.cpp#L121-L128), [test_ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_ai.cpp#L587-L660), [test_ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_ai.cpp#L964), [test_cuda_transfer.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_cuda_transfer.cpp#L354-L450)
-    - **Cause:** `test_optimizer` silently relies on `database/embedded_data.bin` left behind by prior suites, claims `"slide 1024 windows"` while calling `load_context_window` once, and only checks carry-forward is non-zero; `test_ai` checks only finiteness on SwiGLU backward, only index `[0]` on batched GEMM/transformer outputs, `FFN=16` on an 8-token cycle for Gate 3, and `D=32, FFN=64` for MoE (never hitting the 48 KiB smem boundary); `test_cuda_transfer` checks only 1,000 of 262,144 embeddings and only `std::isfinite` after scatter (never verifying value update or gradient sign).
-    - **Solution:** Make every suite self-contained with its own fixture file, assert full-tensor numerical parity against CPU references, and test realistic `D=2048, FFN=6144` dimensions on MoE/attention kernels.
-
-35. **[LOW] Stale hardcoded vocabulary partition & init-range labels across tests and codecs**
-    - **Evidence:** [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L222), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L306-L307), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L733), [output.md](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/output.md#L921-L929)
-    - **Location:** [test_embeddings.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_embeddings.cpp#L142-L162), [test_tokenization.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_tokenization.cpp#L179-L180), [test_inference.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_inference.cpp#L104), [test_decompressor.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_decompressor.cpp#L264), [test_decompressor.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/test/test_decompressor.cpp#L303), [compress_image.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/compressor/compress_image.hpp#L29-L38), [compress_audio.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/compressor/compress_audio.hpp#L30-L40), [parser.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/util/parser.cpp#L445-L476)
-    - **Cause:** Test assertions and comments still reference legacy 64K ranges (`[4, 64511]`, `[64512..64767]`, `[64768..65023]`) and old `[-1.5, 1.5] (sin-based init)` instead of `vocab::VISUAL_START_ID` (`150528`), `vocab::ACOUSTIC_START_ID` (`150784`), and `[-1/sqrt(D), +1/sqrt(D)]`.
-    - **Solution:** Format labels dynamically from `vocab::*` constants and tighten `test_embeddings.cpp` bounds to `[-1/sqrt(D), +1/sqrt(D)]`.
+- [ ] **`[P2-MEDIUM]` `INF-15` — Trailing 1–7 garbage bytes after embeddings silently pass checkpoint verification (`core/src/ai.cpp:943`)**
+  - **Cause:** EOF / remaining-bytes check tolerates trailing bytes instead of requiring exact byte-accurate file consumption.
+  - **Fix:** Reject unexpected trailing bytes or strictly verify section sizes against file length.
 
 ---
 
-#### 7. Build System & C API Integration
+### 2.2 Training Pipeline, Optimization Math & DataLoader
 
-36. **[HIGH] `core/Makefile` silently ignores `cuda_transfer.dll` link errors, lacks header deps, hardcodes local toolchains & duplicates binaries**
-    - **Location:** [Makefile](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/Makefile#L16-L24), [Makefile](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/Makefile#L40-L42), [Makefile](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/Makefile#L58-L76), [Makefile](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/Makefile#L106)
-    - **Cause:** (a) Line 73 prefixes the NVCC DLL link with `-` (`-$(NVCC) ... -shared`), telling `make` to ignore link failures and silently link stale/missing `cuda_transfer.dll`. (b) Compile rules (`lines 63-67`) lack `-MMD -MP` dependency files, so editing `.hpp`/`.cuh` headers does not rebuild `.o`/`.cu.obj` -> silent struct-layout/ABI mismatch risk. (c) Hardcodes exact Windows paths (`CUDA/v13.3`, `MSVC/14.44.35207`) and `-arch=sm_89` without PTX fallback (`-gencode arch=compute_89,code=[sm_89,compute_89]`). (d) `APP_OBJS` and `TEST_OBJS` are identical (`ALL_OBJS`), shipping test code inside `app.exe`. (e) `all` omits `test_forward_backward`, and `clean` misses `training/*.axiom`.
-    - **Solution:** Remove `-` from line 73, add `-MMD -MP` + `-include $(DEPS)`, allow overriding `CUDA_DIR`/`MSVC_BIN`/`CUDA_ARCH` via `?=` env vars, split test objects out of `APP_OBJS`, add `test_forward_backward` to test targets, and update `clean` paths.
+- [ ] **`[P1-HIGH]` `TRN-01` — `--seed <N>` completely ignored for transformer weight initialization (`core/src/training.cpp:74, 639`, `core/src/main.cpp:2395`)**
+  - **Cause:** Hardcodes `config::default_transformer_randomizer_seed` (`42U`) instead of passing `this->random_seed` (`ai.random_seed`), breaking reproducible multi-seed runs.
+  - **Fix:** Thread `ai.random_seed` into every transformer/embedding initializer call site.
+  - **Verify:** Training two steps with `--seed 100` vs `--seed 200` produces distinct initial weights; repeating `--seed 100` matches bit-for-bit.
 
-37. **[MEDIUM] `axiom_c_api.cpp` cannot load Bulk-Trained checkpoints, uses unsynchronized global state & truncates UTF-8 mid-character**
-    - **Location:** [axiom_c_api.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/axiom_c_api.cpp#L23), [axiom_c_api.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/axiom_c_api.cpp#L65-L71), [axiom_c_api.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/axiom_c_api.cpp#L74-L104)
-    - **Cause:** `axiom_load_model` only invokes `load_axiom_model_mmap()` (incompatible with Bulk-Trained `AXIOM_V1` checkpoints); `static AI* g_engine` has no mutex or opaque handle lifecycle; `axiom_extract_document` silently truncates at `out_buffer_capacity - 1` (potentially slicing a multi-byte UTF-8 codepoint).
-    - **Solution:** Dispatch by file magic (`AXM2` mmap vs. `AXIOM_V1` `load_weights`), return an opaque `AxiomHandle*` (or guard with `std::mutex`), and step `copy_len` back to a valid UTF-8 boundary while signaling required buffer size on truncation.
+- [ ] **`[P1-HIGH]` `TRN-02` — Non-atomic checkpoint & vocab saves destroy previous good checkpoint on crash/failure (`core/src/training.cpp:506-523`, `core/util/parser.cpp:2020-2035`, `core/src/main.cpp:2411`)**
+  - **Cause:** `training.cpp:508` deletes existing `weights.axiom` *before* renaming/copying the temp file—any crash or disk-full error leaves the user with zero checkpoints. `training.cpp:331-368` also leaks 256 MB temporary `host_embeddings` on error/NaN return paths. `main.cpp:2411` writes `vocab.axiom` before step 1, leaving orphaned vocab on immediate abort.
+  - **Fix:** Write to `<path>.tmp`, flush & verify `good()`, then atomically replace (`MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` on Windows / `rename()` on POSIX); hold temporary `host_embeddings` in RAII scope; write `vocab.axiom` atomically alongside checkpoints (not before step 1).
+
+- [ ] **`[P1-HIGH]` `TRN-03` — Optimizer state (`m`, `v`, `step_count`) not persisted in `AXIOM_V2` checkpoints (`core/src/ai.cpp:1136, 1183`)**
+  - **Cause:** Checkpoints save only weights/embeddings, zeroing AdamW first/second moments and resetting step count on resume—causing a sharp cold-optimizer loss spike on continual training.
+  - **Fix:** Add an optional sidecar `optimizer.axiom` (or `TXF4` optional optimizer block) persisting `step_count`, `m`, and `v` buffers when `--resume` / continual training is active.
+
+- [ ] **`[P1-HIGH]` `TRN-04` — Broken `rolling_loss` EMA (`core/src/main.cpp:1676`)**
+  - **Cause:** Updates `0.95 * rolling_loss + 0.05 * current_loss` only once per `report_interval` (`1,000` steps) instead of every step, making `Rolling 4.7759` lag ~25,000 steps behind true loss (`2.6340`, `output.md:34-36`).
+  - **Fix:** Either accumulate true mean loss over the last `report_interval` steps (`sum_loss / interval_steps`) or use a bias-corrected per-report EMA (`alpha = 0.25` with `(1 - (1-alpha)^k)` debiasing).
+
+- [ ] **`[P1-HIGH]` `TRN-05` — Document-splitting validation leakage & 3.1% validation sample cap (`core/util/parser.cpp:1698-1744`, `core/src/training.cpp:605`)**
+  - **Cause:** `parser.cpp` slices validation blocks out of the middle of books (same chapter/author/style in both train and val) and injects artificial `<EOS>` seams; `training.cpp:605` caps validation evaluation at `32` windows (`3.1%` of held-out tokens).
+  - **Fix:** Perform document-level stratified split (hold out whole documents or contiguous whole-chapter tail blocks cleanly at document boundaries) and evaluate across at least `128–256` evenly strided validation windows (or full val pass at epoch boundaries).
+
+- [ ] **`[P1-HIGH]` `TRN-06` — Fixed-phase non-overlapping 1024-token windows every epoch (`core/util/optimizer.cpp:292-326`)**
+  - **Cause:** Every epoch reads `embedded_data.bin` starting at byte offset `0` with fixed stride `1024`, so tokens across every `1024`-token seam never attend to each other.
+  - **Fix:** Apply a deterministic per-epoch random start offset `epoch_offset = rng() % context_window_size` (and re-shuffle block order each epoch) so every token gets full bidirectional context across epochs.
+
+- [ ] **`[P1-HIGH]` `TRN-07` — Architecture & Training Data Scale Bottleneck (4L D=2048 285M on 9.4M tokens, no SFT) (`core/include/shared_params.h`, `core/include/config.hpp`)**
+  - **Cause:** `4` layers × `D=2048` (`285M` params) is heavily over-parameterized for `9.4M` tokens (`0.033` tok/param) and too shallow for multi-step reasoning; `V=32768` wastes `48%` of embedding VRAM; zero SFT means the model predicts textbook continuations instead of answering questions.
+  - **Fix:**
+    1. Make model profile configurable via CLI/config with a recommended default **`12-Layer, D=1024, H=16, FFN=2816/3072, V=16384` (~160M params)**—3× deeper, ~44% smaller footprint, zero wasted vocab rows.
+    2. Train Stage 1 (Pretraining) on the **full cleaned 66-PDF corpus** (+ optional high-quality code/encyclopedia text to reach `50M–150M+` tokens, ≥ 0.5–1.0+ tok/param).
+    3. Add Stage 2 (**SFT Mode**, `--sft <jsonl>`) that masks loss on prompt tokens (`<|im_start|>user...<|im_end|>`) and computes cross-entropy ONLY on assistant response tokens (`<|im_start|>assistant...<|im_end|>`), training on curated Q&A + coding instruction pairs.
+
+- [ ] **`[P2-MEDIUM]` `TRN-08` — Partial gradient accumulation flush applies unrescaled gradients (`core/src/training.cpp:264-282`)**
+  - **Cause:** `flush_accumulated_gradients` executes AdamW on `k < 16` accumulated micro-steps that were already pre-scaled by `1/16`, effectively shrinking the final update by `k/16`.
+  - **Fix:** Pass `effective_scale = float(accum_steps) / float(k)` to `apply_global_adamw` on partial flush.
+
+- [ ] **`[P2-MEDIUM]` `TRN-09` — `read_telemetry` reports `gradient_norm = 0` before first optimizer step & non-atomic flags/UB in `optimizer.cpp` (`core/src/training.cpp:574-585`, `core/util/optimizer.cpp:214-216, 274-278, 338`)**
+  - **Cause:** `training.cpp` skips grad norm reporting when `opt_steps == 0`; `optimizer.cpp` uses non-atomic check-then-set on `buffer_in_use`/`context_in_use` and strict-aliasing UB `*reinterpret_cast<uint32_t*>(target_tokens[i])`.
+  - **Fix:** Report raw accumulated grad norm or mark `"n/a"` before step 16; use `std::atomic::exchange` for slot locks and `std::memcpy` for `uint32_t` target token reads.
 
 ---
 
-## 3. Changes Made
+### 2.3 CUDA Kernels, Memory Safety, Allocator, Telemetry & Tensor
 
-- **None** — read-only analysis and audit performed strictly per your instructions.
+- [ ] **`[P0-CRITICAL]` `CUDA-01` — `fminf(80.0f, NaN)` / `fminf(50.0f, NaN)` turns `NaN` logits into `exp(+80) = 5.5e34` explosion (`core/src/CUDA/kernel/forward_pass.cu:760`, `core/src/CUDA/kernel/backward_pass.cu:387, 437`)**
+  - **Cause:** IEEE-754 / CUDA `fminf(80.0f, NaN)` returns `80.0f` (the non-NaN argument!). Any `NaN` logit silently turns into `exp(+80)` (or `exp(+50)` in `softmax_argmax_kernel`), corrupting softmax normalization, hiding `NaN` from detection, and exploding gradients.
+  - **Fix:** Guard explicitly before clamping: `float diff = isfinite(val) ? fmaxf(-80.0f, fminf(80.0f, val * inv_temp - scaled_max)) : -80.0f;` (and increment the `nonfinite` telemetry slot whenever `!isfinite(val)` so divergence guards fire immediately!).
+  - **Verify:** Inject a single `NaN` logit in `test_loss.cu`; confirm `nonfinite > 0` and zero `5.5e34` overflow.
+
+- [ ] **`[P0-CRITICAL]` `CUDA-02` — Cross-stream race in `upload_embeddings` (`core/src/CUDA/util/memory_allocation.cu:380-384`)**
+  - **Cause:** Launches `float_to_bf16_array_kernel` on default stream `0` without `cudaDeviceSynchronize()` or taking the caller's stream. Subsequent training/inference kernels execute on `cudaStreamNonBlocking` (`compute_stream_`), which **does NOT synchronize with stream `0`**, reading uninitialized BF16 embeddings!
+  - **Fix:** Pass `cudaStream_t stream` into `upload_embeddings` (defaulting to `0` with `cudaStreamSynchronize(stream)` before returning), and launch `float_to_bf16_array_kernel` on that stream.
+
+- [ ] **`[P0-CRITICAL]` `CUDA-03` — Unchecked 16-byte `uint4` vector loads risk `cudaErrorMisalignedAddress` (`core/src/CUDA/kernel/forward_pass.cu:416-417, 501-502`)**
+  - **Cause:** `cutlass_gemm_bf16_kernel` and `tied_logits_bf16_kernel` cast pointers directly to `const uint4*` without verifying 16-byte pointer alignment or `K % 8 == 0` / `hidden_dim % 8 == 0`.
+  - **Fix:** Check `(reinterpret_cast<uintptr_t>(ptr) & 15) == 0 && (K % 8 == 0)` on host before dispatching the vectorized kernel, falling back to scalar/half2 path otherwise.
+
+- [ ] **`[P1-HIGH]` `CUDA-04` — Unchecked gradient slot resize & stale gradient buffer leak -> VRAM OOB (`core/src/CUDA/kernel/backward_pass.cu:1254-1262`, `core/src/CUDA/util/memory_allocation.cu:730-801`)**
+  - **Cause:** `ensure_gradient_slot` never checks allocated element count or reallocates when layer dimensions grow; `allocate_transformer_weights` fails to free stale `*_gradient` buffers on reallocation, causing silent VRAM OOB writes.
+  - **Fix:** Store allocated byte/element capacity per gradient slot and free/reallocate whenever dimensions change; free all `*_gradient` pointers inside `allocate_transformer_weights` before reallocation.
+
+- [ ] **`[P1-HIGH]` `CUDA-05` — Partial trailing warp `__shfl_down_sync(0xffffffff, ...)` UB (`core/src/CUDA/kernel/forward_pass.cu:583`, `core/src/CUDA/kernel/backward_pass.cu:687`)**
+  - **Cause:** `norm_threads = clamp(emb_dim, 32, 1024)` is not rounded to a multiple of 32; any non-multiple-of-32 `emb_dim` executes `__shfl_down_sync(0xffffffff, ...)` with inactive lanes in the final warp (CUDA UB).
+  - **Fix:** Round `norm_threads` up to the next multiple of 32 (capped at 1024) or use `__activemask()` / power-of-2 block dims.
+
+- [ ] **`[P1-HIGH]` `CUDA-06` — `backward_rms_norm` divides BF16 `y` by BF16 `gamma`, permanently killing small-scale channels (`core/src/CUDA/kernel/backward_pass.cu:714-724`)**
+  - **Cause:** Reconstructs `x_hat = y / gamma` from BF16 outputs; when `|gamma| <= 1e-6`, sets `x_hat = 0` and `d_gamma = 0` permanently, and for `|gamma| < 1` magnifies BF16 quantization error.
+  - **Fix:** Cache `inv_rms` (1 FP32 float per token, tiny VRAM cost) and `x` (already saved in activations) to compute exact `x_hat = x * inv_rms` without dividing by `gamma`.
+
+- [ ] **`[P1-HIGH]` `CUDA-07` — Ignored GEMM/SwiGLU error returns & premature capacity updates (`core/src/CUDA/kernel/forward_pass.cu:2260-2269, 2291-2422, 2565-2575`)**
+  - **Cause:** `transformer_forward_block` ignores `bool` returns of all 7 `batched_gemm_multiply` calls and `swiglu_forward`, and mutates `xform_seq_elements`/`xform_ffn_elements` before verifying allocations succeeded (same in `forward_trained_step`).
+  - **Fix:** Check every allocation before mutating cached sizes, and propagate `false` immediately if any GEMM or SwiGLU launch fails.
+
+- [ ] **`[P1-HIGH]` `CUDA-08` — 32-bit integer indexing overflow in embedding gather & batched GEMM (`core/src/CUDA/kernel/forward_pass.cu:369-370, 1469-1494`)**
+  - **Cause:** `safe_id * hidden_dim` computed in `uint32_t` (overflows for large vocab × dim) and GEMM stride indexing computed in signed `int`.
+  - **Fix:** Promote operands to `size_t` / `int64_t` before multiplication.
+
+- [ ] **`[P1-HIGH]` `CUDA-09` — `CachingAllocator` static teardown UB, `cudaFreeAsync` on `cudaMalloc` blocks, & capture-mode coalescing race (`core/src/CUDA/util/caching_allocator.cu:306-311, 354-359, 411`)**
+  - **Cause:** (1) Static global `~CachingAllocator()` calls CUDA APIs during Windows DLL unload after CUDA driver teardown. (2) `deallocate()` calls `cudaFreeAsync` on `cudaMalloc`-allocated fallback blocks. (3) During CUDA graph stream capture, `deallocate()` skips event recording and immediately coalesces/reuses memory still referenced by the captured graph.
+  - **Fix:** Track allocation origin (`is_async_alloc`), skip `cudaFree` during process shutdown / expose explicit `shutdown_allocator()` called before `main()` exits, and defer block reclamation while `cudaStreamIsCapturing`.
+
+- [ ] **`[P1-HIGH]` `CUDA-10` — MoE router OOB, expert cap truncation, 25B global atomics, & realloc leak (`core/src/CUDA/kernel/moe_router.cu:94, 325, 358, 448, 482, 558`)**
+  - **Cause:** `num_experts == 1` reads OOB `probs[1]`/`expert_gate[1]`; `num_experts > 16` silently drops experts `16+`; `moe_top2_backward_kernel` issues `O(S*D*F)` global `atomicAdd`s (~25B atomics for `S=1024`); `forward_mixture_experts` fails to update `xform_seq_elements` when growing from non-zero, reallocating every call.
+  - **Fix:** Validate `2 <= num_experts <= 16` (or dynamically size top-k arrays), group tokens by expert and dispatch per-expert GEMMs for backward instead of per-element global atomics, and update `xform_seq_elements` after realloc.
+
+- [ ] **`[P1-HIGH]` `CUDA-11` — CUDA Graph capture uses global capture mode & bypasses 16-step grad accumulation / clipping (`core/src/CUDA/kernel/cuda_graph_capture.cu:106, 244-271, 306`)**
+  - **Cause:** `cudaStreamCaptureModeGlobal` blocks all host threads during capture; `capture_transformer_graph` runs immediate unclipped AdamW instead of matching `training.cpp`'s 16-step accumulation + `apply_global_adamw`.
+  - **Fix:** Switch to `cudaStreamCaptureModeThreadLocal` and align graph capture with the accumulation/global-clip schedule (or gate graph capture to micro-step execution + separate optimizer graph).
+
+- [ ] **`[P1-HIGH]` `CUDA-12` — `telemetry.hpp` records events on wrong stream (stream 0 vs `cudaStreamNonBlocking`) + missing `<sstream>` + hardcoded `(Steady-State Clock Locked)` (`core/include/telemetry.hpp:113, 135, 244, 347`, `core/src/CUDA/util/telemetry.cu:23, 35-82`)**
+  - **Cause:** Events recorded on default stream `0` do NOT synchronize with `cudaStreamNonBlocking` (`compute_stream_`), producing invalid GPU timings; missing `#include <sstream>`; `telemetry.hpp:347` prints fake `(Steady-State Clock Locked)`; `telemetry.cu` hardcodes device `0` and uses FP32 TFLOPs (`48.74`/`82.58`) as BF16 Tensor Core fallbacks.
+  - **Fix:** Accept and record events on the actual `cudaStream_t`, add `#include <sstream>`, remove misleading `(Steady-State Clock Locked)` label (or query NVML clock lock state), query active `cudaGetDevice()`, and use real BF16 peak specs.
+
+- [ ] **`[P1-HIGH]` `CUDA-13` — `tensor.hpp` OOM null-deref, ignored strides, CPU-fallback CUDA ops, & global thread-unsafe `AutogradTape` (`core/include/tensor.hpp:227-231, 270-353, 397-411, 481-673`)**
+  - **Cause:** `create_view` misses `strides.back() == 1` check; CUDA `allocate_storage` leaves `nullptr` on OOM; `create_from_vector` ignores `upload_device_buffer` failure; `shape()`/`strides()` deref null `implementation`; `write_contiguous_values` ignores strides; CUDA `tensor_matmul`/`tensor_add`/`tensor_scale` copy to CPU and run scalar loops; global `AutogradTape` interleaves across threads; dead `DispatchKey`/`DispatchKeySet`.
+  - **Fix:** Guard null `implementation`, propagate CUDA OOM/upload errors, validate contiguous strides, make `AutogradTape` `thread_local` (or explicit context object), dispatch real CUDA kernels or clearly mark CPU-only, and remove dead `DispatchKey` scaffolding.
+
+- [ ] **`[P2-MEDIUM]` `CUDA-14` — Remaining CUDA kernel & transfer guards (`forward_pass.cu:910 vs 321`, `backward_pass.cu:476, 590, 886, 962, 3305`, `memory_allocation.cu:553-566`, `upload.cu:388-428`, `download.cu:152, 246-268`, `paged_gqa.cu:177-189, 236, 261, 432`, `rmsnorm.cu:83-115`, `rope.cu:60`)**
+  - **Cause:** (1) Legacy non-transformer `normalize_tokens_out` cancels `recency_weight` in forward while backward still multiplies by it. (2) `s_dead[8]`/`s_sq[8]` drop warps if block > 256 threads; legacy `backward_pass_adamw_kernel` divides LR by `sqrt(in_dim)` (~1448× slower); `apply_global_adamw` freezes `active_step = 1` if `layer_count == 0`; `fused_matrix_adamw_kernel` computes `powf(beta, step)` per thread in graph mode. (3) `free_gpu_activations` doesn't clear `active_step_counter`/`active_learning_rate`; `upload.cu`/`download.cu` ignore CUDA errors; `poll_loss_telemetry` reads 1 float then zeroes all 5 telemetry slots! (4) `paged_gqa.cu`/`rmsnorm.cu`/`rope.cu` miss null/dimension/divisibility/theta guards.
+  - **Fix:** Add explicit bounds/null/CUDA-error checks across all listed sites, size warp-reduction shared arrays to `32` (`1024/32`), only zero telemetry slots that were read, and hoist `powf` bias corrections out of inner element threads.
 
 ---
 
-## 6. Risks & Deferred
+### 2.4 Tokenizer, Identifier, Codecs & Corpus Extraction Pipeline
 
-- **Unwired showcase subsystems:** MoE ([ai.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/ai.cpp#L901)), CUDA Graphs ([cuda_graph.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/cuda_graph.cpp#L20)), PagedAttention ([paged_cache.cpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/src/paged_cache.cpp#L22)), and ATen `Tensor`/Autograd ([tensor.hpp](file:///c:/Users/Omid/My%20Work%20Place/Programming/PROJECT-AXIOM/core/include/tensor.hpp#L234)) are currently isolated to unit tests; wiring any of them into production before resolving items **#14, #17, #18, #19, and #22** will cause immediate memory corruption or training divergence.
-- **Model-to-data ratio:** Training 529M parameters on 5.51M tokens (~0.017 tok/param) is ~1,000× under Chinchilla optimal scaling and will heavily overfit without smaller model configs (`D=512–768, V=16k–32k`) or a 100M+ token corpus.
+- [ ] **`[P0-CRITICAL]` `CORP-01` — `gen_corpus.c` guaranteed infinite loop on `NaN`/`Inf` PDF font size (`core/tools/scripts/gen_corpus.c:4798-4825, 4973-4990, 5010`)**
+  - **Cause:** Inner span loop `while (ch && ch->font == span_font && fabsf(ch->size - span_size) < 0.01f)` executes 0 times when `ch->size` is `NaN`/`±Inf`, so `ch` never advances and outer `while (ch)` hangs at 100% CPU forever.
+  - **Fix:** Sanitize `!isfinite(size)` -> `body_size` (clamped `[1.0, 500.0]`) and convert inner loop to `do { ... ch = ch->next; } while (...)`.
+
+- [ ] **`[P0-CRITICAL]` `CORP-02` — `gen_corpus.c` O(N³)/O(I²) hang in `extract_page_tables`, fake diagram tables, & dropped merged/booktabs tables (`core/tools/scripts/gen_corpus.c:4358-4636`)**
+  - **Cause:** Brute-force O(N³) component merging + O(I²) intersection scans hang on dense vector plots; synthetic border boxes turn diagrams into fake pipe tables (suppressing real prose via `overlaps_table:5223`); T-junctions drop merged header cells; `booktabs` tables fail `v_count < 2`; per-char `malloc(64)` in `StextCharBox.utf8`.
+  - **Fix:** Use spatial-grid Union-Find + sorted edge/intersection arrays with complexity caps; scan past T-junctions; stop synthesizing borders around non-table vector clusters; store `char utf8[8]` inline.
+
+- [ ] **`[P0-CRITICAL]` `CORP-03` — `gen_corpus.c` 32-bit `UINT` overflow & 7 GB decompression bomb in `decode_with_wic` / `pixmap_to_rgb8` (`core/tools/scripts/gen_corpus.c:3430, 3493, 3506-3518`)**
+  - **Cause:** `32768 × 32768 × 4 = 4,294,967,296` truncates to `0` on `(UINT)` cast at `L3518` while allocating 7 GB RAM; `pixmap_to_rgb8` has zero pixel cap.
+  - **Fix:** Enforce `(uint64_t)w * (uint64_t)h <= 64000000ULL` and `raw_size <= UINT32_MAX` before allocation in both functions.
+
+- [ ] **`[P0-CRITICAL]` `CORP-04` — `gen_corpus.c` C11 `setjmp`/`longjmp` UB (missing `fz_var` on modified locals) (`core/tools/scripts/gen_corpus.c:4929-4958, 5168-5196, 6173-6190`)**
+  - **Cause:** Realloc'd pointers and counts mutated inside `fz_try` without `fz_var(...)` become indeterminate after `longjmp`, risking Use-After-Free / Double-Free under `-O2`.
+  - **Fix:** Declare every local modified inside `fz_try` and read in `fz_always`/`fz_catch` with `fz_var(...)` (or keep in a heap/stack struct accessed by pointer).
+
+- [ ] **`[P0-CRITICAL]` `CORP-05` — `gen_corpus.py` `.with_suffix()` destroys dotted stems & overwrites all figures into one PNG (`core/tools/scripts/gen_corpus.py:529, 1096, 1160, 1273, 1383, 1798, 1816, 1867`)**
+  - **Cause:** `(dir / f"{stem}_p{p}_fig{n}").with_suffix(".png")` strips everything after the last dot in `stem` (e.g., `Basics.Of_.Compiler.Design` -> every single page figure overwrites `Basics.Of_.Compiler.png` and text overwrites `Basics.Of_.Compiler.md`!).
+  - **Fix:** Use `dir / f"{stem}.md"` and `dir / f"{stem}_p{page_idx + 1}_fig{fig_seq}.png"` directly; never call `.with_suffix()` on stem-derived paths.
+
+- [ ] **`[P0-CRITICAL]` `CORP-06` — Corpus pollution in BOTH `gen_corpus.c` & `gen_corpus.py`: leaked headers (`■`), code wrapped in `$$`/`###`, glued footnotes (`Discussions94.`), & broken dehyphenation (`gen_corpus.c:99-132, 1959-2094, 2499-2573, 4784-4868, 4968-5002, 5162-5166, 5235-5255, 5423-5427, 5473, 5959-5986`; `gen_corpus.py:75-96, 190-192, 297-343, 853, 907-936, 990-1024, 1207-1217`)**
+  - **Cause:** Directly confirmed in `output.md` and `core/asset_sample/text/*.md`:
+    1. Pass 1 (`4997-5001`) inserts spaces between spans while Pass 2 (`5237-5254`) does not -> running header keys never match.
+    2. `chrome_threshold = 40%` misses all per-chapter & alternating even/odd headers (`■ Chapter Five...`), which then cross-page splice mid-sentence (`5959-5986`).
+    3. `MATH_OPERATORS` includes `<`, `=`, `>`, `_`, `^` -> wraps C++ code in `$$`; `is_heading` omits `{`, `}`, `;`, `)` -> turns bold code into `### void f(int n) {`; per-line `is_math_display` fragments multi-line math.
+    4. `analyze_stext_line` glues spans and superscripts (`Discussions94.`, `Ex 11.7∗A`, `λ ∈R`, `O(n2)`), ignores non-zero `page.rect.x0`/`y0`.
+    5. `dehyphenate_join` & `LIGATURE_MAP` create `re-sults`/`pro-gramming`/`domainspecific`/glued em-dashes and leave `∗`/`−`/`‐` unnormalized.
+    6. Broken `![Figure ...](../images/...)` paths with unescaped spaces/parens, TOC dot-leader pages (`. . . . .`), copyright pages, and `This page intentionally left blank` leak verbatim into text training tokens.
+  - **Fix:**
+    - Unify Pass 1 & Pass 2 block text normalization; use sliding-window repetition (`>= 3` hits in 20 pages) + edge pattern stripping for running headers/footers; forbid cross-page merging of margin-zone/symbol-header blocks.
+    - Exclude code syntax (`;`, `{`, `}`, `//`, `<<`, `>>`, `==`, `!=`, `->`, `::`, `#include`) from BOTH `is_math_display` and `is_heading`; add syntax-aware code-block detection; evaluate display math at block granularity.
+    - Insert physical inter-span gap spaces (`gap > 0.15 * font_size`), separate/strip trailing superscript footnote markers, and offset coordinates by `(prect.x0, prect.y0)`.
+    - Fix `LIGATURE_MAP` (normalize `‐`/`‑`, `∗`, `−`; keep `—`/`–` spaced until after dehyphenation) and replace naive `KEEP_HYPHEN_PREFIXES` with document-vocabulary frequency check.
+    - Add a **pre-training text cleaner / `--clean-for-llm` flag** that strips `![Figure ...](...)` image links (when training text-only), TOC dot-leader lines (`(\.\s*){5,}`), copyright/ISBN frontmatter pages, and `This page intentionally left blank` lines; sanitize image filenames (replace spaces/parens with `_`) and truncate captions on word boundaries.
+  - **Verify:** Re-extract all 66 PDFs and confirm `0` `![Figure` leaks in text-only training input, `0` C++ lines wrapped in `$$`/`###`, `0` `■ Chapter` mid-sentence splices, and `0` TOC leader lines.
+
+- [ ] **`[P0-CRITICAL]` `CORP-07` — `Parser::bulk_tokenize_directory` ingests raw compressed bytes for Images/Video/Audio, bypassing decompressors (`core/util/parser.cpp:1506-1563`)**
+  - **Cause:** Reads raw compressed `.jpeg`/`.png`/`.mp4`/`.ogg` bytes via `std::ifstream` instead of invoking `DecompressImage`/`DecompressAudio`/`DecompressVideo` (directly contradicting `README.md:83`).
+  - **Fix:** Route image/audio/video files through their respective `Decompress*` classes (and skip or clearly flag `compressed_bitstream == true` payloads so compressed entropy doesn't corrupt pixel/PCM token spaces).
+
+- [ ] **`[P1-HIGH]` `CORP-08` — Pre-tokenizer UTF-8 symbol gluing, mid-codepoint slicing, & UTF-8 corruption in `normalize_ligatures` (`core/util/parser.cpp:85-89, 511-513, 544, 568`)**
+  - **Cause:** (1) `is_letter_byte(b)` treats ALL bytes `>= 0x80` as letters, gluing `∗`, `■`, `—`, `•`, `∈` onto words (`Ex 11.7∗A`). (2) `max_word_bytes = 128` can slice mid-UTF-8 codepoint. (3) `normalize_ligatures` replaces raw bytes `0x85, 0x91..0x97, 0xA0, 0xAD` *inside* valid multi-byte UTF-8 sequences!
+  - **Fix:** Decode UTF-8 codepoints in `split_pre_tokens` and only classify actual Unicode letters (`L*`) as letters (treating non-ASCII symbols/punctuation as separate symbol tokens); never split inside a multi-byte UTF-8 sequence; remove raw CP1252 single-byte replacement on valid UTF-8 streams in `normalize_ligatures`.
+
+- [ ] **`[P1-HIGH]` `CORP-09` — `Parser` reserved x86 token IDs collide with BPE base bytes, binary-as-text bypass, & continual-training vocab drift (`core/util/parser.cpp:745-950, 1182, 2071-2282`)**
+  - **Cause:** (1) `init_reserved_vocabulary` (`L2169-2200`) assigns x86 tokens to `772..838`, colliding directly with BPE base bytes `[772..1027]`. (2) `classify_bulk_modality` (`L1182`) ORs `is_text_ext`, overriding `Identifier`'s `UNKNOWN_BINARY` rejection. (3) Continual training (`preserve_vocabulary = true`) still appends new BPE merges (mutating vocab checksum and leaving new embedding rows untrained) and hardcodes `default_token_budget = 16384`. (4) `load_vocabulary` (`L2071-2149`) returns `true` without clearing state on `vocab_size == 0` and doesn't verify `left_token`/`right_token`/`id < VOCAB_SIZE` on `BPE1`. (5) `tokenize_exact_code` uses greedy longest-match (max 32) instead of BPE merge ranks.
+  - **Fix:** Relocate x86 reserved IDs outside `[772..1027]` (or drop legacy x86 range in BPE mode); respect `UNKNOWN_BINARY` in `classify_bulk_modality`; freeze BPE merges strictly when `preserve_vocabulary == true`; expose `--vocab-budget`; validate all `BPE1` IDs on load.
+
+- [ ] **`[P1-HIGH]` `CORP-10` — `Identifier` false-positive PDF/MP4/MP3 classification & directory-scan abort (`core/util/identifier.cpp:34-40, 98-106, 392-426`)**
+  - **Cause:** Scanning anywhere in first 1024 bytes for `%PDF-` misclassifies `.cpp`/`.md` source files containing `"%PDF-"` as PDF; loose `ftyp`/MPEG sync checks risk false positives; shared `std::error_code ec` inside `identify_directory` aborts the entire scan after one unreadable entry.
+  - **Fix:** Require `%PDF-` at offset 0 (or after whitespace/BOM only when extension is `.pdf` or binary bytes present); validate ISO BMFF box size before `ftyp` and consecutive MPEG frame syncs; reset local `ec.clear()` per directory entry.
+
+- [ ] **`[P1-HIGH]` `CORP-11` — Built-in document/media decompressors & compressors have memory-safety and format-corruption bugs (`core/util/decompressor/decompress_{document,image,audio,video}.cpp`, `core/util/compressor/compress_{image,audio}.cpp`)**
+  - **Cause:**
+    - `decompress_video.cpp:85`: **Heap OOB read** on `buffer[trak_sub + 8]` when `t_size == 8`; `L39-40, 67-68, 76-77` signed shift UB (`buffer[pos] << 24`); `L107-110` strips 8 instead of 16 bytes on 64-bit `mdat` boxes.
+    - `compress_image.cpp:65`: **Signed 32-bit overflow UB** in `width * height * 3` before `static_cast<size_t>` bypasses bounds check -> heap over-read at `L111-113`; `L82-84` unchecked 32-bit `image_size`/`file_size` overflow.
+    - `compress_audio.cpp:53, 67-68`: Allows `bits_per_sample < 8` (`block_align == 0`) and overflows 32-bit RIFF size >4 GB.
+    - `decompress_image.cpp:98, 118-120, 143-149, 186-188, 294-371`: Throwing `file_size()` without `error_code`; truncated BMP marked `is_valid = true`; 8-bit BMP ignores color palette; JPEG `FF FF` fill-byte bug (`L186-188` advances by 2, skipping marker); indexed/16-bit/interlaced PNG silently dumps raw PNG bytes as `pixels`.
+    - `decompress_audio.cpp:61-75, 242-285`: WAV ignores `audio_format` (accepts ADPCM/float/mu-law as integer PCM) and ignores `fmt ` read errors; MP3 uses Layer III bitrate table for Layer I/II, fails to strip ID3v1 trailer, and marks no-sync garbage as `is_valid = true`.
+    - `decompress_document.cpp:172-225, 292-303, 374-382, 445-560, 672-673, 931`: Single global `unicode_cmap` across all PDF fonts (garbles multi-font PDFs); skips `bfrange` array form `[...]`; `read_pdf_literal` strips all non-ASCII UTF-8 letters; drops `BT..ET > 64KB` and rejects binary CID bytes `< 32`; `has_natural_letters` drops valid code/non-English; `decompress_docx` ignores footnotes/headers in CD path but dumps `styles.xml`/`fontTable.xml` in fallback path.
+  - **Fix:** Fix the OOB read (`t_size >= 9` before `buffer[trak_sub + 8]`) and `size_t` overflow (`static_cast<size_t>(width) * height * 3`) first; validate `audio_format == 1` in WAV, fix JPEG `0xFF` fill-byte `--pos`, use `error_code` on `file_size`, cap file reads, and fix PDF per-font CMap + `bfrange` array form (or route PDF ingestion through `gen_corpus`).
+
+- [ ] **`[P1-HIGH]` `CORP-12` — Additional `gen_corpus.c` & `gen_corpus.py` reliability/portability/leak bugs**
+  - **`gen_corpus.c`:**
+    - `L5667-5693, 6219-6390, 6531-6536`: MuPDF `pdf_obj` & DOCX heap leaks on `fz_throw`; orphaned PNGs on DOCX `fz_catch`.
+    - `L24, 36-42, 443, 458, 497-499, 839-844`: Missing `_XOPEN_SOURCE 700` on POSIX, `realpath()` fails on new output dirs, POSIX `normalize_nfc_utf8` is a no-op, and POSIX `is_unicode_lower`/`upper` return `true` for both on CJK/Arabic/Hebrew.
+    - `L4312, 4821, 4985, 5246, 7687-7689`: Embedded NUL (`ch->c == 0` / `\0`) silently truncates lines/files.
+    - `L7428-7496`: Infinite recursion on NTFS junctions / POSIX symlinks.
+    - `L7934-7961, 7306, 7363`: Silent fallback to `./asset_sample` on non-existent `--input-dir`; unchecked `mkdir`/`write_file_utf8`; `--flat` in-place overwrite.
+    - `L5661-5664, 7592-7597`: Fixed 512/1024B filename buffers truncate `.md`/`.png` and infinite-loop `unique_stem`.
+    - `L1064, 219-230, 323-328, 668-679, 2579-2609, 2671-2793, 3658-3935, 5764, 6085-6732, 6938-7035, 7232-7252, 7904-7916`: 32-bit `ftell()` >=2 GB overflow, `reserve_buffer` overflow, UTF-8 surrogate emission, `evaluate_quality` 400 MB wasted alloc, `PageCollectDevice` missing clip stack & duplicate `path_rects`, phantom XObject bbox splitting 2-column pages, DOCX dropped `<w:tab/>`/`<w:br/>`/`Heading 1` & no zip-bomb cap, `reconstruct_plain_blocks` breaking `#include`/`$$`/frontmatter, `strip_references` deleting appendices & leaking PNGs, `--min-quality nan`.
+  - **`gen_corpus.py`:**
+    - `L280-288`: `normalize_unicode` doubles every `\r\n` into `\n\n` (shattering paragraphs/code blocks!).
+    - `L514-516, 591-592`: `int.bit_count()` crashes on Python <3.10 and gets swallowed as `"decode_error"` (dropping 100% of images).
+    - `L594-611`: No-Pillow fallback bypasses all quality/dedup/resize gates.
+    - `L1249-1290`: `extract_pdf_pypdf` leaks file handles and skips chrome/logo filtering.
+    - `L1121-1128, 1305-1474`: PyMuPDF SMask missing `csGRAY` conversion; DOCX drops `<m:oMath>` math, `<w:tab/>`, `<w:br/>`, `Heading 1`, has no zip-bomb cap, and leaks orphaned PNGs on exception.
+    - `L1220-1221, 1477-1567, 2011, 2024, 2093-2153`: Silent page-loop `except Exception: continue`, `raw_path.startswith("core/")` fails on Windows `\`, single-file input crash, `--min-quality nan`, `--flat` overwrite, `pdf_engine` shadowing, dead `SYMBOL_CHARS` (`L193`).
+  - **Fix:** Apply the exact targeted fixes above in both `gen_corpus.c` and `gen_corpus.py` to keep both extractors in parity and memory/crash-safe.
 
 ---
 
-## 7. Next Safe Improvements (Recommended Execution Order)
+### 2.5 Build System, CI, Hooks, Formatting & Repo Hygiene
 
-1. **P0 Correctness & Safety Fixes (low risk, immediate impact):** Fix BFC stream UAF (#14), `AI::generate()` unmapped-ID filter & Top-P (#23), continual-training vocab/weight sync (#5), `Makefile` `-` link suppression & `-MMD` deps (#36), `std::cout` `FormatGuard` (#27), and the 2 failing tests + 69.5 GB test fixture burn (#1, #2, #25, #32).
-2. **P1 ML Training Quality & Architecture Unification:** Mask `<UNK>`/`<PAD>` in CE/softmax (#8), surface validation loss & metrics on `[OK] Done` (#7), add gradient accumulation + global L2 grad-norm clipping + learnable RMSNorm `gamma` (#9, #10), and migrate text tokenization to byte-level BPE (#8, #12).
+- [ ] **`[P0-CRITICAL]` `BLD-01` — `.github/workflows/license_linter.yml:69-70` broken YAML/Python newline breaks CI on every push**
+  - **Cause:** Unescaped literal newline at column 0 inside `print("\n[!] LICENSE HEADER AUDIT FAILED:")` breaks YAML block parsing and Python syntax. Also lacks `permissions: { contents: read }` (`L1-13`), exempts first-party `We_Know/` (`L34-40`), uses floating `python-version: '3.x'`, and drifts from `.githooks/pre-commit`.
+  - **Fix:** Fix `L69-70` to `print("\n[!] LICENSE HEADER AUDIT FAILED:")`, add `permissions: { contents: read }`, pin `python-version: '3.12'`, unify ignore rules with pre-commit via one shared script, and add license notice to `We_Know/orchestrator.py`.
 
-Let me know which group or specific item numbers you want me to tackle next.
+- [ ] **`[P0-CRITICAL]` `BLD-02` — `.gitignore` trailing spaces leave `.env` UNIGNORED + build/pycache binaries committed to Git (`.gitignore:1-33`, `git ls-files`)**
+  - **Cause:** `.gitignore:2` has `".env "` (trailing space -> does NOT ignore `.env`, risking credential leaks!), `L7` `"vocab.axiom "`, `L12` `"test_artifacts/ "`; omits `__pycache__/`, `*.pyc`, `*.old`. Meanwhile `build/`, `core/build/app.exe.old`, `core/build/cuda_transfer.dll.old`, `core/**/__pycache__/*.pyc`, and `core/pdfs/TU_Wien-...pdf` are tracked in Git.
+  - **Fix:** Strip all trailing whitespace in `.gitignore`, add `__pycache__/`, `*.pyc`, `*.old`, and untrack committed build/cache artifacts via `git rm --cached -r build/ core/build/*.old ...`.
+
+- [ ] **`[P1-HIGH]` `BLD-03` — Root `CMakeLists.txt` has zero build targets & license-default contradiction (`CMakeLists.txt:1-29`, `Makefile:7`, `core/Makefile:7`)**
+  - **Cause:** `CMakeLists.txt` checks license acceptance and declares zero targets (`cmake --build` builds nothing). `Makefile:7` and `core/Makefile:7` default `AXIOM_ACCEPT_LICENSE ?= ON`, contradicting `CMakeLists.txt:7` (`OFF`) and `README.md:7`.
+  - **Fix:** Either wire real CMake targets (`cuda_transfer`, `axiom_core`, `app`, `test`, `test_loss`, `test_forward_backward`) in `CMakeLists.txt` or remove/clearly deprecate it; align `AXIOM_ACCEPT_LICENSE` default consistently across `Makefile`, `core/Makefile`, `CMakeLists.txt`, and `README.md`.
+
+- [ ] **`[P1-HIGH]` `BLD-04` — `core/Makefile` misses `axiom_c_api.o` in `clean`, misses `cuda_transfer.dll` copy, deletes `training/*.axiom` on `clean`, and skips running `test_forward_backward.exe` (`core/Makefile:97-121`)**
+  - **Cause:** `L100` copies `axiom_core.dll` to `../build/` without copying `cuda_transfer.dll`; `clean` omits `src/axiom_c_api.o` (leaving stale objects) while wiping `training/*.axiom` checkpoints (`L116`); `test` (`L119-121`) builds `test_forward_backward.exe` without executing it; POSIX `cp`/`rm`/`mkdir -p` fail under native `cmd.exe`.
+  - **Fix:** Copy `cuda_transfer.dll` alongside `axiom_core.dll`, add `src/axiom_c_api.o` to `clean`, move checkpoint deletion to a separate `clean-weights` / `distclean` target (never delete trained weights on `make clean`!), and execute `./$(TEST_FORWARD_BACKWARD_ISOLATION_TARGET)` in `make test`.
+
+- [ ] **`[P1-HIGH]` `BLD-05` — `.githooks/pre-commit` non-executable mode `100644`, checks working tree instead of staged blobs, & breaks on non-ASCII paths (`.githooks/pre-commit:4-46`)**
+  - **Cause:** Git index mode is `100644` (silently skipped on POSIX); reads working tree (`open(f)`) instead of staged index (`git show :<path>`); lacks `-z` + `encoding="utf-8"` (skips `Göschka` etc.); fails open on `git diff` error; crashes on submodules/dirs; Windows Store `python3` alias stub breaks detection.
+  - **Fix:** `git update-index --chmod=+x .githooks/pre-commit`; switch to `git diff --cached --name-only -z --diff-filter=ACM` + `git show :<path>`, fail-closed on errors, and probe interpreter with `-c "import sys"`.
+
+- [ ] **`[P1-HIGH]` `BLD-06` — Conflicting `.clang-format` vs `core/.clang-format` & wrong C++20/ASCII settings (`.clang-format:1-71`, `core/.clang-format:1-83`, `README.md:503`)**
+  - **Cause:** Root uses `Attach` braces / `UseTab: Always` / `BinPack: true` / 10 deprecated keys; `core/` uses `Allman` / `ForIndentation` / `BinPack: false`; both specify `Standard: c++20` (project builds `-std=c++23`) and apply `Language: Cpp` to C11 `gen_corpus.c`; `core/.clang-format:3` claims `7-bit ASCII` (contradicting UTF-8 `—`/`§` license notice); `README.md:503` claims "8-tab" when both set `TabWidth: 4`; both cite non-existent `Read(i)ness.md`.
+  - **Fix:** Consolidate into one root `.clang-format` (`Standard: c++23`, modern keys, separate `Language: C` document section), delete `core/.clang-format`, and align `README.md:503`.
+
+- [ ] **`[P2-MEDIUM]` `BLD-07` — W3C `tdmrep.json` spec violation & `README.md` drift (`tdmrep.json:5`, `.well-known/tdmrep.json:5`, `README.md:445, 505, 551, 562, 600-626`)**
+  - **Cause:** `tdm-policy` points to a GitHub HTML page instead of an ODRL JSON-LD document (violating W3C TDMRep §4.2.2); `README.md` omits `.well-known/tdmrep.json`, documents non-existent Express backend (`L445, 562`) & broken `run_test.ps1` (`L551`), has 4 mismatches in the Verified Test Matrix (`L600-614`), and misdescribes `app.exe --test` (`L626` vs dead `main.cpp:3068`).
+  - **Fix:** Omit `tdm-policy` or publish valid ODRL JSON-LD; add EOF newlines; synchronize `README.md` with actual code and test suites after fixes.
+
+---
+
+### 2.6 Test Suite Integrity & Unexercised Production Paths
+
+- [ ] **`[P0-CRITICAL]` `TST-01` — `core/test/run_test.ps1` is a broken `cmd.exe` scratch script that runs ZERO Axiom tests (`core/test/run_test.ps1:14-22`)**
+  - **Cause:** Uses `cmd.exe` `^` escapes and `echo #pragma` (comments in PowerShell) to test `__FILE__` on a dummy folder, never runs `test.exe`/`test_loss.exe`/`test_forward_backward.exe`, and leaves `test_dir\` behind.
+  - **Fix:** Rewrite as a clean PowerShell runner invoking `test.exe --test`, `test_loss.exe`, and `test_forward_backward.exe` with `$LASTEXITCODE` checks, or remove it and update `README.md:551`.
+
+- [ ] **`[P0-CRITICAL]` `TST-02` — Systemic `NaN` false-green bugs across `test_ai.cpp`, `test_cuda_transfer.cpp`, and `test_transfer.cpp`**
+  - **Cause:**
+    - `test_ai.cpp:1021, 1027, 1033`: `std::max(0.0f, NaN)` returns `0.0f` -> Gate 5 Autograd passes on all-`NaN` gradients!
+    - `test_ai.cpp:60, 501, 603, 616, 656`: FlashAttention causality (`abs(NaN-NaN) > 1e-4` false, `NaN != NaN` true!), SwiGLU, and weight/embedding range checks ALL pass on `NaN`!
+    - `test_cuda_transfer.cpp:286-293` & `test_transfer.cpp:64-80`: `std::abs(NaN - ref) > tol` is `false` -> passes on all-`NaN` GPU output!
+  - **Fix:** Guard every float assertion with `if (!std::isfinite(val) || ...)` (or `std::memcmp` for FP32 roundtrips).
+
+- [ ] **`[P0-CRITICAL]` `TST-03` — False-green TXF3 persistence test never clears VRAM before `load_weights` (`core/test/test_ai.cpp:365-403`)**
+  - **Cause:** Saves custom RMSNorm scales from `ai` then calls `ai.load_weights(...)` on the **exact same `ai` instance** without wiping VRAM or creating a fresh `AI` object, and only checks index `[0]` (never checking `[1..2047]` or any of the 7 Q/K/V/O/Gate/Up/Down weight matrices).
+  - **Fix:** Reload into a brand-new `AI` instance and verify all scale elements + downloaded transformer weight matrices.
+
+- [ ] **`[P0-CRITICAL]` `TST-04` — `test_decompressor.cpp` misaligned strict-aliasing UB + OOB `decoded.pixels[0..2]` crash + fake DOCX tests (`core/test/test_decompressor.cpp:89-105, 122-132, 152-154, 556-569`)**
+  - **Cause:** `*reinterpret_cast<uint32_t*>(&file_hdr[2])` misaligned UB; `decoded.pixels[0..2]` read without `size() >= 3` check; both DOCX tests pass raw uncompressed `"PK\x03\x04<w:document>..."` bypassing real ZIP Central Directory + DEFLATE code completely.
+  - **Fix:** Use `std::memcpy`, guard `decoded.pixels.size() >= 3`, construct a real minimal DEFLATE ZIP with `word/document.xml`, test non-4-multiple BMP widths + PNG Filter 0/3/4 (Paeth) + WebP/MP3/MKV, and check `zlib::compress() == Z_OK`.
+
+- [ ] **`[P0-CRITICAL]` `TST-05` — `test_tokenization.cpp` mutates real repo fixture `test_sandbox_assets/archive/` & writes 1.68 GB to production `database/embedded_data.bin` (`core/test/test_tokenization.cpp:36, 59-71, 79-232, 249-262`, `core/test/test_embeddings.cpp:55, 70-100, 185-193`)**
+  - **Cause:** Modifies real `test_sandbox_assets/archive/`; writes `.vocab` files into CWD; both `test_embeddings.cpp` and `test_tokenization.cpp` write 840 MB each (1.68 GB total) to production `database/embedded_data.bin`; `test_tokenization.cpp:249-262` capacity test loops 0 times (vacuous); `test_embeddings.cpp:70-100` passes false-green on empty dicts or disk-write failure.
+  - **Fix:** Run all filesystem/embedding/vocab tests inside isolated RAII temp directories with tiny synthetic fixtures; assert non-empty dicts, verify disk bytes, and pre-populate capacity boundary test so `<UNK>` emission is actually exercised.
+
+- [ ] **`[P0-CRITICAL]` `TST-06` — `test_forward_backward.cu` UB (`const_cast` mutation of `const` globals + duplicated structs), 6 GB static VRAM alloc, & `atexit` CUDA teardown UB (`core/test/CUDA/isolation/test_forward_backward.cu:46-292, 645-905, 962-1122`)**
+  - **Cause:** Duplicates `Gpu*` structs, declares them `const` globally, mutates them via `const_cast`/`reinterpret_cast`, allocates ~6 GB VRAM before `main()`, calls `cudaFree` inside static destructor `~TestResourceRegistry`, leaks lazily allocated activation/grad buffers, and `verify_multilayer_finite_diff` only checks **1 scalar** in `layers[0].d_query_weights` with a huge **35% tolerance** (`L1117`).
+  - **Fix:** Use canonical non-`const` `Gpu*` structs allocated locally inside `main()` with RAII teardown before `return`; check representative elements across ALL 11 parameter groups (`Q,K,V,O,Gate,Up,Down,attn_scale,ffn_scale,final_scale,d_table`) in both layers with `<= 0.10` tolerance; wire into `make test`.
+
+- [ ] **`[P1-HIGH]` `TST-07` — `test_loss.cu` double-RMSNorm reference bug & zero CE backward gradient verification (`core/test/CUDA/test_loss.cu:104-113, 210-238, 269-392`)**
+  - **Cause:** `L325-336` re-RMSNorms already-normalized `d_context_window[0]` while ignoring `final_scale`; never verifies `d_dx`, `d_grad_table`, masked `<PAD>`/`<UNK>` zero-gradients, or row-0 `<PAD>` immutability; unchecked `cudaMalloc`/`cudaMemcpy`; Tests 1 & 3 use a mock `atomicAdd` kernel instead of real loss/telemetry kernels.
+  - **Fix:** Compute exact FP64 CPU forward & backward reference (with non-unit `final_scale = 1.75f`), verify `d_dx`, `d_grad_table`, zero `<PAD>` row, and real `nonfinite`/`dead_output` telemetry; check all CUDA API calls.
+
+- [ ] **`[P1-HIGH]` `TST-08` — Remaining weak/false-green tests (`test_ifstream.cpp:40-44`, `test_identifier.cpp:37-61`, `test_optimizer.cpp:58-311`, `test_inference.cpp:489-652, 804-827`, `test_cuda_transfer.cpp:226-227, 511-533`, `test_header.hpp:107-117`)**
+  - **Cause:**
+    - `test_ifstream.cpp:41`: `tellg() == -1` wraps to `SIZE_MAX > 0` (false-green).
+    - `test_identifier.cpp:37,49,61`: `if (exists)` silently skips missing assets.
+    - `test_optimizer.cpp`: Ignores `load_context_window` return value, checks non-null pointer instead of values, sleeps `5ms` on prefetch, strict-aliasing UB `reinterpret_cast`, 0 tests for `LockFreeSPSCRingBuffer`.
+    - `test_inference.cpp`: PagedAttention COW test (`L804-827`) never verifies attention math or parent-block COW isolation; `AI::generate` never tests BPE mode, repetition penalty, Top-P, or `<EOS>` gating; stale Euclidean L2 comments (production uses Cosine Similarity).
+    - `test_cuda_transfer.cpp`: Fragile pointer-inequality check (`L226`); BFC allocator never tested with non-null streams; `poll_loss_telemetry` called on empty `GpuActivations{}` (no-op).
+    - `test_header.hpp:107-117`: `static_cast<B>(actual) == expected` narrows floats/signed ints.
+  - **Fix:** Fix each assertion to check exact values/invariants with `std::cmp_equal`, RAII temp dirs, and explicit failure on missing fixtures.
+
+- [ ] **`[P1-HIGH]` `TST-09` — Critical 0%-Coverage Production Subsystems**
+  - Add unit tests for:
+    1. **`core/src/axiom_c_api.cpp`** (`test_c_api.cpp`: all 9 exported C functions, UTF-8 paths, UTF-8 boundary clamping, truncation, null/error resilience).
+    2. **Mmap 24-layer GQA path** (`load_axiom_model_mmap`, `forward_transformer_step`, `paged_gqa.cu`, `AI::generate` on a synthetic 2-layer tiny GQA `.axiom` vs FP64 CPU reference).
+    3. **Standalone CUDA kernels** (`rope.cu` forward/backward invertibility, `rmsnorm.cu` forward/backward vs FP64 CPU).
+    4. **Training & lifecycle APIs** (`evaluate_validation`, `read_telemetry`, `flush_accumulated_gradients`, `resize_vocabulary`, corrupt/NaN checkpoint rejection, CLI parsing & chat commands).
+
+---
+
+### 2.7 MCP Servers, Orchestrator & Web UI
+
+- [ ] **`[P0-CRITICAL]` `MCP-01` — Path traversal & arbitrary `.json` write via LLM-controlled `anchor_id` (`We_Know/orchestrator.py:225-255`)**
+  - **Cause:** `anchor.setdefault("anchor_id", default_id)` trusts LLM output for `SESSIONS_DIR / f"{anchor['anchor_id']}.json"`, allowing `../../evil` or absolute path escapes via prompt injection.
+  - **Fix:** Unconditionally overwrite `anchor["anchor_id"] = default_id` and assert `.resolve().is_relative_to(SESSIONS_DIR.resolve())`.
+
+- [ ] **`[P0-CRITICAL]` `MCP-02` — `upscale_evidence_image()` is a broken no-op that discards ComfyUI output & races VRAM eviction (`We_Know/orchestrator.py:134-187, 325-326`)**
+  - **Cause:** Queues ComfyUI async job, immediately calls `POST /free` (racing execution), never polls `/history/{prompt_id}` or downloads `/view`, and copies the original un-upscaled input bytes back.
+  - **Fix:** Poll `/history/{prompt_id}` with timeout, fetch output image via `/view`, write to `output_image_path`, and call `POST /free` only in `finally:`.
+
+- [ ] **`[P0-CRITICAL]` `MCP-03` — SSRF to loopback/private/metadata networks across Orchestrator & all 3 MCP servers (`We_Know/orchestrator.py:258-320`, `Specter_MCP.py:704-728, 1672-1700, 2900-3018`, `Browser_Sandbox_MCP.py:168-181, 330-347`, `Browser_Live_MCP.py:171-204, 452-477`)**
+  - **Cause:** No resolved-IP check against `127.0.0.1`/`::1`/RFC1918/`169.254.169.254` (exposing local CDP `9222`, Ollama `11434`, ComfyUI `8188`), and automatic HTTP 30x redirects bypass `PolitenessGate.allowed()`, `throttle()`, and IP checks; `orchestrator.py:265` downloads unbounded `resp.content` into RAM.
+  - **Fix:** Centralize `validate_public_url()` (DNS resolve + `ip.is_global`), disable automatic redirects and re-validate every hop (plus Playwright `context.route()` blocker), and enforce streaming byte caps.
+
+- [ ] **`[P0-CRITICAL]` `MCP-04` — Plaintext password/autofill credential exfiltration + hidden DOM prompt injection in Browser MCPs (`Browser_Live_MCP.py:146-178`, `Browser_Sandbox_MCP.py:58-68, 133-165, 184-186`)**
+  - **Cause:** (1) `ELEMENT_SCRIPT` returns `element.value` on `<input type="password">` fields (leaking autofilled credentials from persistent `AXIOM_LiveBrowser`). (2) `EXTRACT_SCRIPT` calls `clone.innerText` on a **detached** DOM node, which per spec falls back to `textContent` and reads hidden `display:none` prompt injections while stripping `GATE_MARKERS` (`cf-turnstile`/`g-recaptcha`/`hcaptcha`).
+  - **Fix:** Never read `element.value` for `password`/sensitive autocomplete inputs; use live rendered `document.body.innerText`; detect CAPTCHA gates via DOM selectors (`iframe[src*="turnstile"]`, `.g-recaptcha`, `.h-captcha`).
+
+- [ ] **`[P1-HIGH]` `MCP-05` — `Specter_MCP.py` data corruption (`record_findings` wipes all `entity_type` -> `"unknown"`), ZIP bomb, FIRMS API key leak, unredacted PII, & leaked personal session transcript (`Specter_MCP.py:751-791, 1117-1159, 1317-1366, 2357, 2730-2735, 3118-3128, 3342-3445`)**
+  - **Cause:** (1) `analysis_state()` returns `"entity_type"`/`"hypothesis_id"` while `replace_analysis()` reads `"type"`/`"id"`, wiping preserved entity types to `"unknown"` and colliding PKs. (2) `.docx` `archive.read("word/document.xml")` has no uncompressed size cap (ZIP bomb). (3) `ctypes.create_string_buffer(required + 1)` allows 2 GB allocation, runs double extraction, truncates at NUL (`buffer.value`), and omits `cuda_transfer.dll` path. (4) `scan_geo_events()` leaks `FIRMS_MAP_KEY` verbatim in `"reason": str(error)`. (5) `search_evidence`/`add_evidence`/`read_audit` skip `redact_sensitive()`. (6) `L3384-3445` embed personal paths/PII/session transcript and `L2357` hardcodes `"innsbruck", "austria"`.
+  - **Fix:** Accept both `"type"`/`"entity_type"` and `"id"`/`"hypothesis_id"`; cap `.docx` XML & native `ctypes` buffers; decode `buffer.raw[:bytes_read]`; redact `FIRMS_MAP_KEY` in errors; apply `redact_sensitive()` on evidence/audit outputs; delete `L3384-3445` and replace hardcoded city/country with `anchor["anchor_demographics"]`.
+
+- [ ] **`[P1-HIGH]` `MCP-06` — Cross-event-loop `asyncio.run(close())` process leaks, `Browser_Live_MCP` tab-hijack race & proxy-hijacked loopback probe (`Browser_Sandbox_MCP.py:477-485`, `Browser_Live_MCP.py:226-287, 325-391, 606-614`)**
+  - **Cause:** `finally: asyncio.run(session.close()/disconnect())` runs after `mcp.run()` closes its loop -> swallowed `RuntimeError` leaks Chromium/Playwright processes. `Browser_Live_MCP` tracks tabs by positional `tab_index` (silently hijacking wrong tab when user opens/closes tabs), probes `127.0.0.1:9222` through system HTTP proxy, and auto-launches local Chrome when remote CDP is down.
+  - **Fix:** Use `FastMCP(..., lifespan=...)` for teardown; track `Page` object reference instead of `tab_index`; bypass proxy (`ProxyHandler({})`) on loopback probes; disable auto-launch for non-loopback `CDP_URL`.
+
+- [ ] **`[P1-HIGH]` `MCP-07` — Missing `mcp` & `pypdf` in `We_Know/requirements.txt`, hardcoded user paths in `cherry_studio_mcp.json`, & non-English Windows breakage in `launch_live_browser.bat` (`We_Know/requirements.txt:1-26`, `cherry_studio_mcp.json:4-38`, `launch_live_browser.bat:4-45`)**
+  - **Cause:** `requirements.txt` omits `mcp` & `pypdf` (breaking fresh `.venv` setup) and pins deprecated `duckduckgo_search==8.1.1`; `cherry_studio_mcp.json` hardcodes `C:\Users\Omid\...`, enables risky `LIVE_AUTO_LAUNCH=true` / `SANDBOX_HEADLESS=false`, and sets `SPECTER_TOOL_PROFILE="research"` while Specter instructions advertise disabled tools; `launch_live_browser.bat:4-9` checks English `"LISTENING"` in `netstat` (breaks on German/non-English Windows) and unanchored port regex matches `92220`.
+  - **Fix:** Add `mcp`, `pypdf`, migrate `duckduckgo_search` -> `ddgs`; replace `cherry_studio_mcp.json` with a placeholder template (`cherry_studio_mcp.example.json`); probe `curl -sf --noproxy "*" http://127.0.0.1:%CDP_PORT%/json/version` in `launch_live_browser.bat` and honor `LIVE_*` env vars.
+
+- [ ] **`[P2-MEDIUM]` `MCP-08` — Additional reliability fixes across `orchestrator.py`, `Specter_MCP.py`, and Browser MCPs**
+  - **`orchestrator.py`:** Fix hardcoded `C:\msys64\ucrt64\bin` (`L44`), bind `axiom_required_size` & decode `buffer.raw[:bytes_read]` (`L53-71`), add lock + error logging + `:latest` normalization in `VRAMController` (`L74-131`), close Playwright `browser` in `finally:` + avoid duplicate VLM call + validate click coords (`L318-358`), clean up temp evidence/snapshots (`L263-358`), stop binary URLs falling through to Trafilatura/Playwright (`L293-310`), strip `<think>` blocks in `parse_json()` (`L205-222`), fix `None` anchor crashes & dead Pass 3 branch (`L242-466`).
+  - **`Specter_MCP.py`:** Use `BEGIN IMMEDIATE` + `asyncio.to_thread` for SQLite (`L900-1306`), guard corrupt `anchor.json` & read-only summary listing (`L2823-2846`), buffer JSON-LD chunks in `HtmlTextExtractor` (`L516-517`), add TTL/cap to `PolitenessGate` (`L694-738`), enforce total transfer deadline (`L1672-1717`), unlink rejected artifacts, fix `ground_analysis()` prefix/www drift (`L1202-1246`), fix `crawl_links()` subdomain spoofing (`evilgithub.com` at `L2106`) & `.org` NATO A2 rating (`L183`), pass `final_url` & fix ISO-8859-1 mojibake (`L1718-1729`), URL-encode GitHub/Wikipedia/npm API paths (`L1478-1939`), fix `GeoSensor` Windows timestamp crash (`L2773`) & boolean news query (`L2783`), sanitize Markdown table cells/HTML comments (`L2564-2693`), condition instructions on `TOOL_PROFILE` (`L2805-2849`), move default `SPECTER_HOME` outside repo (`L102`).
+  - **Browser MCPs:** Extract shared `_browser_common.py`, replace `page.wait_for_timeout` with `asyncio.sleep`, fix case-sensitive `HTTP://` scheme, cap `press_sequentially` length/timeout, add pre-action `detect_gate`, fix `scroll_page` `(0,0)` wheel & direction validation, cap popup tabs, short-circuit `connect_browser()` when already connected, and close blank tab on `live_open_url(new_tab=True)` failure.
+
+- [ ] **`[P0-CRITICAL]` `UI-01` — Corrupted `ui/frontend/package.json` & broken `//` CSS comments in `index.css` / `App.css` (`ui/frontend/package.json:7-31`, `ui/frontend/src/index.css:1-14`, `ui/frontend/src/App.css:1-14`)**
+  - **Cause:** Automated license script injected `"license": "LicenseRef-Axiom-Proprietary"` inside `"scripts"` (`L8`), `"dependencies"` (`L15`), and `"devDependencies"` (`L20`), breaking `npm install`/`npm ci`. Both CSS files start with invalid `// SPDX-...` comments, invalidating `:root` (all theme tokens) and `.counter` (or failing LightningCSS).
+  - **Fix:** Remove `L8, L15, L20` from `package.json` (keep top-level `L2` only), rename `"my-project"` -> `"axiom-frontend"`, remove unused `@types/react*`; convert `//` on L1 of `index.css` and `App.css` to valid `/* ... */` block comments.
+
+- [ ] **`[P1-HIGH]` `UI-02` — Empty `ui/backend/` scaffolds, stock Vite demo `App.jsx`, & `index.html` doctype violation (`ui/backend/server.js`, `ui/backend/service/baseservice/index.js`, `ui/frontend/src/App.jsx:14-135`, `ui/frontend/index.html:1-18`, `vite.config.js`, `eslint.config.js`)**
+  - **Cause:** Backend `.js` files contain only comments (zero Express/Node code, no `package.json`); frontend is untouched `create-vite` counter demo with missing `rel="noopener noreferrer"` on `target="_blank"` links (`App.jsx:57-114`) and unchecked `#root` (`main.jsx:19`); `index.html` puts an HTML comment before `<!doctype html>` (`L1-6`) and uses `<title>my-project</title>`; `eslint.config.js` lacks `globals.node` for Vite/ESLint configs.
+  - **Fix:** Put `<!doctype html>` on line 1 of `index.html` with `<title>Project Axiom</title>`, fix `eslint.config.js` Node globals and `main.jsx` null guard; then either build a real Node/Express bridge to `build/axiom_core.dll` + Axiom chat/telemetry React UI (with Vite `/api` proxy), OR remove the empty placeholder files and update `README.md`.
+
+---
+
+## 3. Prioritized AI-Engineer Execution Roadmap
+
+### Sprint 0 — Crash, Memory Safety, Security & CI Blockers (Do First)
+1. **CUDA Safety:** `CUDA-01` (NaN `fminf` explosion), `CUDA-02` (`upload_embeddings` stream race), `CUDA-03` (`uint4` alignment guard), `CUDA-04` (gradient slot realloc/free).
+2. **Core Engine & C-ABI Safety:** `INF-01` (`--use` CLI dispatch), `INF-02` (`load_weights` VRAM OOM double-alloc), `INF-03` (`extern "C"` `try/catch`), `INF-04` (Windows UTF-8 path ABI), `INF-10` (mmap KV-cache sizing & overflow), `INF-13` (CLI `NaN`/negative validation).
+3. **Repo, Build, UI & MCP P0s:** `BLD-01` (CI YAML newline), `BLD-02` (`.gitignore` trailing space on `.env` + untrack build/pyc junk), `BLD-04` (`core/Makefile` `clean` no longer deletes `weights.axiom`, copies `cuda_transfer.dll`), `UI-01` (`package.json` & CSS `//` comments), `MCP-01..04` (path traversal, ComfyUI no-op, SSRF, password exfiltration / detached `innerText`), `CORP-01..05` (`gen_corpus.c` NaN hang / table hang / WIC overflow / `fz_var`; `gen_corpus.py` `.with_suffix()`).
+
+### Sprint 1 — Immediate Generation & Chat Quality Fixes (Instant Improvement Even on Existing Checkpoints)
+1. **`INF-05`:** Make `repetition_penalty` configurable in `SamplingConfig` (default `1.08f`, window `128`), **OFF** when `temperature <= 1e-4f`, and port to mmap GQA `AI::generate` + mask `<PAD>`.
+2. **`INF-06`:** Default chat `current_temp = config::default_temperature` (`0.7f`), `max_new_tokens = config::default_max_new_tokens` (`512`), wire multi-turn history + `clear`/`temp`/`max`/`rep` commands, fix `conversation_history` trimmer (`L803`), add `std::flush` on prompts.
+3. **`INF-07`, `INF-08`, `INF-09`:** Add `Utf8StreamDecoder` for clean multi-byte streaming, `break` at `max_cache_len` + `inference_mutex_`, pre-allocate KV cache (`>= 1024` tokens) + pinned host logits buffer to eliminate TTFT spikes.
+4. **`TRN-04`:** Fix `rolling_loss` EMA in `core/src/main.cpp:1676` + double `[` progress bar + `output.md` param count reporting (`ai.cpp`).
+
+### Sprint 2 — Corpus Purification & Tokenizer Rebuild (Eliminates Textbook Junk & Glued Tokens)
+1. **`CORP-06`, `CORP-12`:** Fix `gen_corpus.c` & `gen_corpus.py` (Pass 1/2 chrome key mismatch, sliding-window header/footer removal, stop `$$`/`###` wrapping code, fix `dehyphenate_join`/`LIGATURE_MAP`, fix inter-span spacing & footnote superscripts, fix `\r\n` doubling in Python, add `--clean-for-llm` stripping `![Figure...]`, TOC leader dots, copyright/blank pages).
+2. **`CORP-08`, `CORP-09`, `CORP-10`:** Fix `parser.cpp` UTF-8 codepoint-aware `split_pre_tokens` (stop gluing `∗`/`■`/`—` onto words, stop mid-UTF-8 slicing), fix `normalize_ligatures` UTF-8 corruption, fix x86/BPE ID collision, freeze merges on `preserve_vocabulary`, expose `--vocab-budget`, fix `Identifier` `%PDF-` false positives.
+3. **Regenerate Clean Corpus:** Re-run fixed `gen_corpus` across all **66 PDFs** in `core/pdfs/` with `--clean-for-llm` and spot-check random slices for zero `$$`-code, zero `###`-code, zero `■` splices, zero TOC dot leaders, and zero `![Figure` leaks.
+
+### Sprint 3 — Training Convergence, Architecture Upgrade & SFT (Real Model Quality Breakthrough)
+1. **`TRN-01`, `TRN-02`, `TRN-03`, `TRN-05`, `TRN-06`, `TRN-08`:** Wire `--seed`, atomic checkpoint/vocab replacement, persist AdamW `m`/`v`/`step_count`, document-level non-leaking train/val split + thorough validation sweep, epoch-randomized window offsets, partial accumulation flush rescaling.
+2. **`CUDA-05..09`, `CUDA-12`:** Fix `backward_rms_norm` (`inv_rms`), warp-multiple rounding, 64-bit GEMM/gather indexing, `CachingAllocator` shutdown/capture safety, and `telemetry.hpp` stream synchronization.
+3. **`TRN-07` (Model & Training):**
+   - Switch to **`12L, D=1024, H=16, FFN=2816/3072, V=16384`** profile (3× deeper, zero wasted embedding headroom).
+   - Pretrain on the full cleaned 66-file corpus (+ additional clean technical/code/Q&A text targeting `50M–150M+` tokens) until validation perplexity plateaus cleanly.
+   - Implement `--sft <dataset.jsonl>` (assistant-only masked cross-entropy over `<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n...<|im_end|>`) and run post-pretraining SFT so chat directly answers user questions instead of reciting textbook chapters.
+
+### Sprint 4 — Hardening: Test Suite, Codecs, Build, MCP & UI
+1. **Tests (`TST-01..09`):** Fix all NaN false-green assertions, fix TXF3 VRAM-clear test, rewrite `run_test.ps1`, fix `test_decompressor` OOB/ZIP/BMP/PNG tests, isolate temp dirs (stop 1.68 GB production DB writes & `test_sandbox_assets` mutation), fix `test_loss.cu` reference + CE grad checks, fix `test_forward_backward.cu` UB + all-parameter finite-diff + run in `make test`, add `test_c_api.cpp` + tiny GQA mmap + RoPE/RMSNorm tests.
+2. **Codecs & CUDA Subsystems (`CORP-07`, `CORP-11`, `CUDA-10`, `CUDA-11`, `CUDA-13`, `CUDA-14`):** Wire decompressors into `bulk_tokenize_directory`, fix codec OOB/overflows/PDF per-font CMaps, fix MoE/CUDA Graph/Tensor issues.
+3. **Build, MCP & UI (`BLD-03`, `BLD-05..07`, `MCP-05..08`, `UI-02`):** Sync `requirements.txt`, fix `Specter_MCP` & Browser MCP bugs, fix `launch_live_browser.bat`, unify `.clang-format` & pre-commit hook, wire or clean up `ui/`, and update `README.md` + `output.md` to match verified reality.
+
+---
+
+## 4. Verification Command Checklist (Run After Each Sprint)
+
+```powershell
+# 1. Build entire native engine + C-API DLL + all test binaries
+cd core
+mingw32-make clean; mingw32-make all
+
+# 2. Run ALL unit, CUDA loss, and multi-layer finite-diff isolation tests
+.\test.exe --test
+.\test_loss.exe
+.\test_forward_backward.exe
+
+# 3. Verify CLI safety & --use routing (must NOT trigger bulk training)
+.\app.exe --help
+.\app.exe --lr nan --bulk 1
+.\app.exe --epochs -1 --bulk 1
+
+# 4. Verify corpus cleanliness after Sprint 2 re-extraction
+# Confirm 0 C++ lines inside $$, 0 "### void/int", 0 "■ Chapter" mid-sentence, 0 TOC dot leaders
+
+# 5. Verify frontend build & lint after UI-01
+cd ..\ui\frontend
+npm ci; npm run lint; npm run build
+
+# 6. Verify CI license linter & pre-commit syntax
+python -c "import yaml; yaml.safe_load(open('../../.github/workflows/license_linter.yml'))"
+```
