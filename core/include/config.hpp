@@ -136,6 +136,7 @@ struct Config
 	static constexpr size_t paged_block_size = axiom::PAGED_BLOCK_SIZE;
 	static constexpr size_t default_max_new_tokens = 512;
 	static constexpr float default_temperature = 0.7f;
+  	static constexpr float repetition_penalty = 1.05f;
 	static constexpr int default_top_k = 40;
 	static constexpr float default_top_p = 0.9f;
 	static constexpr size_t default_vocab_size = 32768;
@@ -215,6 +216,7 @@ constexpr uint32_t max_seq_len_cap = Config::max_seq_len_cap;
 constexpr size_t mmap_chunk_bytes = Config::mmap_chunk_bytes;
 constexpr size_t paged_total_blocks = Config::paged_total_blocks;
 constexpr size_t paged_block_size = Config::paged_block_size;
+constexpr float default_repetition_penalty = Config::repetition_penalty;
 constexpr size_t default_max_new_tokens = Config::default_max_new_tokens;
 constexpr float default_temperature = Config::default_temperature;
 constexpr int default_top_k = Config::default_top_k;

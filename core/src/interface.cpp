@@ -264,7 +264,6 @@ bool AI::generate(const std::string& prompt,
 
 	// Hoist PRNG once outside the token loop so draws are properly independent
 	std::mt19937_64 rng(config.seed != 0 ? config.seed : std::random_device {}());
-	constexpr float repetition_penalty = 1.35f;
 
 	auto sample_from_scores = [&](const std::vector<float>& scores,
 				      bool is_logits,
@@ -272,27 +271,36 @@ bool AI::generate(const std::string& prompt,
 				      const std::unordered_set<uint32_t>& recent_tokens) -> uint32_t {
 		const float inv_temp =
 			(config.temperature > 1e-4f) ? (1.0f / config.temperature) : 1.0f;
+
 		const bool eos_allowed_now = (allow_eos && step_index >= 4);
 
 		if (config.temperature <= 1e-4f) {
+
 			float best_score = -1e30f;
-			uint32_t best_id = 0;
-			for (uint32_t id = 1; id < vocab_sz; ++id) {
+			
+            uint32_t best_id = 0;
+			
+            for (uint32_t id = 1; id < vocab_sz; ++id) {
 				const bool valid = (id == vocab::EOS) ? eos_allowed_now
 								      : (allowed_token[id] != 0U);
 				if (!valid)
 					continue;
+
 				float val = scores[id];
-				if (!std::isfinite(val))
-					continue;
+				
+                if (!std::isfinite(val))
+				    continue;
+
 				if (recent_tokens.find(id) != recent_tokens.end()) {
-					if (is_logits) {
-						val = (val > 0.0f) ? (val / repetition_penalty)
-								   : (val * repetition_penalty);
+				
+                    if (is_logits) {
+						val = (val > 0.0f) ? (val / config::default_repetition_penalty)
+								   : (val * config::default_repetition_penalty);
 					} else {
-						val /= repetition_penalty;
+						val /= config::default_repetition_penalty;
 					}
 				}
+
 				if (val > best_score) {
 					best_score = val;
 					best_id = id;
@@ -305,20 +313,27 @@ bool AI::generate(const std::string& prompt,
 		candidates.reserve(std::min<size_t>(vocab_sz, allowed_count + 1));
 
 		if (is_logits) {
-			float max_scaled = -1e30f;
-			for (uint32_t id = 1; id < vocab_sz; ++id) {
+			
+            float max_scaled = -1e30f;
+			
+            for (uint32_t id = 1; id < vocab_sz; ++id) {
 				const bool valid = (id == vocab::EOS) ? eos_allowed_now
 								      : (allowed_token[id] != 0U);
-				if (!valid || !std::isfinite(scores[id]))
+			
+                if (!valid || !std::isfinite(scores[id]))
 					continue;
-				float val = scores[id];
+				
+                float val = scores[id];
+
 				if (recent_tokens.find(id) != recent_tokens.end()) {
-					val = (val > 0.0f) ? (val / repetition_penalty)
-							   : (val * repetition_penalty);
+					val = (val > 0.0f) ? (val / config::default_repetition_penalty)
+							   : (val * config::default_repetition_penalty);
 				}
-				float scaled = val * inv_temp;
-				if (scaled > max_scaled)
-					max_scaled = scaled;
+				
+                float scaled = val * inv_temp;
+				
+                if (scaled > max_scaled)
+                    max_scaled = scaled;
 				candidates.emplace_back(scaled, id);
 			}
 			if (candidates.empty())
@@ -359,11 +374,15 @@ bool AI::generate(const std::string& prompt,
 								      : (allowed_token[id] != 0U);
 				if (!valid)
 					continue;
-				float p = scores[id];
-				if (std::isfinite(p) && p > 0.0f) {
-					if (recent_tokens.find(id) != recent_tokens.end()) {
-						p /= repetition_penalty;
+				
+                float p = scores[id];
+				
+                if (std::isfinite(p) && p > 0.0f) {
+					
+                    if (recent_tokens.find(id) != recent_tokens.end()) {
+						p /= config::default_repetition_penalty;
 					}
+
 					candidates.emplace_back(p, id);
 				}
 			}
@@ -402,41 +421,51 @@ bool AI::generate(const std::string& prompt,
 
 		// Top-P nucleus truncation on re-normalized Top-K distribution
 		if (config.top_p > 0.0f && config.top_p < 1.0f) {
-			float cumulative = 0.0f;
+			
+            float cumulative = 0.0f;
 			size_t nucleus_size = 0;
-			for (const auto& c : candidates) {
+			
+            for (const auto& c : candidates) {
 				cumulative += c.first;
 				++nucleus_size;
 				if (cumulative >= config.top_p && nucleus_size >= 1) {
 					break;
 				}
 			}
-			candidates.resize(nucleus_size);
+			
+            candidates.resize(nucleus_size);
 		}
 
 		float sum_prob = 0.0f;
-		for (const auto& c : candidates) {
+		
+        for (const auto& c : candidates) {
 			sum_prob += c.first;
 		}
-		if (sum_prob <= 0.0f) {
+		
+        if (sum_prob <= 0.0f) {
 			return candidates.front().second;
 		}
 
 		std::uniform_real_distribution<float> dist(0.0f, sum_prob);
-		const float r = dist(rng);
-		float running_sum = 0.0f;
-		for (const auto& c : candidates) {
+		
+        const float r = dist(rng);
+		
+        float running_sum = 0.0f;
+		
+        for (const auto& c : candidates) {
 			running_sum += c.first;
 			if (r <= running_sum) {
 				return c.second;
 			}
 		}
-		return candidates.front().second;
+		
+        return candidates.front().second;
 	};
 
 	const bool use_trained_kv_cache =
 		(enable_transformer && !layer_weights.empty() &&
 		 layer_weights[0].d_query_weights != nullptr && gpu_embeddings.d_table != nullptr);
+
 
 	if (use_trained_kv_cache) {
 		const size_t max_cache_len = std::min<size_t>(
@@ -474,7 +503,8 @@ bool AI::generate(const std::string& prompt,
 			if (token_id == 0 || (token_id == vocab::EOS && step >= 4)) {
 				break;
 			}
-			last_predicted_token_id = token_id;
+	
+            last_predicted_token_id = token_id;
 
 			if (token_callback) {
 				token_callback(parser.token_to_string(input, token_id));
