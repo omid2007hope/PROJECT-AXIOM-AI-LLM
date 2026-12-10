@@ -678,8 +678,8 @@ void run_chat_engine(AI& ai,
 			const size_t layer_params =
 			    active_layout.layer_count *
 			    (4U * active_layout.model_dimension * active_layout.model_dimension +
-			     3U * active_layout.model_dimension * active_layout.feedforward_dimension +
-			     2U * active_layout.model_dimension);
+				 3U * active_layout.model_dimension * active_layout.feedforward_dimension +
+				 2U * active_layout.model_dimension);
 			const size_t embedding_params =
 			    ai.vocab_size * active_layout.model_dimension + active_layout.model_dimension;
 			std::cout << "  Model Architecture : \033[1;32mMulti-Layer Causal Transformer ("
@@ -723,7 +723,7 @@ void run_chat_engine(AI& ai,
 
 	std::string conversation_history =
 	    "<|im_start|>system\nYou are Project Axiom, an expert C++23, CUDA, and systems programming AI.<|im_end|>\n";
-	float current_temp = 0.0f;
+	float current_temp = config::default_gpu_embedding_temperature;
 
 	std::string user_input;
 	while (true)
@@ -1237,11 +1237,11 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 
 		bool bench_ready =
 		    (!created_bench_layers ||
-		     ai.build_transformer_block(bench_dim,
-		                                bench_heads,
-		                                bench_ffn,
-		                                bench_layers,
-		                                config::default_transformer_randomizer_seed)) &&
+			 ai.build_transformer_block(bench_dim,
+			                            bench_heads,
+			                            bench_ffn,
+			                            bench_layers,
+			                            config::default_transformer_randomizer_seed)) &&
 		    ai.ensure_training_embeddings(false /* populate_host */) &&
 		    ai.ensure_trained_cache(static_cast<size_t>(bench_passes + 16));
 		if (!bench_ready)
@@ -1329,8 +1329,7 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 	}
 	else
 	{
-		std::cout
-		    << "[!] VRAM saturation test failed or insufficient free VRAM for allocation.\n";
+		std::cout << "[!] VRAM saturation test failed or insufficient free VRAM for allocation.\n";
 	}
 
 	// Stage 3: Tensor Core Saturation Sweep
@@ -1350,14 +1349,8 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 	float sat_avg_ms = 0.0f;
 	double sat_stability_pct = 0.0;
 
-	if (run_cutlass_saturation_benchmark(sat_M,
-	                                     sat_N,
-	                                     sat_K,
-	                                     sat_iters,
-	                                     &sat_tflops,
-	                                     &sat_bw,
-	                                     &sat_avg_ms,
-	                                     &sat_stability_pct))
+	if (run_cutlass_saturation_benchmark(
+	        sat_M, sat_N, sat_K, sat_iters, &sat_tflops, &sat_bw, &sat_avg_ms, &sat_stability_pct))
 	{
 		double best_bw = (vram_bw_gb_s > sat_bw) ? vram_bw_gb_s : sat_bw;
 		float best_bw_pct = (specs.peak_bandwidth_gb_s > 0.0)
@@ -1484,8 +1477,7 @@ bool run_training_loop(AI& ai,
 			return false;
 		}
 		const uint64_t active_vocabulary_checksum = compute_vocabulary_checksum(input);
-		const bool weights_ok =
-		    ai.save_weights(weights_path.string(), active_vocabulary_checksum);
+		const bool weights_ok = ai.save_weights(weights_path.string(), active_vocabulary_checksum);
 		if (!weights_ok)
 		{
 			std::cerr << "[!] Failed to save weights to " << weights_path.string() << "\n";
@@ -1653,7 +1645,8 @@ bool run_training_loop(AI& ai,
 			const bool at_epoch_boundary =
 			    (steps_per_epoch > 0 && (step % steps_per_epoch == 0) && step < target_steps);
 
-			if (step == 1 || step % report_interval == 0 || at_epoch_boundary || step >= target_steps)
+			if (step == 1 || step % report_interval == 0 || at_epoch_boundary ||
+			    step >= target_steps)
 			{
 				TrainingTelemetry telemetry {};
 				if (ai.read_telemetry(telemetry))
@@ -1677,10 +1670,9 @@ bool run_training_loop(AI& ai,
 					}
 
 					const size_t validation_interval = std::max<size_t>(report_interval * 5U, 100U);
-					const bool run_validation =
-					    !portion.validation_token_ids.empty() &&
-					    (step == 1 || step % validation_interval == 0 || at_epoch_boundary ||
-					     step >= target_steps);
+					const bool run_validation = !portion.validation_token_ids.empty() &&
+					                            (step == 1 || step % validation_interval == 0 ||
+					                             at_epoch_boundary || step >= target_steps);
 					if (run_validation)
 					{
 						const auto val_start = std::chrono::steady_clock::now();
@@ -1724,8 +1716,8 @@ bool run_training_loop(AI& ai,
 						          << (has_validation ? ", Val: " + std::to_string(validation_loss)
 						                             : "")
 						          << "). Retry " << divergence_retries << "/"
-						          << max_divergence_retries << " with peak LR="
-						          << peak_learning_rate << "...\n"
+						          << max_divergence_retries
+						          << " with peak LR=" << peak_learning_rate << "...\n"
 						          << std::flush;
 						if (!rewind_and_reset_brain())
 						{
@@ -1809,22 +1801,21 @@ bool run_training_loop(AI& ai,
 							last_epoch_logged = completed_epoch;
 							FormatGuard fmt(std::cout);
 							std::cout << (is_tty ? "\r\033[K" : "") << "  [Epoch "
-							          << completed_epoch << "/" << total_epochs_planned
-							          << "] Step " << step << "/" << target_steps << " | Loss "
-							          << std::fixed << std::setprecision(4) << current_loss
-							          << " | Rolling " << rolling_loss;
+							          << completed_epoch << "/" << total_epochs_planned << "] Step "
+							          << step << "/" << target_steps << " | Loss " << std::fixed
+							          << std::setprecision(4) << current_loss << " | Rolling "
+							          << rolling_loss;
 							if (has_validation)
 							{
 								std::cout << " | Val " << validation_loss;
 							}
-							std::cout << " | |G| " << std::setprecision(2)
-							          << telemetry.gradient_norm << " | Dead "
-							          << std::setprecision(1)
-							          << (telemetry.dead_fraction * 100.0) << "% | "
-							          << std::setprecision(0) << tokens_per_second << " tok/s ("
-							          << format_duration(static_cast<uint64_t>(elapsed_seconds))
-							          << ")\n"
-							          << std::flush;
+							std::cout
+							    << " | |G| " << std::setprecision(2) << telemetry.gradient_norm
+							    << " | Dead " << std::setprecision(1)
+							    << (telemetry.dead_fraction * 100.0) << "% | "
+							    << std::setprecision(0) << tokens_per_second << " tok/s ("
+							    << format_duration(static_cast<uint64_t>(elapsed_seconds)) << ")\n"
+							    << std::flush;
 						}
 					}
 
@@ -1864,8 +1855,7 @@ bool run_training_loop(AI& ai,
 				const auto done_time = std::chrono::steady_clock::now();
 				const double total_elapsed_s =
 				    std::chrono::duration<double>(done_time - session_start_time).count();
-				const double train_elapsed_s =
-				    std::max(1e-6, total_elapsed_s - validation_seconds);
+				const double train_elapsed_s = std::max(1e-6, total_elapsed_s - validation_seconds);
 				const double avg_tok_s =
 				    (static_cast<double>(step) * static_cast<double>(window_stride)) /
 				    train_elapsed_s;
@@ -1891,14 +1881,15 @@ bool run_training_loop(AI& ai,
 					{
 						std::cout << " | Val " << std::setprecision(4) << last_validation_loss;
 					}
-					std::cout << " | |G| " << std::setprecision(2) << last_telemetry.gradient_norm
-					          << " | Dead " << std::setprecision(1)
-					          << (last_telemetry.dead_fraction * 100.0) << "% | "
-					          << std::setprecision(0) << avg_tok_s << " tok/s | Elapsed "
-					          << format_duration(static_cast<uint64_t>(total_elapsed_s))
-					          << "\n\n[OK] 100% of dataset learned: all embedded data on disk consumed.\n"
-					          << "[!] Automatically saving model checkpoint...\n"
-					          << std::flush;
+					std::cout
+					    << " | |G| " << std::setprecision(2) << last_telemetry.gradient_norm
+					    << " | Dead " << std::setprecision(1)
+					    << (last_telemetry.dead_fraction * 100.0) << "% | " << std::setprecision(0)
+					    << avg_tok_s << " tok/s | Elapsed "
+					    << format_duration(static_cast<uint64_t>(total_elapsed_s))
+					    << "\n\n[OK] 100% of dataset learned: all embedded data on disk consumed.\n"
+					    << "[!] Automatically saving model checkpoint...\n"
+					    << std::flush;
 				}
 
 				if (save_checkpoint(true))
@@ -2339,8 +2330,7 @@ bool execute_training_session(AI& ai,
 		}
 		if (needed_vocab > ai.vocab_size && !ai.resize_vocabulary(needed_vocab))
 		{
-			std::cerr << "[!] Failed to expand embedding table to " << needed_vocab
-			          << " tokens.\n";
+			std::cerr << "[!] Failed to expand embedding table to " << needed_vocab << " tokens.\n";
 			portion.free_pinned();
 			return false;
 		}
@@ -2365,8 +2355,7 @@ bool execute_training_session(AI& ai,
 	}
 	else
 	{
-		const size_t target_vocab =
-		    std::max<size_t>(config::default_vocab_size, needed_vocab);
+		const size_t target_vocab = std::max<size_t>(config::default_vocab_size, needed_vocab);
 		if (!ai.resize_vocabulary(target_vocab))
 		{
 			std::cerr << "[!] Failed to allocate training embeddings in VRAM.\n";
@@ -2401,10 +2390,9 @@ bool execute_training_session(AI& ai,
 		}
 	}
 
-	ai.gradient_accumulation_steps =
-	    (max_steps > 0 && max_steps < config::default_grad_accum)
-	        ? std::max<size_t>(1, max_steps)
-	        : config::default_grad_accum;
+	ai.gradient_accumulation_steps = (max_steps > 0 && max_steps < config::default_grad_accum)
+	                                     ? std::max<size_t>(1, max_steps)
+	                                     : config::default_grad_accum;
 	ai.accumulation_micro_step = 0;
 
 	ai.vocabulary_checksum = compute_vocabulary_checksum(input);
