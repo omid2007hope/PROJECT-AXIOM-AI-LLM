@@ -336,7 +336,7 @@ bool AI::upload_weights()
 
 	if (gpu_embeddings.d_table != nullptr && !host_embeddings.empty())
 	{
-		if (!Transfer::upload_embeddings(host_embeddings, gpu_embeddings))
+		if (!Transfer::upload_embeddings(host_embeddings, gpu_embeddings, compute_stream_))
 		{
 			return false;
 		}
@@ -394,7 +394,7 @@ bool AI::ensure_training_embeddings(bool populate_host)
 		}
 		if (!host_embeddings.empty() && host_embeddings.size() == total_elements)
 		{
-			if (!upload_embeddings(host_embeddings.data(), &gpu_embeddings))
+			if (!upload_embeddings(host_embeddings.data(), &gpu_embeddings, compute_stream_))
 			{
 				release_training_embeddings();
 				return false;
@@ -477,7 +477,7 @@ bool AI::resize_vocabulary(size_t new_vocab_size)
 		std::memcpy(
 		    merged.data(), old_table.data(), copy_rows * embedding_dim * sizeof(float));
 		std::fill(merged.begin(), merged.begin() + embedding_dim, 0.0f); // PAD row stays zero
-		if (!upload_embeddings(merged.data(), &staged) ||
+		if (!upload_embeddings(merged.data(), &staged, compute_stream_) ||
 		    !upload_final_scale(old_final_scale.data(), &staged))
 		{
 			free_gpu_embeddings(&staged);
@@ -1075,7 +1075,7 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 			return false;
 		}
 		used_staged_embeddings = true;
-		if (!upload_embeddings(loaded_embeddings.data(), &staged_embeddings))
+		if (!upload_embeddings(loaded_embeddings.data(), &staged_embeddings, compute_stream_))
 		{
 			std::cerr << "[AI Brain] Failed to upload checkpoint embeddings to GPU VRAM.\n";
 			rollback_staged();

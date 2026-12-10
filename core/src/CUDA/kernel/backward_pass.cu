@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <mma.h>
@@ -213,10 +214,10 @@ __device__ static float compute_softmax_stats(const float* row,
 
 	for (size_t v = start_v + threadIdx.x; v < vocab_size; v += blockDim.x) {
 		float raw_val = row[v];
-		if (!isfinite(raw_val)) {
+		float scaled = raw_val * inv_temp;
+		if (!isfinite(scaled)) {
 			continue;
 		}
-		float scaled = raw_val * inv_temp;
 		if (scaled > local_max) {
 			if (local_sum > 0.0f) {
 				local_sum =
@@ -382,9 +383,23 @@ __global__ static void compute_ce_tile_kernel(
 		row_dz[0] = __float2bfloat16(0.0f);
 	}
 
+	float local_nonfinite = 0.0f;
 	for (size_t v = start_v + threadIdx.x; v < vocab_size; v += blockDim.x) {
 		float val = row_logits[v];
-		float exp_val = expf(fmaxf(-80.0f, fminf(80.0f, val * inv_temp - scaled_max)));
+		float scaled = val * inv_temp;
+		bool finite_logit = isfinite(scaled);
+		float exp_val = 0.0f;
+		if (finite_logit) {
+			float diff = scaled - scaled_max;
+			if (isfinite(diff)) {
+				exp_val = expf(fmaxf(-80.0f, fminf(80.0f, diff)));
+			} else {
+				finite_logit = false;
+			}
+		}
+		if (!finite_logit) {
+			local_nonfinite += 1.0f;
+		}
 		float prob = exp_val * inv_sum;
 
 		if (v == target_tok_id && loss) {
@@ -392,19 +407,22 @@ __global__ static void compute_ce_tile_kernel(
 			if (isfinite(ce_loss)) {
 				atomicAdd(&loss[telemetry_loss], ce_loss * seq_scale);
 			} else {
-				atomicAdd(&loss[telemetry_nonfinite], 1.0f);
+				local_nonfinite += 1.0f;
 			}
 		}
 
 		float target_indicator = (v == target_tok_id) ? 1.0f : 0.0f;
-		float dz = seq_scale * inv_temp * (prob - target_indicator) * loss_scale;
+		float dz = finite_logit
+				   ? (seq_scale * inv_temp * (prob - target_indicator) * loss_scale)
+				   : 0.0f;
 		if (!isfinite(dz)) {
-			if (loss) {
-				atomicAdd(&loss[telemetry_nonfinite], 1.0f);
-			}
+			local_nonfinite += 1.0f;
 			dz = 0.0f;
 		}
 		row_dz[v] = __float2bfloat16(dz);
+	}
+	if (local_nonfinite > 0.0f && loss) {
+		atomicAdd(&loss[telemetry_nonfinite], local_nonfinite);
 	}
 }
 
@@ -434,7 +452,14 @@ __global__ static void evaluate_ce_tile_kernel(
 
 	if (threadIdx.x == 0) {
 		float val = row[target_tok_id];
-		float exp_val = expf(fmaxf(-80.0f, fminf(80.0f, val * inv_temp - scaled_max)));
+		float scaled = val * inv_temp;
+		float exp_val = 0.0f;
+		if (isfinite(scaled)) {
+			float diff = scaled - scaled_max;
+			if (isfinite(diff)) {
+				exp_val = expf(fmaxf(-80.0f, fminf(80.0f, diff)));
+			}
+		}
 		float prob = exp_val * inv_sum;
 		float ce_loss = -logf(fmaxf(prob, 1e-35f));
 		if (isfinite(ce_loss)) {
@@ -1251,14 +1276,29 @@ extern "C" CUDA_API bool backward_scatter_embeddings(
 	return true;
 }
 
-static bool ensure_gradient_slot(void** slot, size_t elements) {
-	if (!slot || elements == 0) {
+static bool ensure_gradient_slot(void** slot, size_t* capacity, size_t elements,
+								 cudaStream_t stream) {
+	if (!slot || !capacity || elements == 0 || elements > (SIZE_MAX / sizeof(float))) {
 		return false;
 	}
-	if (*slot != nullptr) {
+	if (*slot != nullptr && *capacity >= elements) {
 		return true;
 	}
-	return CUDA_CHECK(cudaMalloc(slot, elements * sizeof(float)));
+	if (*slot != nullptr) {
+		cudaFree(*slot);
+		*slot = nullptr;
+		*capacity = 0;
+	}
+	if (!CUDA_CHECK(cudaMalloc(slot, elements * sizeof(float)))) {
+		return false;
+	}
+	if (!CUDA_CHECK(cudaMemsetAsync(*slot, 0, elements * sizeof(float), stream))) {
+		cudaFree(*slot);
+		*slot = nullptr;
+		return false;
+	}
+	*capacity = elements;
+	return true;
 }
 
 extern "C" CUDA_API bool backward_pass_with_embeddings(
@@ -1466,7 +1506,9 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(
 		if (gpu_activations->d_inv_rms) {
 			float* final_scale_grad = nullptr;
 			if (gpu_embeddings && gpu_embeddings->final_scale) {
-				if (!ensure_gradient_slot(&gpu_embeddings->final_scale_gradient, emb_dim)) {
+				if (!ensure_gradient_slot(&gpu_embeddings->final_scale_gradient,
+										  &gpu_embeddings->final_scale_gradient_capacity,
+										  emb_dim, stream)) {
 					return false;
 				}
 				final_scale_grad = static_cast<float*>(gpu_embeddings->final_scale_gradient);
@@ -2855,15 +2897,22 @@ extern "C" CUDA_API bool transformer_backward_block(
 
 	if (accumulate_gradients) {
 		bool slots_ok =
-			ensure_gradient_slot(&gpu_weights->query_gradient, dd_elems) &&
-			ensure_gradient_slot(&gpu_weights->key_gradient, dd_elems) &&
-			ensure_gradient_slot(&gpu_weights->value_gradient, dd_elems) &&
-			ensure_gradient_slot(&gpu_weights->output_gradient, dd_elems);
+			ensure_gradient_slot(&gpu_weights->query_gradient,
+								 &gpu_weights->query_gradient_capacity, dd_elems, s) &&
+			ensure_gradient_slot(&gpu_weights->key_gradient,
+								 &gpu_weights->key_gradient_capacity, dd_elems, s) &&
+			ensure_gradient_slot(&gpu_weights->value_gradient,
+								 &gpu_weights->value_gradient_capacity, dd_elems, s) &&
+			ensure_gradient_slot(&gpu_weights->output_gradient,
+								 &gpu_weights->output_gradient_capacity, dd_elems, s);
 		if (!use_moe) {
 			slots_ok = slots_ok &&
-				   ensure_gradient_slot(&gpu_weights->gate_gradient, df_elems) &&
-				   ensure_gradient_slot(&gpu_weights->up_gradient, df_elems) &&
-				   ensure_gradient_slot(&gpu_weights->down_gradient, df_elems);
+				   ensure_gradient_slot(&gpu_weights->gate_gradient,
+										&gpu_weights->gate_gradient_capacity, df_elems, s) &&
+				   ensure_gradient_slot(&gpu_weights->up_gradient,
+										&gpu_weights->up_gradient_capacity, df_elems, s) &&
+				   ensure_gradient_slot(&gpu_weights->down_gradient,
+										&gpu_weights->down_gradient_capacity, df_elems, s);
 		}
 		if (!slots_ok) {
 			return false;
@@ -2871,11 +2920,15 @@ extern "C" CUDA_API bool transformer_backward_block(
 	}
 
 	if (gpu_weights->attention_scale &&
-	    !ensure_gradient_slot(&gpu_weights->attention_scale_gradient, embedding_dim)) {
+	    !ensure_gradient_slot(&gpu_weights->attention_scale_gradient,
+								  &gpu_weights->attention_scale_gradient_capacity,
+								  embedding_dim, s)) {
 		return false;
 	}
 	if (gpu_weights->feedforward_scale &&
-	    !ensure_gradient_slot(&gpu_weights->feedforward_scale_gradient, embedding_dim)) {
+	    !ensure_gradient_slot(&gpu_weights->feedforward_scale_gradient,
+								  &gpu_weights->feedforward_scale_gradient_capacity,
+								  embedding_dim, s)) {
 		return false;
 	}
 	if (!accumulate_gradients || reset_accumulators) {
@@ -2956,10 +3009,17 @@ extern "C" CUDA_API bool transformer_backward_block(
 	if (use_moe) {
 		const size_t router_elems = embedding_dim * gpu_weights->expert_count;
 		const size_t expert_elems = gpu_weights->expert_count * embedding_dim * ffn_dim;
-		if (!ensure_gradient_slot(&gpu_weights->router_gradient, router_elems) ||
-		    !ensure_gradient_slot(&gpu_weights->expert_gate_gradient, expert_elems) ||
-		    !ensure_gradient_slot(&gpu_weights->expert_up_gradient, expert_elems) ||
-		    !ensure_gradient_slot(&gpu_weights->expert_down_gradient, expert_elems)) {
+		if (!ensure_gradient_slot(&gpu_weights->router_gradient,
+								  &gpu_weights->router_gradient_capacity, router_elems, s) ||
+		    !ensure_gradient_slot(&gpu_weights->expert_gate_gradient,
+								  &gpu_weights->expert_gate_gradient_capacity,
+								  expert_elems, s) ||
+		    !ensure_gradient_slot(&gpu_weights->expert_up_gradient,
+								  &gpu_weights->expert_up_gradient_capacity,
+								  expert_elems, s) ||
+		    !ensure_gradient_slot(&gpu_weights->expert_down_gradient,
+								  &gpu_weights->expert_down_gradient_capacity,
+								  expert_elems, s)) {
 			return false;
 		}
 		if (!accumulate_gradients || reset_accumulators) {

@@ -165,6 +165,30 @@ extern "C" CUDA_API void free_legacy_gpu_weights(GpuWeights* gpu) {
 	gpu->bias_elements = 0;
 }
 
+static void free_transformer_gradient_slots(GpuWeights* gpu) {
+	if (!gpu)
+		return;
+	void** grad_slots[] = {
+		&gpu->query_gradient, &gpu->key_gradient, &gpu->value_gradient, &gpu->output_gradient,
+		&gpu->gate_gradient, &gpu->up_gradient, &gpu->down_gradient,
+		&gpu->attention_scale_gradient, &gpu->feedforward_scale_gradient};
+	for (void** ptr : grad_slots) {
+		if (*ptr) {
+			cudaFree(*ptr);
+			*ptr = nullptr;
+		}
+	}
+	gpu->query_gradient_capacity = 0;
+	gpu->key_gradient_capacity = 0;
+	gpu->value_gradient_capacity = 0;
+	gpu->output_gradient_capacity = 0;
+	gpu->gate_gradient_capacity = 0;
+	gpu->up_gradient_capacity = 0;
+	gpu->down_gradient_capacity = 0;
+	gpu->attention_scale_gradient_capacity = 0;
+	gpu->feedforward_scale_gradient_capacity = 0;
+}
+
 extern "C" CUDA_API void free_gpu_weights(GpuWeights* gpu) {
 	if (!gpu)
 		return;
@@ -182,16 +206,14 @@ extern "C" CUDA_API void free_gpu_weights(GpuWeights* gpu) {
 		&gpu->attention_scale, &gpu->attention_scale_master,
 		&gpu->attention_moment_first, &gpu->attention_moment_second,
 		&gpu->feedforward_scale, &gpu->feedforward_scale_master,
-		&gpu->feedforward_moment_first, &gpu->feedforward_moment_second,
-		&gpu->query_gradient, &gpu->key_gradient, &gpu->value_gradient, &gpu->output_gradient,
-		&gpu->gate_gradient, &gpu->up_gradient, &gpu->down_gradient,
-		&gpu->attention_scale_gradient, &gpu->feedforward_scale_gradient};
+		&gpu->feedforward_moment_first, &gpu->feedforward_moment_second};
 	for (void** ptr : xform_weights) {
 		if (*ptr) {
 			cudaFree(*ptr);
 			*ptr = nullptr;
 		}
 	}
+	free_transformer_gradient_slots(gpu);
 
 	free_expert_weights(gpu);
 
@@ -362,26 +384,35 @@ extern "C" CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb) {
 	gpu_emb->vocab_size = 0;
 	gpu_emb->embedding_dim = 0;
 	gpu_emb->active_vocab_size = 0;
+	gpu_emb->final_scale_gradient_capacity = 0;
 }
 
-extern "C" CUDA_API bool upload_embeddings(const float* h_embeddings, GpuEmbeddings* gpu_emb) {
+extern "C" CUDA_API bool upload_embeddings(const float* h_embeddings, GpuEmbeddings* gpu_emb,
+										   void* stream) {
 	if (!h_embeddings || !gpu_emb || !gpu_emb->d_table_master || !gpu_emb->d_table)
 		return false;
 
 	size_t total_elements = gpu_emb->vocab_size * gpu_emb->embedding_dim;
 	if (total_elements == 0)
 		return true;
-	if (!CUDA_CHECK(cudaMemcpy(gpu_emb->d_table_master, h_embeddings,
-							   total_elements * sizeof(float), cudaMemcpyHostToDevice))) {
+
+	cudaStream_t cuda_stream = static_cast<cudaStream_t>(stream);
+	if (!CUDA_CHECK(cudaMemcpyAsync(gpu_emb->d_table_master, h_embeddings,
+									total_elements * sizeof(float), cudaMemcpyHostToDevice,
+									cuda_stream))) {
 		return false;
 	}
 
 	int threads = 256;
 	int blocks = static_cast<int>((total_elements + threads - 1) / threads);
-	float_to_bf16_array_kernel<<<blocks, threads>>>(
+	cudaGetLastError();
+	float_to_bf16_array_kernel<<<blocks, threads, 0, cuda_stream>>>(
 		static_cast<const float*>(gpu_emb->d_table_master),
 		static_cast<__nv_bfloat16*>(gpu_emb->d_table), total_elements);
-	return CUDA_CHECK(cudaGetLastError());
+	if (!CUDA_CHECK(cudaGetLastError())) {
+		return false;
+	}
+	return CUDA_CHECK(cudaStreamSynchronize(cuda_stream));
 }
 
 extern "C" CUDA_API bool download_embeddings(float* h_embeddings, const GpuEmbeddings* gpu_emb) {
@@ -736,6 +767,7 @@ extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu, size_t hi
 		transformer_layer_count == 0 || transformer_randomizer_seed == 0)
 		return false;
 
+	free_transformer_gradient_slots(gpu);
 	gpu->transformer_dim = hidden_dim;
 	gpu->transformer_ffn = feedforward_network_dimension;
 
@@ -793,6 +825,7 @@ extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu, size_t hi
 				*ptr = nullptr;
 			}
 		}
+		free_transformer_gradient_slots(gpu);
 		gpu->transformer_dim = 0;
 		gpu->transformer_ffn = 0;
 		return false;
@@ -854,4 +887,8 @@ extern "C" CUDA_API void free_expert_weights(GpuWeights* gpu) {
 	}
 	gpu->enable_moe = false;
 	gpu->expert_count = 0;
+	gpu->router_gradient_capacity = 0;
+	gpu->expert_gate_gradient_capacity = 0;
+	gpu->expert_up_gradient_capacity = 0;
+	gpu->expert_down_gradient_capacity = 0;
 }

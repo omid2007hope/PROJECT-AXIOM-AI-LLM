@@ -37,7 +37,8 @@ CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, uint32_t seed
 CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb);
 
 
-CUDA_API bool upload_embeddings(const float* h_embeddings, GpuEmbeddings* gpu_emb);
+CUDA_API bool upload_embeddings(const float* h_embeddings, GpuEmbeddings* gpu_emb,
+				void* stream = nullptr);
 
 CUDA_API bool download_embeddings(float* h_embeddings, const GpuEmbeddings* gpu_emb);
 

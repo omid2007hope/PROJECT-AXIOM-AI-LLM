@@ -88,6 +88,7 @@ struct TestGpuEmbeddings {
 	void* final_moment_first = nullptr;
 	void* final_moment_second = nullptr;
 	void* final_scale_gradient = nullptr;
+	size_t final_scale_gradient_capacity = 0;
 
 	float temperature = 1.0f;
 };
@@ -161,6 +162,15 @@ struct TestGpuWeights {
 	void* down_gradient = nullptr;
 	void* attention_scale_gradient = nullptr;
 	void* feedforward_scale_gradient = nullptr;
+	size_t query_gradient_capacity = 0;
+	size_t key_gradient_capacity = 0;
+	size_t value_gradient_capacity = 0;
+	size_t output_gradient_capacity = 0;
+	size_t gate_gradient_capacity = 0;
+	size_t up_gradient_capacity = 0;
+	size_t down_gradient_capacity = 0;
+	size_t attention_scale_gradient_capacity = 0;
+	size_t feedforward_scale_gradient_capacity = 0;
 
 	bool enable_moe = false;
 	size_t expert_count = 0;
@@ -188,6 +198,10 @@ struct TestGpuWeights {
 	void* expert_gate_gradient = nullptr;
 	void* expert_up_gradient = nullptr;
 	void* expert_down_gradient = nullptr;
+	size_t router_gradient_capacity = 0;
+	size_t expert_gate_gradient_capacity = 0;
+	size_t expert_up_gradient_capacity = 0;
+	size_t expert_down_gradient_capacity = 0;
 };
 
 struct TestGpuActivations {
@@ -540,6 +554,7 @@ static TestGpuEmbeddings make_test_gpu_embeddings() {
 	e.final_moment_first = test_alloc_zero(test_embedding_dim * sizeof(float));
 	e.final_moment_second = test_alloc_zero(test_embedding_dim * sizeof(float));
 	e.final_scale_gradient = test_alloc_zero(test_embedding_dim * sizeof(float));
+	e.final_scale_gradient_capacity = test_embedding_dim;
 	e.temperature = 1.0f;
 	return e;
 }

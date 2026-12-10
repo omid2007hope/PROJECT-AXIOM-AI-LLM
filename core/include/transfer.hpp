@@ -31,7 +31,8 @@ public:
 
 	// Method to move embeddings to GPU
 	static bool upload_embeddings(const std::vector<float>& host_embeddings,
-				      GpuEmbeddings& gpu_embeddings);
+				      GpuEmbeddings& gpu_embeddings,
+				      void* stream = nullptr);
 
 	// Method to copy the trained weights back into host_weights / host_bias
 	static bool download_weights(std::vector<float>& host_weights,

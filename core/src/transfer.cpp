@@ -44,8 +44,9 @@ bool Transfer::upload_weights(const std::vector<float>& host_weights,
 }
 
 bool Transfer::upload_embeddings(const std::vector<float>& host_embeddings,
-				 GpuEmbeddings& gpu_embeddings) {
-	return ::upload_embeddings(host_embeddings.data(), &gpu_embeddings);
+				 GpuEmbeddings& gpu_embeddings,
+				 void* stream) {
+	return ::upload_embeddings(host_embeddings.data(), &gpu_embeddings, stream);
 }
 
 // **********

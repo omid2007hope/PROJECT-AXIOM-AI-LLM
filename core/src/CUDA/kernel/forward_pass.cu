@@ -390,27 +390,15 @@ extern "C" CUDA_API void launch_gather_embeddings_batched(const uint32_t* d_toke
 		vocab_size);
 }
 
-__global__ static void cutlass_gemm_bf16_kernel(int M,
-						int N,
-						int K,
-						const __nv_bfloat16* __restrict__ X,
-						const __nv_bfloat16* __restrict__ W,
-						const __nv_bfloat16* __restrict__ B,
-						__nv_bfloat16* __restrict__ Y) {
-	int warp_id = threadIdx.x >> 5;
-	int lane = threadIdx.x & 31;
-	size_t total = static_cast<size_t>(M) * N;
-	size_t idx = static_cast<size_t>(blockIdx.x) * 4 + warp_id;
-
-	if (idx < total) {
-		size_t row = idx / N;
-		size_t col = idx % N;
-
-		const __nv_bfloat16* w_row = W + col * K;
-		const __nv_bfloat16* x_row = X + row * K;
-
-		float sum = 0.0f;
-		int k_vec_end = (K >> 8) << 8;
+template <bool Vectorize>
+__device__ __forceinline__ float warp_dot_bf16(const __nv_bfloat16* __restrict__ x_row,
+					       const __nv_bfloat16* __restrict__ w_row,
+					       int len,
+					       int lane) {
+	float sum = 0.0f;
+	int k_vec_end = 0;
+	if constexpr (Vectorize) {
+		k_vec_end = (len >> 8) << 8;
 		for (int base_k = 0; base_k < k_vec_end; base_k += 256) {
 			int cur_k = base_k + (lane << 3);
 			uint4 x4 = *reinterpret_cast<const uint4*>(x_row + cur_k);
@@ -436,20 +424,44 @@ __global__ static void cutlass_gemm_bf16_kernel(int M,
 				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&w4.w));
 			sum += f_x3.x * f_w3.x + f_x3.y * f_w3.y;
 		}
-		for (int cur_k = k_vec_end + lane; cur_k < K; cur_k += 32) {
-			sum += __bfloat162float(x_row[cur_k]) * __bfloat162float(w_row[cur_k]);
-		}
+	}
+	for (int cur_k = k_vec_end + lane; cur_k < len; cur_k += 32) {
+		sum += __bfloat162float(x_row[cur_k]) * __bfloat162float(w_row[cur_k]);
+	}
 
 #pragma unroll
-		for (int offset = 16; offset > 0; offset >>= 1) {
-			sum += __shfl_down_sync(0xffffffff, sum, offset);
-		}
+	for (int offset = 16; offset > 0; offset >>= 1) {
+		sum += __shfl_down_sync(0xffffffff, sum, offset);
+	}
+	return sum;
+}
+
+template <bool Vectorize>
+__global__ static void cutlass_gemm_bf16_kernel(int M,
+						int N,
+						int K,
+						const __nv_bfloat16* __restrict__ X,
+						const __nv_bfloat16* __restrict__ W,
+						const __nv_bfloat16* __restrict__ B,
+						__nv_bfloat16* __restrict__ Y) {
+	int warp_id = threadIdx.x >> 5;
+	int lane = threadIdx.x & 31;
+	size_t total = static_cast<size_t>(M) * static_cast<size_t>(N);
+	size_t idx = static_cast<size_t>(blockIdx.x) * 4 + warp_id;
+
+	if (idx < total) {
+		size_t row = idx / static_cast<size_t>(N);
+		size_t col = idx % static_cast<size_t>(N);
+
+		const __nv_bfloat16* w_row = W + col * static_cast<size_t>(K);
+		const __nv_bfloat16* x_row = X + row * static_cast<size_t>(K);
+		float sum = warp_dot_bf16<Vectorize>(x_row, w_row, K, lane);
 
 		if (lane == 0) {
 			if (B) {
 				sum += __bfloat162float(B[col]);
 			}
-			Y[static_cast<size_t>(row) * N + col] = __float2bfloat16(sum);
+			Y[row * static_cast<size_t>(N) + col] = __float2bfloat16(sum);
 		}
 	}
 }
@@ -462,20 +474,39 @@ extern "C" CUDA_API void launch_cutlass_gemm_bf16(int M,
 						  const void* d_b,
 						  void* d_y,
 						  void* stream) {
-	size_t total = static_cast<size_t>(M) * N;
-	int blocks = static_cast<int>((total + 3) / 4);
+	if (M <= 0 || N <= 0 || K <= 0 || !d_x || !d_w || !d_y) {
+		return;
+	}
+	const bool aligned_16 =
+		(((reinterpret_cast<uintptr_t>(d_x) | reinterpret_cast<uintptr_t>(d_w)) & 15U) ==
+		 0U) &&
+		((K & 7) == 0);
+	size_t total = static_cast<size_t>(M) * static_cast<size_t>(N);
+	int blocks = static_cast<int>((total + 3U) / 4U);
 	dim3 block(128, 1);
 	dim3 grid(blocks, 1);
-	cutlass_gemm_bf16_kernel<<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
-		M,
-		N,
-		K,
-		static_cast<const __nv_bfloat16*>(d_x),
-		static_cast<const __nv_bfloat16*>(d_w),
-		static_cast<const __nv_bfloat16*>(d_b),
-		static_cast<__nv_bfloat16*>(d_y));
+	if (aligned_16) {
+		cutlass_gemm_bf16_kernel<true><<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
+			M,
+			N,
+			K,
+			static_cast<const __nv_bfloat16*>(d_x),
+			static_cast<const __nv_bfloat16*>(d_w),
+			static_cast<const __nv_bfloat16*>(d_b),
+			static_cast<__nv_bfloat16*>(d_y));
+	} else {
+		cutlass_gemm_bf16_kernel<false><<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
+			M,
+			N,
+			K,
+			static_cast<const __nv_bfloat16*>(d_x),
+			static_cast<const __nv_bfloat16*>(d_w),
+			static_cast<const __nv_bfloat16*>(d_b),
+			static_cast<__nv_bfloat16*>(d_y));
+	}
 }
 
+template <bool Vectorize>
 __global__ static void tied_logits_bf16_kernel(const __nv_bfloat16* __restrict__ X,
 					       const __nv_bfloat16* __restrict__ W,
 					       float* __restrict__ out_logits,
@@ -484,54 +515,19 @@ __global__ static void tied_logits_bf16_kernel(const __nv_bfloat16* __restrict__
 					       int hidden_dim) {
 	int warp_id = threadIdx.x >> 5;
 	int lane = threadIdx.x & 31;
-	size_t total = static_cast<size_t>(M) * vocab_size;
+	size_t total = static_cast<size_t>(M) * static_cast<size_t>(vocab_size);
 	size_t idx = static_cast<size_t>(blockIdx.x) * 4 + warp_id;
 
 	if (idx < total) {
-		size_t m = idx / vocab_size;
-		size_t v = idx % vocab_size;
+		size_t m = idx / static_cast<size_t>(vocab_size);
+		size_t v = idx % static_cast<size_t>(vocab_size);
 
-		const __nv_bfloat16* w_row = W + v * hidden_dim;
-		const __nv_bfloat16* x_row = X + m * hidden_dim;
-
-		float sum = 0.0f;
-		int k_vec_end = (hidden_dim >> 8) << 8;
-		for (int base_k = 0; base_k < k_vec_end; base_k += 256) {
-			int cur_k = base_k + (lane << 3);
-			uint4 x4 = *reinterpret_cast<const uint4*>(x_row + cur_k);
-			uint4 w4 = *reinterpret_cast<const uint4*>(w_row + cur_k);
-			float2 f_x0 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&x4.x));
-			float2 f_w0 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&w4.x));
-			sum += f_x0.x * f_w0.x + f_x0.y * f_w0.y;
-			float2 f_x1 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&x4.y));
-			float2 f_w1 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&w4.y));
-			sum += f_x1.x * f_w1.x + f_x1.y * f_w1.y;
-			float2 f_x2 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&x4.z));
-			float2 f_w2 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&w4.z));
-			sum += f_x2.x * f_w2.x + f_x2.y * f_w2.y;
-			float2 f_x3 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&x4.w));
-			float2 f_w3 =
-				__bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&w4.w));
-			sum += f_x3.x * f_w3.x + f_x3.y * f_w3.y;
-		}
-		for (int cur_k = k_vec_end + lane; cur_k < hidden_dim; cur_k += 32) {
-			sum += __bfloat162float(x_row[cur_k]) * __bfloat162float(w_row[cur_k]);
-		}
-
-#pragma unroll
-		for (int offset = 16; offset > 0; offset >>= 1) {
-			sum += __shfl_down_sync(0xffffffff, sum, offset);
-		}
+		const __nv_bfloat16* w_row = W + v * static_cast<size_t>(hidden_dim);
+		const __nv_bfloat16* x_row = X + m * static_cast<size_t>(hidden_dim);
+		float sum = warp_dot_bf16<Vectorize>(x_row, w_row, hidden_dim, lane);
 
 		if (lane == 0) {
-			out_logits[static_cast<size_t>(m) * vocab_size + v] = sum;
+			out_logits[m * static_cast<size_t>(vocab_size) + v] = sum;
 		}
 	}
 }
@@ -543,17 +539,36 @@ extern "C" CUDA_API void launch_tied_logits_bf16(const void* d_normed_x,
 						 int vocab_size,
 						 int hidden_dim,
 						 void* stream) {
-	size_t total = static_cast<size_t>(M) * vocab_size;
-	int blocks = static_cast<int>((total + 3) / 4);
+	if (M <= 0 || vocab_size <= 0 || hidden_dim <= 0 || !d_normed_x || !d_lm_head_weight ||
+	    !d_out_logits) {
+		return;
+	}
+	const bool aligned_16 =
+		(((reinterpret_cast<uintptr_t>(d_normed_x) |
+		   reinterpret_cast<uintptr_t>(d_lm_head_weight)) &
+		  15U) == 0U) &&
+		((hidden_dim & 7) == 0);
+	size_t total = static_cast<size_t>(M) * static_cast<size_t>(vocab_size);
+	int blocks = static_cast<int>((total + 3U) / 4U);
 	dim3 block(128, 1);
 	dim3 grid(blocks, 1);
-	tied_logits_bf16_kernel<<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
-		static_cast<const __nv_bfloat16*>(d_normed_x),
-		static_cast<const __nv_bfloat16*>(d_lm_head_weight),
-		d_out_logits,
-		M,
-		vocab_size,
-		hidden_dim);
+	if (aligned_16) {
+		tied_logits_bf16_kernel<true><<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
+			static_cast<const __nv_bfloat16*>(d_normed_x),
+			static_cast<const __nv_bfloat16*>(d_lm_head_weight),
+			d_out_logits,
+			M,
+			vocab_size,
+			hidden_dim);
+	} else {
+		tied_logits_bf16_kernel<false><<<grid, block, 0, static_cast<cudaStream_t>(stream)>>>(
+			static_cast<const __nv_bfloat16*>(d_normed_x),
+			static_cast<const __nv_bfloat16*>(d_lm_head_weight),
+			d_out_logits,
+			M,
+			vocab_size,
+			hidden_dim);
+	}
 }
 
 // Milestone 3: RMSNorm Forward Kernel (per-token normalization across S blocks)
@@ -757,7 +772,14 @@ __global__ static void softmax_argmax_kernel(float* __restrict__ logits_and_prob
 
 	float sum_exp = 0.0f;
 	for (size_t i = start_idx + threadIdx.x; i < n; i += blockDim.x) {
-		float exp_val = expf(fmaxf(-50.0f, fminf(50.0f, logits_and_probs[i] - global_max)));
+		float val = logits_and_probs[i];
+		float exp_val = 0.0f;
+		if (isfinite(val)) {
+			float diff = val - global_max;
+			if (isfinite(diff)) {
+				exp_val = expf(fmaxf(-50.0f, fminf(50.0f, diff)));
+			}
+		}
 		logits_and_probs[i] = exp_val;
 		sum_exp += exp_val;
 	}

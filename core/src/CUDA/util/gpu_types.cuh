@@ -85,6 +85,7 @@ extern "C"
 		void* final_moment_first = nullptr;   // device ptr to float (embedding_dim)
 		void* final_moment_second = nullptr;  // device ptr to float (embedding_dim)
 		void* final_scale_gradient = nullptr; // device ptr to float (embedding_dim)
+		size_t final_scale_gradient_capacity = 0;
 
 		float temperature = axiom::EMBEDDING_TEMP_FALLBACK;
 	};
@@ -172,6 +173,15 @@ extern "C"
 		void* down_gradient = nullptr;
 		void* attention_scale_gradient = nullptr;
 		void* feedforward_scale_gradient = nullptr;
+		size_t query_gradient_capacity = 0;
+		size_t key_gradient_capacity = 0;
+		size_t value_gradient_capacity = 0;
+		size_t output_gradient_capacity = 0;
+		size_t gate_gradient_capacity = 0;
+		size_t up_gradient_capacity = 0;
+		size_t down_gradient_capacity = 0;
+		size_t attention_scale_gradient_capacity = 0;
+		size_t feedforward_scale_gradient_capacity = 0;
 
 		// Phase 6: Sparse Mixture of Experts (MoE) Weights
 		bool enable_moe = false;
@@ -203,6 +213,10 @@ extern "C"
 		void* expert_gate_gradient = nullptr;
 		void* expert_up_gradient = nullptr;
 		void* expert_down_gradient = nullptr;
+		size_t router_gradient_capacity = 0;
+		size_t expert_gate_gradient_capacity = 0;
+		size_t expert_up_gradient_capacity = 0;
+		size_t expert_down_gradient_capacity = 0;
 	};
 
 	// Layout of the d_loss telemetry block (floats, summed over the steps since the
