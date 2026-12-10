@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <mutex>
 #include <random>
 #include <unordered_set>
 
@@ -231,6 +232,8 @@ bool AI::generate(const std::string& prompt,
                   const SamplingConfig& config,
                   std::function<void(const std::string&)> token_callback)
 {
+	std::lock_guard<std::mutex> inference_lock(inference_mutex_);
+
 	struct TemperatureGuard
 	{
 		float& target;
@@ -583,8 +586,12 @@ bool AI::generate(const std::string& prompt,
 			}
 
 			history.push_back(token_id);
-			if (step + 1 < max_new_tokens && current_pos < max_cache_len)
+			if (step + 1 < max_new_tokens)
 			{
+				if (current_pos >= max_cache_len)
+				{
+					break;
+				}
 				if (!step_trained_transformer(token_id, current_pos, &logits))
 				{
 					return false;
