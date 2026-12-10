@@ -148,7 +148,7 @@ struct Config
 	static constexpr int default_graph_benchmark_iterations = 100;
 
 	// Temperature
-	static constexpr float default_temperature = axiom::EMBEDDING_TEMP;
+	static constexpr float default_temperature = axiom::SAMPLING_TEMPERATURE;
 	static constexpr float default_gpu_embedding_temperature = axiom::EMBEDDING_TEMP_FALLBACK;
 	static constexpr float fallback_gpu_embedding_temperature = axiom::EMBEDDING_TEMP_FALLBACK;
 
