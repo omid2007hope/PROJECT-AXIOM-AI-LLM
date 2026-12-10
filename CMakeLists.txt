@@ -4,26 +4,45 @@ project(Axiom LANGUAGES CXX CUDA)
 # ==============================================================================
 # MANDATORY LICENSE ACCEPTANCE GATE (CLICKWRAP / COMMAND-WRAP ASSENT)
 # ==============================================================================
-option(AXIOM_ACCEPT_LICENSE "Affirmative acceptance of the Project Axiom Proprietary Source-Available License in ./LICENSE" OFF)
+set(AXIOM_LICENSE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+set(AXIOM_LICENSE_SHA256 "a30adadc96d6da33fa0b16f2040100e4d7ab3d8a09bcfb06f8999c5f3144a6bf")
+set(AXIOM_LICENSE_URL "https://github.com/omid2007hope/PROJECT-AXIOM-AI-LLM/blob/main/LICENSE")
+
+if(NOT EXISTS "${AXIOM_LICENSE_FILE}")
+    message(FATAL_ERROR "[LEGAL] Missing ./LICENSE file at: ${AXIOM_LICENSE_FILE}")
+endif()
+
+file(SHA256 "${AXIOM_LICENSE_FILE}" AXIOM_ACTUAL_SHA256)
+if(NOT AXIOM_ACTUAL_SHA256 STREQUAL AXIOM_LICENSE_SHA256)
+    message(FATAL_ERROR
+        "[LEGAL] ./LICENSE SHA-256 mismatch!\n"
+        "  Expected: ${AXIOM_LICENSE_SHA256}\n"
+        "  Actual:   ${AXIOM_ACTUAL_SHA256}\n"
+        "  Restore the unmodified License v2.0 from: ${AXIOM_LICENSE_URL}"
+    )
+endif()
+
+option(AXIOM_ACCEPT_LICENSE "Affirmative acceptance of the Project Axiom Proprietary Source-Available License v2.0" OFF)
 
 if(NOT AXIOM_ACCEPT_LICENSE)
     message(FATAL_ERROR
         "\n"
         "==============================================================================\n"
-        "  PROPRIETARY LICENSE ACCEPTANCE REQUIRED (NOT OPEN SOURCE)\n"
+        "  PROPRIETARY LICENSE v2.0 ACCEPTANCE REQUIRED (NOT OPEN SOURCE)\n"
         "==============================================================================\n"
         "  Project Axiom is proprietary, source-available software owned exclusively\n"
-        "  by Omid Teimory. All Rights Reserved.\n\n"
-        "  By compiling or building this software, you enter into a binding legal\n"
-        "  agreement governed by the terms in the root ./LICENSE file.\n"
-        "  Copying snippets, modifying, redistributing, commercial/SaaS use, and\n"
-        "  AI/LLM training are strictly prohibited.\n\n"
-        "  To affirmatively accept the terms of ./LICENSE and unlock compilation,\n"
-        "  re-run CMake with the explicit assent flag:\n\n"
+        "  by Omid Teimory (All Rights Reserved; LicenseRef-Axiom-Proprietary-2.0).\n\n"
+        "  - Personal, non-commercial, internal evaluation only; no commercial/SaaS,\n"
+        "    redistribution, modification, snippet copying, or AI/TDM training.\n"
+        "  - Austrian law governs; exclusive B2B forum: Handelsgericht Wien.\n"
+        "  - Durable local copy: ${AXIOM_LICENSE_FILE}\n"
+        "  - Direct license URL: ${AXIOM_LICENSE_URL}\n\n"
+        "  To review, retain, and affirmatively accept License v2.0, re-run CMake:\n"
         "      cmake -B build -DAXIOM_ACCEPT_LICENSE=ON\n"
         "==============================================================================\n"
     )
 else()
-    message(STATUS "[LEGAL] Licensee has affirmatively accepted the Project Axiom Proprietary Source-Available License (./LICENSE).")
+    message(STATUS "[LEGAL] Licensee accepted Project Axiom License v2.0 (${AXIOM_LICENSE_FILE} | ${AXIOM_LICENSE_URL}).")
+    message(STATUS "[LEGAL] Scope: Personal non-commercial evaluation only; B2B forum: Handelsgericht Wien (SHA-256 verified).")
 endif()
 

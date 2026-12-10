@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Axiom-Proprietary
+// SPDX-License-Identifier: LicenseRef-Axiom-Proprietary-2.0
 /*
  * Copyright (c) 2026 Omid Teimory. All Rights Reserved.
  *
@@ -8,7 +8,7 @@
  * Copying snippets, modifying, creating derivative works, redistributing,
  * commercial/SaaS use, and AI/ML training (reserved under EU Directive
  * 2019/790 Art. 4(3) and § 42h(6) Austrian UrhG) are strictly prohibited.
- * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90c UrhG.
+ * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
 #ifndef INCLUDE_CONFIG_HPP
@@ -16,8 +16,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <ios>
 #include <ostream>
+#include <string>
 
 #include "shared_params.h"
 
@@ -159,14 +161,35 @@ struct Config
 	static constexpr size_t transformer_weight_layers = axiom::TRANSFORMER_LAYER_COUNT;
 
 	// Folder layout & files
+
+	// Core path
+	static std::string find_core_path(
+	    std::filesystem::path start_path = std::filesystem::current_path())
+	{
+		std::filesystem::path current = std::filesystem::weakly_canonical(start_path);
+
+		while (!current.empty() && current != current.root_path())
+		{
+			if (current.filename() == "core")
+			{
+				return current.string();
+			}
+			current = current.parent_path();
+		}
+
+		return {};
+	}
+
 	static constexpr const char* database_folder = "database";
 	static constexpr const char* models_folder = "models";
 	static constexpr const char* training_folder = "training";
+	static constexpr const char* JSON_folder = "JSON";
 	static constexpr const char* archive_folder = "archive";
 	static constexpr const char* embedded_file = "embedded_data.bin";
 	static constexpr const char* asset_folder = "asset_sample";
 	static constexpr const char* weights_file = "weights.axiom";
 	static constexpr const char* vocab_file = "vocab.axiom";
+	static constexpr const char* vocab_file_JSON = "vocab.json";
 	static constexpr const char* llm_weights_file = "axiom.axiom";
 	static constexpr const char* llm_weights_3b_file = "axiom3b.axiom";
 	static constexpr const char* llm_vocab_file = "axiom_vocab.axiom";
@@ -249,14 +272,18 @@ constexpr uint32_t default_transformer_randomizer_seed = axiom::TRANSFORMER_RAND
 constexpr size_t default_transformer_layer_count = axiom::TRANSFORMER_LAYER_COUNT;
 
 // Folder layout
+const std::string core_path = Config::find_core_path();
+
 constexpr const char* database_folder = Config::database_folder;
 constexpr const char* models_folder = Config::models_folder;
 constexpr const char* training_folder = Config::training_folder;
+constexpr const char* JSON_folder = Config::JSON_folder;
 constexpr const char* archive_folder = Config::archive_folder;
 constexpr const char* embedded_file = Config::embedded_file;
 constexpr const char* asset_folder = Config::asset_folder;
 constexpr const char* weights_file = Config::weights_file;
 constexpr const char* vocab_file = Config::vocab_file;
+constexpr const char* vocab_file_JSON = Config::vocab_file_JSON;
 constexpr const char* llm_weights_file = Config::llm_weights_file;
 constexpr const char* llm_weights_3b_file = Config::llm_weights_3b_file;
 constexpr const char* llm_vocab_file = Config::llm_vocab_file;

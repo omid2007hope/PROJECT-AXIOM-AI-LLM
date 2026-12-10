@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Axiom-Proprietary
+// SPDX-License-Identifier: LicenseRef-Axiom-Proprietary-2.0
 /*
  * Copyright (c) 2026 Omid Teimory. All Rights Reserved.
  *
@@ -8,7 +8,7 @@
  * Copying snippets, modifying, creating derivative works, redistributing,
  * commercial/SaaS use, and AI/ML training (reserved under EU Directive
  * 2019/790 Art. 4(3) and § 42h(6) Austrian UrhG) are strictly prohibited.
- * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90c UrhG.
+ * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
 // =============================================================================
@@ -780,7 +780,8 @@ void run_chat_engine(AI& ai,
 			}
 			else
 			{
-				std::cout << "\033[31m[!] Invalid temperature value (expected 0.0 to 5.0).\033[0m\n";
+				std::cout
+				    << "\033[31m[!] Invalid temperature value (expected 0.0 to 5.0).\033[0m\n";
 			}
 			continue;
 		}
@@ -2433,10 +2434,22 @@ bool execute_training_session(AI& ai,
 	ai.accumulation_micro_step = 0;
 
 	ai.vocabulary_checksum = compute_vocabulary_checksum(input);
+
+	// Here
+	//
+
 	if (!resuming_checkpoint && !parser.save_vocabulary(vocab_path, input))
 	{
 		std::cerr << "[!] Failed to persist vocabulary to " << vocab_path.string() << "\n";
 		portion.free_pinned();
+		return false;
+	}
+
+	if (!parser.save_vocabulary_JSON(config::vocab_file_JSON, config::JSON_folder))
+	{
+		std::cerr << "[!] Failed to save vocabulary JSON at " << config::JSON_folder.string()
+		          << "\n";
+
 		return false;
 	}
 
