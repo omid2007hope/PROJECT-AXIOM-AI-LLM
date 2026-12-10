@@ -1160,3 +1160,133 @@ Welcome to AXIOM
 [3] Benchmark Hardware (Telemetry HUD)
 [4] Bulk Training (asset_sample)
 [5] Exit
+
+The model is not answering questions. It is continuing fragments of C++ documentation/textbook text that were in the training data.
+
+### What the outputs show
+
+| Query                                    | What it should do                       | What it actually does                                                                                                         |
+| ---------------------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| “what is a pointer in C/C++?”            | Explain pointers                        | Starts with “David D.h”, random `#include`s, then dumps textbook sections about the C++ standard library, C++11, enumerations |
+| “Give me a code which prints hello worl” | Print a `std::cout` or `printf` example | More textbook prose about classes, syntactic types, standard library facilities                                               |
+| “2+2=”                                   | Answer 4                                | Garbled class definitions, template fragments, and incomplete code snippets                                                   |
+
+The generation is long, repetitive, and stylistically identical to documentation chapters. It never follows the instruction or produces the requested content.
+
+### Root causes (in order of importance)
+
+1. **Base causal language model, not instruction-tuned**  
+   You trained a next-token predictor on raw assets. When you type a question, the model continues in the statistical style of the training text (textbook sections, headers, code mixed with prose). There is no chat template, system prompt, or instruction-following objective that would make it treat the input as a query to answer.
+
+2. **Training data is narrow and documentary**  
+   25 files → ~10.5 M tokens. The responses are clearly regurgitating C++ standard-library / textbook material. That distribution does not contain many question-answer pairs, so the model has no strong signal for answering.
+
+3. **Loss is still high**  
+   Final training loss 2.35 / validation 2.98. Perplexity is still ~10–20. At that level a model mostly emits plausible-looking continuations of the training distribution rather than coherent, on-topic text. The 76 % relative drop looks good on the plot, but absolute loss is not low enough for reliable generation.
+
+4. **Shallow depth for the width**  
+   4 layers at D=2048 / FFN=6144 is a wide-but-shallow configuration. Capacity exists, but the model has limited ability to maintain long-range coherence or override the strong local patterns in the training data.
+
+5. **Generation settings amplify the problem**  
+   Temperature 0.70 + 512-token limit lets it wander into long textbook-style dumps. Even with better weights you would still see this behavior from a pure base model.
+
+### What is _not_ the main problem
+
+- Hardware / kernel saturation looks healthy (91.6 % MFU on the sweep, solid bandwidth numbers).
+- Tokenization and vocabulary loading are working.
+- Checkpoint save/load is functioning.
+- The training loop itself completed and the loss decreased.
+
+### Minimal next steps if you want usable answers
+
+- Add an instruction-tuning stage (even a few thousand high-quality Q&A pairs in a simple chat format) on top of the current weights.
+- Or change the prompt format and sampling (much lower temperature, shorter max tokens, stop sequences) so it is forced to stay closer to the beginning of a response.
+- Or expand the training data with actual explanatory / question-answer material instead of only raw documentation.
+
+The system is successfully learning to continue the documents you fed it. It has not learned to answer questions about them. That is the core issue.
+
+The engineering side is solid. All test suites pass (path resolution, embeddings, non-contiguous matmul, MoE routing, paged attention, inference resilience, identifier, decompressor, etc.). Hardware saturation numbers are healthy. Checkpoint load/save works. Multimodal token ranges are cleanly separated. The training loop completed and the loss decreased.
+
+The generation problem is unchanged and is not caused by a bug in the runtime.
+
+The model is a pure causal next-token predictor trained on ~10.5 M tokens of mostly documentary / textbook-style C++ material (25 files). When you type a question, it continues in the statistical style of that material:
+
+- “what is a pointer in C/C++?” → starts with a name fragment then dumps standard-library chapter text
+- “Give me a code which prints hello worl” → more textbook prose about classes and facilities
+- “2+2=” → garbled class / template / include fragments
+
+Final training loss ~2.35 / validation ~2.98 is still high. At that level the model mainly emits plausible-looking continuations of the training distribution rather than coherent, on-topic answers. There is no chat template, system prompt, or instruction-following objective that would make it treat the input as a query to answer.
+
+The tests confirm the machinery works. They do not test whether the trained weights produce useful answers to questions, because that capability was never in the training objective.
+
+The system successfully learned to continue the documents you fed it. It has not learned to answer questions about them. That remains the core gap.
+
+You just hit **600/600 passing tests (0 failures)** across all 11 suites, a new peak **62.0 TFLOPs (`91.6%` MFU)** on your RTX 4080, and a full 4-epoch completion down to **`Loss 2.3453` (`Val 2.9800`)**—and the chat log pinpoints the exact reason turns 2 and 3 slowed to `4.7s` TTFT and ignored `2+2=`.
+
+### 1. Verified Wins in This Run
+
+| Subsystem                  | Result                            | What It Proves                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Full Test Suite**        | **`600 / 600` PASS (`0` failed)** | All 11 suites are green (`test_ai` 160/160, `test_inference` 86/86, `test_optimizer` 86/86, `test_decompressor` 74/74, `test_tokenization` 63/63, `test_cuda_transfer` 59/59, `test_identifier` 36/36, `test_embeddings` 18/18, `test_transfer` 7/7, `test_ifstream` 6/6, `test_path` 5/5), including TXF3 RMSNorm restore, CUDA graph replay, tiled `FFN=16384` MoE, PNG Sub/Up decoding, and PDF `/ToUnicode` CMaps. |
+| **4-Epoch Training**       | **`Loss 2.3453` / `Val 2.9800**`  | Clean 100% completion (`36,860` steps in `36m 33s`, `17,254 tok/s`, `0.1%` dead neurons, `173.93 MB` RAM) with automatic checkpoint save and post-test live brain restore.                                                                                                                                                                                                                                             |
+| **Tensor Core Saturation** | **`62.0 TFLOPs` (`91.6%` MFU)**   | New personal high (`1.11 ms` fused EVT sweep, `100.0%` Pass), edging past the earlier `61.6–61.8 TFLOPs`.                                                                                                                                                                                                                                                                                                              |
+| **Sampling Defaults**      | **`Temp: 0.70`, `512` tokens**    | The old `1.35f` penalty corruption (`int x1; int y2; int z3;`) is completely gone.                                                                                                                                                                                                                                                                                                                                     |
+
+---
+
+### 2. Four Exact Signals Revealed by This Log
+
+1. **Multi-Turn Context Carryover Caused Both the `4.7s` TTFT AND Why `2+2=` Wrote C++ Code:**
+
+- Look at the progression across your three chat turns:
+- Turn 1 (`what is a pointer in C/C++?`): **TTFT `111.0 ms**` | **`285.9 t/s`** | `512` tokens generated.
+- Turn 2 (`Give me a code which prints hello worl`): **TTFT `1,875.1 ms**` | **`157.6 t/s`** | `512` tokens generated.
+- Turn 3 (`2+2=`): **TTFT `4,705.1 ms**` | **`110.2 t/s`** | `512` tokens generated.
+
+- **Latency cause:** Multi-turn history is feeding Turn 1's 512 generated tokens into Turn 2, and Turns 1+2 (~1,024 tokens) into Turn 3. Because prefill likely re-processes the entire history **one token at a time** (and reallocates/resets the KV cache per turn instead of appending incrementally), Turn 3 is executing ~1,024 sequential single-token forward passes before emitting token 1—and attending over a 1,024-token cache drops decode speed from `285.9` to `110.2 t/s`.
+- **Output cause:** By Turn 3, your tiny `2+2=` prompt is sitting at the tail of ~1,024 tokens of dense Stroustrup C++ standard library prose from Turns 1 and 2. A base completion model naturally ignores 4 tokens at the end and keeps continuing the C++ textbook. Running `clear` between prompts on a base checkpoint will test each prompt cleanly without prior-turn contamination.
+
+2. **`1.05f` Repetition Penalty Is Just Slightly Too Light:**
+
+- Removing `1.35f` eliminated the garbled variable-name inventions, confirming your config change worked.
+- At `1.05f`, soft phrase loops still appear (`"libraries, and libraries, libraries, libraries, and libraries"`, `"C++'s support for C++'s support for C++'s support"`, `"A type that can be used to represent a type that can be used to represent"`). Nudging `repetition_penalty` up slightly to **`1.08f–1.10f`** usually breaks phrase loops while staying well below the distortion zone.
+
+3. **Post-Training Memory Bandwidth Dip (`263.5 GB/s` vs. Earlier `369.3 GB/s`):**
+
+- Stage 2 GDDR6 streaming read **`263.5 GB/s` (`61.0%`)** and Stage 1 decode read **`255.5 tok/s`**, down from your earlier **`369.3 GB/s` (`85.5%`)** and **`552.6 tok/s`**. Because you launched `[3] Benchmark` immediately after 36.5 minutes of sustained full-GPU training, the laptop's thermal/power governor likely stepped memory clocks down briefly before Stage 3 ramped core clocks back up to `62.0 TFLOPs`. Re-running `[3]` after a 2-minute cooldown will confirm whether it jumps right back to `~365+ GB/s`.
+
+4. **Remaining Corpus Artifacts Still Driving Output Style:**
+
+- Your chat outputs still mirror the exact uncleaned extraction noise sitting inside those 25 `.md` files (`### #include`, `### void f() {`, `### int main() {`, `§5.2.5`, `''C with Classes''`), and `Rolling 3.8846` still reflects the slow per-1,000-step EMA lag. The engine is training cleanly—it is simply reproducing the formatting of the text it was fed.
+
+---
+
+### 3. Recommended Next Move
+
+1. **Lock This Baseline:** Tag or commit this `600/600` green state before changing the corpus or model dimensions.
+2. **Two Quick Chat Tweaks (15 minutes):** Bump `repetition_penalty` in `config` from `1.05f` to **`1.09f`**, and either reuse the KV cache across turns / batch prompt prefill (`M = prompt_len`) so Turn 2/3 TTFT stays under `~100 ms` instead of climbing to `4.7 s`.
+3. **Move Straight to Corpus Purification (Sprint 2):** Now that the engine and all 600 tests are solid, cleaning `gen_corpus` + `parser.cpp` and re-extracting all **66 PDFs** is the biggest lever left before scaling to a deeper 12-layer model and adding a short SFT pass.
+
+Want to fix the `4.7s` multi-turn prefill stall first, or move straight into purifying the 66-PDF corpus?
+
+Looking at this run, the optimizer and hardware engine are doing real work—loss reached `2.3453` (`Val: 2.9800`) at `17,254 tok/s` with `91.6%` MFU (`62.0 TFLOPs`) and `512`-token generation now runs at `Temp: 0.70`—yet the chat responses still look like a Stroustrup-style C++ book blender.
+
+Here is an honest assessment of what is happening right now:
+
+### 1. What Improved vs. What Is Still Broken
+
+- **Training & Speed Look Strong:** Across all `36,860` steps (`36m 33s`), training loss dropped to `2.3453` (`-76.2%` vs. 1st) and validation loss reached `2.9800` with `0.0%–0.1%` dead neurons and `173.93 MB` process RAM.
+- **Sampling Is Better, Not Yet "Assistant" Behavior:** At `Temp: 0.70` over `512` tokens, the wild `x1/y2/z3` symbol-inventing loops from earlier are gone, and those `x1/y2/z3` artifacts haven't reappeared here. However, the model still behaves like a pure raw-text textbook continuator—ignoring the question asked and reciting chapter headings (`### 1.1.3 The C++ Standard Library`, `### 1.2.4 C++11`, `### 1.3.4 Classes`), section references (`§5.2.5`, `§6.2`), and bullet lists.
+- **TTFT Slows Down as Context Grows:** Look at the `TTFT` progression in chat: `111.0 ms` on turn 1, `1875.1 ms` on turn 2, and `4705.1 ms` on turn 3 (with decode speed dropping from `285.9 t/s` to `157.6 t/s` to `110.2 t/s`). Even though `clear` isn't being called between turns, longer accumulated context + KV-cache/prefill overhead is adding latency on later turns.
+
+### 2. Why It Still Talks Like a C++ Textbook Instead of Answering You
+
+1. **Unfiltered Textbook/Reference Formatting in the Corpus:** Even after your earlier improvements, the training data still carries heavy book formatting—chapter numbers, section symbols (`§`), `###` headings, `[1] ... [2] ...` lists, and dense prose about C++11/standard library mechanics. When you ask `"what is a pointer in C/C++?"` or `"Give me a code which prints hello worl"` or `"2+2="`, the base model treats your input as the next line of a C++ reference manual rather than a user asking for an answer or arithmetic result.
+2. **Low Loss (`2.34`) on a Base Model Means "Better Textbook Mimicry," Not Chat Skill:** A base language model trained only on next-token prediction over reference books gets rewarded for predicting book structure, headings, and style—not for answering questions directly or evaluating `2+2=4`. Without instruction/Q&A fine-tuning (SFT) and cleaner non-book/Q&A examples, asking a question simply triggers more textbook prose.
+3. **Small Corpus (`25` files, `10.48M` tokens):** Repeating a relatively small set of technical files across 4 epochs sharpens stylistic habits from those specific books while leaving general Q&A and basic prompt-following weak.
+
+### 3. Practical Verdict Right Now
+
+Your C++23/CUDA training loop, BPE pipeline (`0 <UNK>`), and `sm_89` Tensor Core execution are clearly working. The bottleneck now is **data formatting & task alignment** (plus checking why later-turn TTFT climbs to `4.7s` and decode slows to `110 t/s`), not a dead GPU or broken optimizer.
+
+Do you want to look into why later-turn TTFT jumped to `4.7s` in this session, or focus next on cleaning/shaping the training data and Q&A format?
