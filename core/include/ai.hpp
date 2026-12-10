@@ -262,8 +262,6 @@ public:
 	const void* d_final_norm_weight_ = nullptr;
 	const void* d_lm_head_weight_ = nullptr;
 
-	void* d_curr_token_ = nullptr;
-	void* d_curr_pos_ = nullptr;
 	void* d_residual_stream_ = nullptr;
 	void* d_normed_x_ = nullptr;
 	void* d_q_ = nullptr;

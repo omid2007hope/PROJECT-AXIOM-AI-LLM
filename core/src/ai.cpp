@@ -21,12 +21,18 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <random>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "../include/parser.hpp"
@@ -657,7 +663,7 @@ bool AI::step_trained_transformer(uint32_t token_id,
 
 void AI::release_inference_model()
 {
-	void** device_buffers[] = {&d_weights_arena_, &d_curr_token_, &d_curr_pos_,
+	void** device_buffers[] = {&d_weights_arena_,
 	                           &d_residual_stream_, &d_normed_x_, &d_q_, &d_k_, &d_v_,
 	                           &d_attn_out_, &d_proj_tmp_, &d_gate_buf_, &d_up_buf_, &d_act_buf_,
 	                           &d_pred_id_, &d_logits_, &d_block_table_};
@@ -883,6 +889,12 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 
 	if (header.vocab_size > 0 && header.embedding_dim > 0)
 	{
+		if (header.embedding_dim >
+		    (std::numeric_limits<size_t>::max() / sizeof(float)) / header.vocab_size)
+		{
+			std::cerr << "[AI Brain] Embedding payload size overflow in " << path << "\n";
+			return false;
+		}
 		size_t embedding_count = header.vocab_size * header.embedding_dim;
 		loaded_embeddings.resize(embedding_count);
 		in.read(reinterpret_cast<char*>(loaded_embeddings.data()), embedding_count * sizeof(float));
@@ -970,8 +982,23 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 			return false;
 		}
 
-		const size_t dd_elements = xform_dim * xform_dim;
-		const size_t df_elements = xform_dim * xform_ffn;
+		if (target_elements_y_total > 0 && xform_dim != target_elements_y_total)
+		{
+			std::cerr << "[AI Brain] Transformer dimension mismatch in " << path << ": file has "
+			          << xform_dim << ", model expects " << target_elements_y_total << "\n";
+			return false;
+		}
+
+		const uint64_t max_float_elems =
+		    static_cast<uint64_t>(std::numeric_limits<size_t>::max() / sizeof(float));
+		if (xform_dim > max_float_elems / xform_dim || xform_ffn > max_float_elems / xform_dim)
+		{
+			std::cerr << "[AI Brain] Transformer dimensions overflow in " << path << "\n";
+			return false;
+		}
+
+		const size_t dd_elements = static_cast<size_t>(xform_dim * xform_dim);
+		const size_t df_elements = static_cast<size_t>(xform_dim * xform_ffn);
 
 		auto read_vec = [&](std::vector<float>& vec) -> bool
 		{
@@ -1045,7 +1072,32 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 		return false;
 	}
 
-	// Stage all GPU allocations & uploads BEFORE mutating live host/GPU state (atomic commit)
+	// All CPU validations (magic, checksum, dimensions, payload finiteness) succeeded.
+	// Release resident VRAM before allocating new buffers to avoid 2x VRAM double-allocation OOM.
+	synchronize_stream(&gpu_portion, 0);
+	synchronize_stream(&gpu_portion, 1);
+	if (compute_stream_)
+	{
+		sync_cuda_stream(compute_stream_);
+	}
+	release_inference_model();
+	release_trained_cache();
+	free_training_layers();
+	enable_transformer = false;
+	if (!loaded_embeddings.empty())
+	{
+		free_gpu_embeddings(&gpu_embeddings);
+		std::vector<float>().swap(host_embeddings);
+	}
+	if (has_legacy_payload)
+	{
+		free_legacy_gpu_weights(&gpu_weights);
+	}
+	else
+	{
+		release_legacy_weights();
+	}
+
 	GpuEmbeddings staged_embeddings {};
 	bool used_staged_embeddings = false;
 	std::vector<GpuWeights> staged_layers;
@@ -1150,25 +1202,22 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 		host_weights = std::move(loaded_weights);
 		host_bias = std::move(loaded_bias);
 	}
-	else
+	if (!has_legacy_payload)
 	{
-		release_legacy_weights();
 		float stale_loss = 0.0f;
 		download_loss(&gpu_activations, &stale_loss);
 		pending_steps = 0;
 	}
 
-	// Commit staged GPU embeddings & transformer layers atomically
+	// Commit new GPU embeddings & transformer layers
 	if (used_staged_embeddings)
 	{
-		free_gpu_embeddings(&gpu_embeddings);
 		gpu_embeddings = staged_embeddings;
 		vocab_size = header.vocab_size;
 		embedding_dim = header.embedding_dim;
 		host_embeddings = std::move(loaded_embeddings);
 	}
 
-	free_training_layers();
 	if (has_xform_payload)
 	{
 		const size_t layer_count = static_cast<size_t>(xform_layers);
@@ -1450,41 +1499,156 @@ bool AI::load_vocabulary(const std::string& vocab_path)
 
 bool AI::load_axiom_model_mmap(const char* filepath)
 {
-	HANDLE hFile = CreateFileA(filepath,
-	                           GENERIC_READ,
-	                           FILE_SHARE_READ,
-	                           nullptr,
-	                           OPEN_EXISTING,
-	                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
-	                           nullptr);
-	if (hFile == INVALID_HANDLE_VALUE)
+	if (!filepath || filepath[0] == '\0')
 	{
-		std::cerr << "[Axiom Engine] Cannot open model file: " << filepath << "\n";
+		std::cerr << "[Axiom Engine] Empty model file path.\n";
 		return false;
 	}
 
-	LARGE_INTEGER file_size;
-	GetFileSizeEx(hFile, &file_size);
-	size_t total_bytes = static_cast<size_t>(file_size.QuadPart);
-	if (total_bytes <= config::axiom_model_header_bytes)
+	struct MappedReadOnlyFile
 	{
-		CloseHandle(hFile);
+		const uint8_t* data = nullptr;
+		size_t size = 0;
+#ifdef _WIN32
+		HANDLE file_handle = INVALID_HANDLE_VALUE;
+		HANDLE map_handle = nullptr;
+#else
+		int fd = -1;
+#endif
+
+		bool open_map(const char* path)
+		{
+#ifdef _WIN32
+			const int wide_len =
+			    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0);
+			if (wide_len > 0)
+			{
+				std::wstring wide_path(static_cast<size_t>(wide_len), L'\0');
+				if (MultiByteToWideChar(
+				        CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide_path.data(), wide_len) > 0)
+				{
+					file_handle = CreateFileW(wide_path.c_str(),
+					                          GENERIC_READ,
+					                          FILE_SHARE_READ,
+					                          nullptr,
+					                          OPEN_EXISTING,
+					                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+					                          nullptr);
+				}
+			}
+			else
+			{
+				file_handle = CreateFileA(path,
+				                          GENERIC_READ,
+				                          FILE_SHARE_READ,
+				                          nullptr,
+				                          OPEN_EXISTING,
+				                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+				                          nullptr);
+			}
+			if (file_handle == INVALID_HANDLE_VALUE)
+			{
+				return false;
+			}
+			LARGE_INTEGER file_size {};
+			if (!GetFileSizeEx(file_handle, &file_size) || file_size.QuadPart <= 0 ||
+			    static_cast<uint64_t>(file_size.QuadPart) >
+			        static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+			{
+				close_map();
+				return false;
+			}
+			size = static_cast<size_t>(file_size.QuadPart);
+			map_handle = CreateFileMappingW(file_handle, nullptr, PAGE_READONLY, 0, 0, nullptr);
+			if (!map_handle)
+			{
+				close_map();
+				return false;
+			}
+			data = static_cast<const uint8_t*>(MapViewOfFile(map_handle, FILE_MAP_READ, 0, 0, 0));
+			if (!data)
+			{
+				close_map();
+				return false;
+			}
+			return true;
+#else
+			fd = ::open(path, O_RDONLY);
+			if (fd < 0)
+			{
+				return false;
+			}
+			struct stat st {};
+			if (::fstat(fd, &st) != 0 || st.st_size <= 0 ||
+			    static_cast<uint64_t>(st.st_size) >
+			        static_cast<uint64_t>(std::numeric_limits<size_t>::max()))
+			{
+				close_map();
+				return false;
+			}
+			size = static_cast<size_t>(st.st_size);
+			void* mapped = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+			if (mapped == MAP_FAILED)
+			{
+				close_map();
+				return false;
+			}
+			data = static_cast<const uint8_t*>(mapped);
+			return true;
+#endif
+		}
+
+		void close_map()
+		{
+#ifdef _WIN32
+			if (data)
+			{
+				UnmapViewOfFile(data);
+				data = nullptr;
+			}
+			if (map_handle)
+			{
+				CloseHandle(map_handle);
+				map_handle = nullptr;
+			}
+			if (file_handle != INVALID_HANDLE_VALUE)
+			{
+				CloseHandle(file_handle);
+				file_handle = INVALID_HANDLE_VALUE;
+			}
+#else
+			if (data)
+			{
+				::munmap(const_cast<uint8_t*>(data), size);
+				data = nullptr;
+			}
+			if (fd >= 0)
+			{
+				::close(fd);
+				fd = -1;
+			}
+#endif
+			size = 0;
+		}
+
+		~MappedReadOnlyFile()
+		{
+			close_map();
+		}
+	};
+
+	MappedReadOnlyFile mapped_file;
+	if (!mapped_file.open_map(filepath))
+	{
+		std::cerr << "[Axiom Engine] Cannot open or map model file: " << filepath << "\n";
 		return false;
 	}
 
-	HANDLE hMap = CreateFileMappingA(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
-	if (!hMap)
+	const size_t total_bytes = mapped_file.size;
+	const uint8_t* mapped_base = mapped_file.data;
+	if (total_bytes <= config::axiom_model_header_bytes ||
+	    total_bytes < sizeof(AxiomModelConfig))
 	{
-		CloseHandle(hFile);
-		return false;
-	}
-
-	const uint8_t* mapped_base =
-	    static_cast<const uint8_t*>(MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0));
-	if (!mapped_base)
-	{
-		CloseHandle(hMap);
-		CloseHandle(hFile);
 		return false;
 	}
 
@@ -1493,24 +1657,21 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 	{
 		std::cerr << "[Axiom Engine] Checkpoint " << filepath
 		          << " is an AXIOM training checkpoint (GQA mmap format expects 0x4D4F4958).\n";
-		UnmapViewOfFile(mapped_base);
-		CloseHandle(hMap);
-		CloseHandle(hFile);
 		return false;
 	}
 
 	std::memcpy(&config_, mapped_base, sizeof(AxiomModelConfig));
-	if (config_.magic != config::axiom_model_magic || config_.num_layers == 0 ||
-	    config_.hidden_dim == 0 || config_.head_dim < 2 || config_.head_dim > 256 ||
-	    (config_.head_dim & 1U) != 0 || config_.num_q_heads == 0 || config_.num_kv_heads == 0 ||
-	    (config_.num_q_heads % config_.num_kv_heads) != 0 ||
-	    config_.feedforward_network_dimension == 0 || config_.vocab_size == 0 ||
-	    config_.max_seq_len == 0)
+	if (config_.magic != config::axiom_model_magic || config_.version == 0U ||
+	    config_.version > config::axiom_model_version || config_.num_layers == 0U ||
+	    config_.num_layers > 1024U || config_.hidden_dim == 0U || config_.head_dim < 2U ||
+	    config_.head_dim > 256U || (config_.head_dim & 1U) != 0U || config_.num_q_heads == 0U ||
+	    config_.num_kv_heads == 0U || (config_.num_q_heads % config_.num_kv_heads) != 0U ||
+	    config_.feedforward_network_dimension == 0U || config_.vocab_size == 0U ||
+	    config_.max_seq_len == 0U || !std::isfinite(config_.rms_norm_eps) ||
+	    config_.rms_norm_eps <= 0.0f || !std::isfinite(config_.rope_theta) ||
+	    config_.rope_theta <= 0.0f)
 	{
 		std::cerr << "[Axiom Engine] Invalid .axiom model header in: " << filepath << "\n";
-		UnmapViewOfFile(mapped_base);
-		CloseHandle(hMap);
-		CloseHandle(hFile);
 		return false;
 	}
 	if (config_.max_seq_len > config::max_seq_len_cap)
@@ -1518,23 +1679,98 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 		config_.max_seq_len = config::max_seq_len_cap;
 	}
 	const uint8_t* host_weights_ptr = mapped_base + config::axiom_model_header_bytes;
-	size_t weights_bytes = total_bytes - config::axiom_model_header_bytes;
+	const size_t weights_bytes = total_bytes - config::axiom_model_header_bytes;
+
+	auto checked_mul = [](size_t a, size_t b, size_t& out) -> bool
+	{
+		if (a != 0U && b > (std::numeric_limits<size_t>::max() / a))
+		{
+			return false;
+		}
+		out = a * b;
+		return true;
+	};
+	auto checked_add = [](size_t a, size_t b, size_t& out) -> bool
+	{
+		if (b > (std::numeric_limits<size_t>::max() - a))
+		{
+			return false;
+		}
+		out = a + b;
+		return true;
+	};
 
 	const size_t D = config_.hidden_dim;
-	const size_t Qd = config_.num_q_heads * config_.head_dim;
-	const size_t KVd = config_.num_kv_heads * config_.head_dim;
 	const size_t FFN = config_.feedforward_network_dimension;
 	const size_t V = config_.vocab_size;
-	const size_t per_layer_elements = D + (Qd * D) + Qd + (KVd * D) + KVd + (KVd * D) + KVd +
-	                                  (D * Qd) + D + (FFN * D) + (FFN * D) + (D * FFN);
-	const size_t min_required_elements =
-	    (V * D) + (static_cast<size_t>(config_.num_layers) * per_layer_elements) + D;
-	if (weights_bytes < min_required_elements * sizeof(uint16_t))
+	size_t Qd = 0;
+	size_t KVd = 0;
+	size_t qd_d = 0;
+	size_t kvd_d = 0;
+	size_t ffn_d = 0;
+	size_t v_d = 0;
+	size_t per_layer_elements = 0;
+	size_t all_layers_elements = 0;
+	size_t min_required_elements = 0;
+	size_t min_required_bytes = 0;
+
+	const bool sizes_valid =
+	    checked_mul(config_.num_q_heads, config_.head_dim, Qd) &&
+	    checked_mul(config_.num_kv_heads, config_.head_dim, KVd) &&
+	    checked_mul(Qd, D, qd_d) &&
+	    checked_mul(KVd, D, kvd_d) &&
+	    checked_mul(FFN, D, ffn_d) &&
+	    checked_mul(V, D, v_d) &&
+	    checked_add(D, qd_d, per_layer_elements) &&
+	    checked_add(per_layer_elements, Qd, per_layer_elements) &&
+	    checked_add(per_layer_elements, kvd_d, per_layer_elements) &&
+	    checked_add(per_layer_elements, KVd, per_layer_elements) &&
+	    checked_add(per_layer_elements, kvd_d, per_layer_elements) &&
+	    checked_add(per_layer_elements, KVd, per_layer_elements) &&
+	    checked_add(per_layer_elements, qd_d, per_layer_elements) &&
+	    checked_add(per_layer_elements, D, per_layer_elements) &&
+	    checked_add(per_layer_elements, ffn_d, per_layer_elements) &&
+	    checked_add(per_layer_elements, ffn_d, per_layer_elements) &&
+	    checked_add(per_layer_elements, ffn_d, per_layer_elements) &&
+	    checked_mul(static_cast<size_t>(config_.num_layers), per_layer_elements,
+	                all_layers_elements) &&
+	    checked_add(v_d, all_layers_elements, min_required_elements) &&
+	    checked_add(min_required_elements, D, min_required_elements) &&
+	    checked_mul(min_required_elements, sizeof(uint16_t), min_required_bytes);
+
+	size_t untied_elements = 0;
+	size_t untied_bytes = 0;
+	const bool untied_valid = sizes_valid &&
+	                          checked_add(min_required_elements, v_d, untied_elements) &&
+	                          checked_mul(untied_elements, sizeof(uint16_t), untied_bytes);
+
+	const size_t block_size = (config::paged_block_size > 0U) ? config::paged_block_size : 16U;
+	const size_t num_blocks_sz =
+	    (static_cast<size_t>(config_.max_seq_len) + block_size - 1U) / block_size;
+	size_t kv_slots = 0;
+	size_t kv_cache_elems = 0;
+	size_t kv_cache_bytes = 0;
+	size_t logits_bytes = 0;
+	size_t ffn_bytes = 0;
+	size_t max_proj_bytes = 0;
+	const bool buffers_valid =
+	    sizes_valid && num_blocks_sz > 0U &&
+	    num_blocks_sz <= static_cast<size_t>(std::numeric_limits<int>::max()) &&
+	    checked_mul(num_blocks_sz, block_size, kv_slots) &&
+	    checked_mul(kv_slots, KVd, kv_cache_elems) &&
+	    checked_mul(kv_cache_elems, sizeof(uint16_t), kv_cache_bytes) &&
+	    checked_mul(V, sizeof(float), logits_bytes) &&
+	    checked_mul(FFN, sizeof(uint16_t), ffn_bytes) &&
+	    checked_mul(std::max(D, Qd), sizeof(uint16_t), max_proj_bytes);
+
+	if (!buffers_valid)
+	{
+		std::cerr << "[Axiom Engine] Model dimension overflow in: " << filepath << "\n";
+		return false;
+	}
+	if (weights_bytes < min_required_bytes)
 	{
 		std::cerr << "[Axiom Engine] Truncated .axiom weights payload in: " << filepath << "\n";
-		UnmapViewOfFile(mapped_base);
-		CloseHandle(hMap);
-		CloseHandle(hFile);
 		return false;
 	}
 
@@ -1550,9 +1786,6 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 	{
 		std::cerr << "[Axiom Engine] Failed to allocate device memory for weights arena ("
 		          << (weights_bytes >> 20) << " MB)\n";
-		UnmapViewOfFile(mapped_base);
-		CloseHandle(hMap);
-		CloseHandle(hFile);
 		return false;
 	}
 
@@ -1566,22 +1799,17 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 		{
 			std::cerr << "[Axiom Engine] Failed to upload weights chunk to VRAM at offset "
 			          << (offset >> 20) << " MB.\n";
-			UnmapViewOfFile(mapped_base);
-			CloseHandle(hMap);
-			CloseHandle(hFile);
 			release_inference_model();
 			return false;
 		}
 	}
 
-	UnmapViewOfFile(mapped_base);
-	CloseHandle(hMap);
-	CloseHandle(hFile);
+	mapped_file.close_map();
 
 	const uint16_t* cursor = static_cast<const uint16_t*>(d_weights_arena_);
 
 	d_embed_tokens_ = cursor;
-	cursor += V * D;
+	cursor += v_d;
 	layers_.resize(config_.num_layers);
 
 	for (uint32_t l = 0; l < config_.num_layers; ++l)
@@ -1589,115 +1817,67 @@ bool AI::load_axiom_model_mmap(const char* filepath)
 		layers_[l].d_input_layernorm = cursor;
 		cursor += D;
 		layers_[l].d_q_proj_weight = cursor;
-		cursor += Qd * D;
+		cursor += qd_d;
 		layers_[l].d_q_proj_bias = cursor;
 		cursor += Qd;
 		layers_[l].d_k_proj_weight = cursor;
-		cursor += KVd * D;
+		cursor += kvd_d;
 		layers_[l].d_k_proj_bias = cursor;
 		cursor += KVd;
 		layers_[l].d_v_proj_weight = cursor;
-		cursor += KVd * D;
+		cursor += kvd_d;
 		layers_[l].d_v_proj_bias = cursor;
 		cursor += KVd;
 		layers_[l].d_o_proj_weight = cursor;
-		cursor += D * Qd;
+		cursor += qd_d;
 		layers_[l].d_post_attn_layernorm = cursor;
 		cursor += D;
 		layers_[l].d_gate_proj_weight = cursor;
-		cursor += FFN * D;
+		cursor += ffn_d;
 		layers_[l].d_up_proj_weight = cursor;
-		cursor += FFN * D;
+		cursor += ffn_d;
 		layers_[l].d_down_proj_weight = cursor;
-		cursor += D * FFN;
+		cursor += ffn_d;
 	}
 
 	d_final_norm_weight_ = cursor;
 	cursor += D;
-	const size_t untied_elements = min_required_elements + (V * D);
-	d_lm_head_weight_ =
-	    (weights_bytes >= untied_elements * sizeof(uint16_t)) ? cursor : d_embed_tokens_;
+	d_lm_head_weight_ = (untied_valid && weights_bytes >= untied_bytes) ? cursor : d_embed_tokens_;
 
 	// Allocate working activation buffers
-	if (d_curr_token_)
-		free_device_memory(d_curr_token_);
-	if (d_curr_pos_)
-		free_device_memory(d_curr_pos_);
-	if (d_residual_stream_)
-		free_device_memory(d_residual_stream_);
-	if (d_normed_x_)
-		free_device_memory(d_normed_x_);
-	if (d_q_)
-		free_device_memory(d_q_);
-	if (d_k_)
-		free_device_memory(d_k_);
-	if (d_v_)
-		free_device_memory(d_v_);
-	if (d_attn_out_)
-		free_device_memory(d_attn_out_);
-	if (d_proj_tmp_)
-		free_device_memory(d_proj_tmp_);
-	if (d_gate_buf_)
-		free_device_memory(d_gate_buf_);
-	if (d_up_buf_)
-		free_device_memory(d_up_buf_);
-	if (d_act_buf_)
-		free_device_memory(d_act_buf_);
-	if (d_pred_id_)
-		free_device_memory(d_pred_id_);
-	if (d_logits_)
-		free_device_memory(d_logits_);
-
-	d_curr_token_ = allocate_device_memory(sizeof(uint32_t));
-	d_curr_pos_ = allocate_device_memory(sizeof(int32_t));
 	d_pred_id_ = allocate_device_memory(sizeof(uint32_t));
-	d_logits_ = allocate_device_memory(config_.vocab_size * sizeof(float));
+	d_logits_ = allocate_device_memory(logits_bytes);
 	d_residual_stream_ = allocate_device_memory(D * sizeof(uint16_t));
 	d_normed_x_ = allocate_device_memory(D * sizeof(uint16_t));
 	d_q_ = allocate_device_memory(Qd * sizeof(uint16_t));
 	d_k_ = allocate_device_memory(KVd * sizeof(uint16_t));
 	d_v_ = allocate_device_memory(KVd * sizeof(uint16_t));
 	d_attn_out_ = allocate_device_memory(Qd * sizeof(uint16_t));
-	d_proj_tmp_ = allocate_device_memory(std::max(D, Qd) * sizeof(uint16_t));
-	d_gate_buf_ = allocate_device_memory(FFN * sizeof(uint16_t));
-	d_up_buf_ = allocate_device_memory(FFN * sizeof(uint16_t));
-	d_act_buf_ = allocate_device_memory(FFN * sizeof(uint16_t));
+	d_proj_tmp_ = allocate_device_memory(max_proj_bytes);
+	d_gate_buf_ = allocate_device_memory(ffn_bytes);
+	d_up_buf_ = allocate_device_memory(ffn_bytes);
+	d_act_buf_ = allocate_device_memory(ffn_bytes);
 
-	// Allocate Paged KV Cache and physical block table
-	int num_blocks = static_cast<int>((config_.max_seq_len + config::paged_block_size - 1) /
-	                                  config::paged_block_size);
-	if (num_blocks <= 0)
-		num_blocks = 512;
-	std::vector<int32_t> h_block_table(num_blocks);
-	for (int i = 0; i < num_blocks; ++i)
+	// Allocate Paged KV Cache and physical block table (aligned to block_size * num_blocks_sz)
+	std::vector<int32_t> h_block_table(num_blocks_sz);
+	for (size_t i = 0; i < num_blocks_sz; ++i)
 	{
-		h_block_table[i] = i;
+		h_block_table[i] = static_cast<int32_t>(i);
 	}
-	if (d_block_table_)
-		free_device_memory(d_block_table_);
-	d_block_table_ = allocate_device_memory(num_blocks * sizeof(int32_t));
-	upload_device_buffer(d_block_table_, h_block_table.data(), num_blocks * sizeof(int32_t));
+	d_block_table_ = allocate_device_memory(num_blocks_sz * sizeof(int32_t));
+	d_k_cache_.assign(config_.num_layers, nullptr);
+	d_v_cache_.assign(config_.num_layers, nullptr);
 
-	for (void* ptr : d_k_cache_)
-		if (ptr)
-			free_device_memory(ptr);
-	for (void* ptr : d_v_cache_)
-		if (ptr)
-			free_device_memory(ptr);
-	d_k_cache_.resize(config_.num_layers, nullptr);
-	d_v_cache_.resize(config_.num_layers, nullptr);
-
-	if (!d_curr_token_ || !d_curr_pos_ || !d_pred_id_ || !d_logits_ || !d_residual_stream_ ||
-	    !d_normed_x_ || !d_q_ || !d_k_ || !d_v_ || !d_attn_out_ || !d_proj_tmp_ || !d_gate_buf_ ||
-	    !d_up_buf_ || !d_act_buf_ || !d_block_table_)
+	if (!d_pred_id_ || !d_logits_ || !d_residual_stream_ || !d_normed_x_ || !d_q_ || !d_k_ ||
+	    !d_v_ || !d_attn_out_ || !d_proj_tmp_ || !d_gate_buf_ || !d_up_buf_ || !d_act_buf_ ||
+	    !d_block_table_ ||
+	    !upload_device_buffer(d_block_table_, h_block_table.data(), num_blocks_sz * sizeof(int32_t)))
 	{
 		std::cerr << "[Axiom Engine] Out of VRAM: Activation buffer allocation failed.\n";
 		release_inference_model();
 		return false;
 	}
 
-	size_t kv_cache_bytes = static_cast<size_t>(config_.max_seq_len) * config_.num_kv_heads *
-	                        config_.head_dim * sizeof(uint16_t);
 	for (uint32_t l = 0; l < config_.num_layers; ++l)
 	{
 		d_k_cache_[l] = allocate_device_memory(kv_cache_bytes);

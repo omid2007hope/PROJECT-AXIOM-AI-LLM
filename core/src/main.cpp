@@ -25,6 +25,7 @@
 
 #define NOMINMAX // keep <windows.h> from defining min()/max() macros
 
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -32,6 +33,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -2647,6 +2649,92 @@ bool execute_training_session(AI& ai,
 	return true;
 }
 
+namespace
+{
+
+bool parse_strict_float(const std::string& text, float& out_value)
+{
+	if (text.empty() || std::isspace(static_cast<unsigned char>(text[0])) != 0)
+	{
+		return false;
+	}
+	try
+	{
+		size_t parsed_length = 0;
+		const float value = std::stof(text, &parsed_length);
+		if (parsed_length != text.size() || !std::isfinite(value))
+		{
+			return false;
+		}
+		out_value = value;
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+bool parse_strict_double(const std::string& text, double& out_value)
+{
+	if (text.empty() || std::isspace(static_cast<unsigned char>(text[0])) != 0)
+	{
+		return false;
+	}
+	try
+	{
+		size_t parsed_length = 0;
+		const double value = std::stod(text, &parsed_length);
+		if (parsed_length != text.size() || !std::isfinite(value))
+		{
+			return false;
+		}
+		out_value = value;
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+bool parse_strict_uint64(const std::string& text, uint64_t& out_value)
+{
+	if (text.empty() || std::isspace(static_cast<unsigned char>(text[0])) != 0 || text[0] == '-')
+	{
+		return false;
+	}
+	try
+	{
+		size_t parsed_length = 0;
+		const unsigned long long value = std::stoull(text, &parsed_length);
+		if (parsed_length != text.size())
+		{
+			return false;
+		}
+		out_value = static_cast<uint64_t>(value);
+		return true;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
+bool parse_strict_uint32(const std::string& text, uint32_t& out_value)
+{
+	uint64_t parsed = 0;
+	if (!parse_strict_uint64(text, parsed) ||
+	    parsed > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()))
+	{
+		return false;
+	}
+	out_value = static_cast<uint32_t>(parsed);
+	return true;
+}
+
+} // namespace
+
 // main function
 int main(int argc, char* argv[])
 {
@@ -2711,235 +2799,115 @@ int main(int argc, char* argv[])
 			    << config::default_min_frequency << ")\n"
 			    << "  --target-loss <L>   Set target stopping loss (default: "
 			    << config::default_target_stop_loss << ", range: 1.5 - 3.0)\n"
+			    << "  --seed <N>          Set PRNG seed for reproducible init & shuffle (default: "
+			    << config::random_seed << ")\n"
 			    << "  --archive           Automatically archive processed files after bulk training\n"
 			    << "  --purge             Automatically purge processed files after bulk training\n\n";
 			return 0;
 		}
-		if (a == "--weights")
+		std::string flag_value;
+		bool missing_arg = false;
+		auto match_flag_value = [&](std::initializer_list<const char*> names) -> bool
 		{
-			if (i + 1 < argc)
+			missing_arg = false;
+			for (const char* name : names)
 			{
-				custom_weights_path = argv[++i];
+				const std::string flag(name);
+				if (a == flag)
+				{
+					if (i + 1 < argc)
+					{
+						flag_value = argv[++i];
+						return true;
+					}
+					missing_arg = true;
+					return true;
+				}
+				const std::string prefix = flag + "=";
+				if (a.rfind(prefix, 0) == 0)
+				{
+					flag_value = a.substr(prefix.size());
+					return true;
+				}
 			}
-			else
+			return false;
+		};
+
+		if (match_flag_value({"--weights"}))
+		{
+			if (missing_arg)
 			{
 				std::cerr << "Error: --weights requires a file path argument.\n";
 				return 1;
 			}
+			custom_weights_path = flag_value;
 		}
-		else if (a.rfind("--weights=", 0) == 0)
+		else if (match_flag_value({"--vocab"}))
 		{
-			custom_weights_path = a.substr(10);
-		}
-		else if (a == "--vocab")
-		{
-			if (i + 1 < argc)
-			{
-				custom_vocab_path = argv[++i];
-			}
-			else
+			if (missing_arg)
 			{
 				std::cerr << "Error: --vocab requires a file path argument.\n";
 				return 1;
 			}
+			custom_vocab_path = flag_value;
 		}
-		else if (a.rfind("--vocab=", 0) == 0)
+		else if (match_flag_value({"--lr", "--learning-rate"}))
 		{
-			custom_vocab_path = a.substr(8);
-		}
-		else if (a == "--lr" || a == "--learning-rate")
-		{
-			if (i + 1 < argc)
+			if (missing_arg || !parse_strict_float(flag_value, learning_rate) ||
+			    learning_rate <= 0.0f)
 			{
-				try
-				{
-					learning_rate = std::stof(argv[++i]);
-					if (learning_rate <= 0.0f)
-						throw std::invalid_argument("non-positive");
-				}
-				catch (...)
-				{
-					std::cerr << "Error: --lr requires a positive float value.\n";
-					return 1;
-				}
-			}
-			else
-			{
-				std::cerr << "Error: --lr requires a float value.\n";
+				std::cerr << "Error: --lr requires a finite positive float value.\n";
 				return 1;
 			}
 		}
-		else if (a.rfind("--lr=", 0) == 0)
+		else if (match_flag_value({"--data", "--asset-dir"}))
 		{
-			try
-			{
-				learning_rate = std::stof(a.substr(5));
-				if (learning_rate <= 0.0f)
-					throw std::invalid_argument("non-positive");
-			}
-			catch (...)
-			{
-				std::cerr << "Error: --lr requires a positive float value.\n";
-				return 1;
-			}
-		}
-		else if (a == "--data" || a == "--asset-dir")
-		{
-			if (i + 1 < argc)
-			{
-				custom_data_dir = argv[++i];
-			}
-			else
+			if (missing_arg)
 			{
 				std::cerr << "Error: --data requires a directory path argument.\n";
 				return 1;
 			}
+			custom_data_dir = flag_value;
 		}
-		else if (a.rfind("--data=", 0) == 0)
+		else if (match_flag_value({"--min-count", "--min-freq", "--min-frequency"}))
 		{
-			custom_data_dir = a.substr(7);
-		}
-		else if (a.rfind("--asset-dir=", 0) == 0)
-		{
-			custom_data_dir = a.substr(12);
-		}
-		else if (a == "--min-count" || a == "--min-freq" || a == "--min-frequency")
-		{
-			if (i + 1 < argc)
+			if (missing_arg || !parse_strict_uint32(flag_value, min_frequency))
 			{
-				try
-				{
-					min_frequency = static_cast<uint32_t>(std::stoul(argv[++i]));
-				}
-				catch (...)
-				{
-					std::cerr << "Error: --min-count requires an integer value.\n";
-					return 1;
-				}
-			}
-			else
-			{
-				std::cerr << "Error: --min-count requires an integer value.\n";
+				std::cerr << "Error: --min-count requires a non-negative integer value.\n";
 				return 1;
 			}
 		}
-		else if (a.rfind("--min-count=", 0) == 0)
+		else if (match_flag_value({"--seed"}))
 		{
-			try
+			if (missing_arg || !parse_strict_uint32(flag_value, random_seed))
 			{
-				min_frequency = static_cast<uint32_t>(std::stoul(a.substr(12)));
-			}
-			catch (...)
-			{
-				std::cerr << "Error: --min-count requires an integer value.\n";
+				std::cerr << "Error: --seed requires a non-negative integer value.\n";
 				return 1;
 			}
-		}
-		else if (a == "--seed")
-		{
-			if (i + 1 < argc)
-			{
-				try
-				{
-					random_seed = static_cast<uint32_t>(std::stoul(argv[++i]));
-					custom_seed_set = true;
-				}
-				catch (...)
-				{
-					std::cerr << "Error: --seed requires an integer value.\n";
-					return 1;
-				}
-			}
-			else
-			{
-				std::cerr << "Error: --seed requires an integer value.\n";
-				return 1;
-			}
-		}
-		else if (a.rfind("--seed=", 0) == 0)
-		{
-			try
-			{
-				random_seed = static_cast<uint32_t>(std::stoul(a.substr(7)));
-				custom_seed_set = true;
-			}
-			catch (...)
-			{
-				std::cerr << "Error: --seed requires an integer value.\n";
-				return 1;
-			}
+			custom_seed_set = true;
 		}
 		else if (a == "--archive")
 		{
 			auto_archive = true;
 		}
-		else if (a == "--target-loss" || a == "--stop-loss")
+		else if (match_flag_value({"--target-loss", "--stop-loss"}))
 		{
-			if (i + 1 < argc)
+			if (missing_arg || !parse_strict_double(flag_value, target_stop_loss) ||
+			    target_stop_loss <= 0.0)
 			{
-				try
-				{
-					target_stop_loss = std::stod(argv[++i]);
-				}
-				catch (...)
-				{
-					std::cerr << "Error: --target-loss requires a float value.\n";
-					return 1;
-				}
-			}
-			else
-			{
-				std::cerr << "Error: --target-loss requires a float argument.\n";
+				std::cerr << "Error: --target-loss requires a finite positive float value.\n";
 				return 1;
 			}
 		}
-		else if (a.rfind("--target-loss=", 0) == 0)
+		else if (match_flag_value({"--epochs", "--epoch"}))
 		{
-			try
+			uint64_t parsed_epochs = 0;
+			if (missing_arg || !parse_strict_uint64(flag_value, parsed_epochs))
 			{
-				target_stop_loss = std::stod(a.substr(14));
-			}
-			catch (...)
-			{
-				std::cerr << "Error: --target-loss requires a float value.\n";
+				std::cerr << "Error: --epochs requires a non-negative integer value.\n";
 				return 1;
 			}
-		}
-		else if (a == "--epochs" || a == "--epoch")
-		{
-			if (i + 1 < argc)
-			{
-				try
-				{
-					training_epochs = std::stoull(argv[++i]);
-					if (training_epochs == 0)
-						training_epochs = 1;
-				}
-				catch (...)
-				{
-					std::cerr << "Error: --epochs requires an integer value.\n";
-					return 1;
-				}
-			}
-			else
-			{
-				std::cerr << "Error: --epochs requires an integer argument.\n";
-				return 1;
-			}
-		}
-		else if (a.rfind("--epochs=", 0) == 0)
-		{
-			try
-			{
-				training_epochs = std::stoull(a.substr(9));
-				if (training_epochs == 0)
-					training_epochs = 1;
-			}
-			catch (...)
-			{
-				std::cerr << "Error: --epochs requires an integer value.\n";
-				return 1;
-			}
+			training_epochs = (parsed_epochs == 0) ? 1 : static_cast<size_t>(parsed_epochs);
 		}
 		else if (a == "--purge")
 		{
@@ -2958,14 +2926,11 @@ int main(int argc, char* argv[])
 			primary_mode_arg = a;
 			if (i + 1 < argc && argv[i + 1][0] != '-')
 			{
-				try
+				uint64_t parsed_steps = 0;
+				if (parse_strict_uint64(argv[i + 1], parsed_steps))
 				{
-					max_steps = std::stoull(argv[i + 1]);
+					max_steps = static_cast<size_t>(parsed_steps);
 					++i;
-				}
-				catch (...)
-				{
-					// Non-numeric argument, retain max_steps = 0
 				}
 			}
 		}
@@ -2973,7 +2938,7 @@ int main(int argc, char* argv[])
 		{
 			std::cerr
 			    << "Unknown argument: " << a << "\n"
-			    << "Usage: app.exe [--use | --bulk | --benchmark | --test | --weights <path> | --vocab <path> | --lr <rate> | --data <dir> | --min-count <N> | --archive | --purge | --help]\n";
+			    << "Usage: app.exe [--chat | --use | --bulk | --benchmark | --test | --weights <path> | --vocab <path> | --lr <rate> | --epochs <N> | --data <dir> | --min-count <N> | --target-loss <L> | --seed <N> | --archive | --purge | --help]\n";
 			return 1;
 		}
 	}
