@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # MANDATORY LICENSE ACCEPTANCE GATE (CLICKWRAP / COMMAND-WRAP ASSENT)
 # ==============================================================================
 set(AXIOM_LICENSE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
-set(AXIOM_LICENSE_SHA256 "a30adadc96d6da33fa0b16f2040100e4d7ab3d8a09bcfb06f8999c5f3144a6bf")
+set(AXIOM_LICENSE_SHA256 "8e0eddc0e504cab2cb4b45029a2296e1fa8fd40cdec685e9c8cd3df680305c71")
 set(AXIOM_LICENSE_URL "https://github.com/omid2007hope/PROJECT-AXIOM-AI-LLM/blob/main/LICENSE")
 
 if(NOT EXISTS "${AXIOM_LICENSE_FILE}")
