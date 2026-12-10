@@ -101,7 +101,9 @@ static const LigatureEntry LIGATURE_MAP[] = {
 	{0xFB04, "ffl"}, {0xFB05, "ft"},  {0xFB06, "st"},  {0x2018, "'"},
 	{0x2019, "'"},   {0x201A, "'"},   {0x201B, "'"},   {0x201C, "\""},
 	{0x201D, "\""},  {0x201E, "\""},  {0x201F, "\""},  {0x2013, "-"},
-	{0x2014, "-"},   {0x2015, "-"},   {0x00A0, " "},   {0x2026, "..."}
+	{0x2014, "\xE2\x80\x94"}, {0x2015, "\xE2\x80\x94"},
+	{0x2212, "-"},   {0x2217, "*"},   {0x223C, "~"},
+	{0x00A0, " "},   {0x2026, "..."}
 };
 
 static const char *const MONOSPACE_HINTS[] = {
@@ -111,24 +113,23 @@ static const char *const MONOSPACE_HINTS[] = {
 };
 
 static const char *const KEEP_HYPHEN_PREFIXES[] = {
-	"anti",  "auto",   "bi",     "co",     "cross", "e",     "ex",    "full",
-	"half",  "high",   "in",     "inter",  "intra", "low",   "meta",  "micro",
-	"mid",   "mini",   "multi",  "near",   "non",   "off",   "on",    "out",
-	"over",  "post",   "pre",    "pro",    "pseudo","quasi", "re",    "real",
-	"self",  "semi",   "short",  "single", "sub",   "super", "time",  "two",
-	"ultra", "under",  "up",     "well",   "zero"
+	"anti",  "auto",   "cross", "full",  "half",  "high",  "inter",
+	"intra", "low",    "meta",  "micro", "mid",   "multi", "near",
+	"non",   "off",    "post",  "pseudo","quasi", "real",  "self",
+	"semi",  "short",  "single","super", "time",  "two",   "ultra",
+	"under", "well",   "zero"
 };
 
-/* Sorted codepoints of MATH_OPERATORS from gen_corpus.py */
+/* Sorted codepoints of MATH_OPERATORS */
 static const uint32_t MATH_OPERATORS[] = {
-	0x003C, 0x003D, 0x003E, 0x005E, 0x005F, 0x00B1, 0x00B2, 0x00B3, 0x00B9, 0x00D7,
+	0x003C, 0x003D, 0x003E, 0x005E, 0x00B1, 0x00B2, 0x00B3, 0x00B9, 0x00D7,
 	0x00F7, 0x0394, 0x0398, 0x039B, 0x039E, 0x03A0, 0x03A3, 0x03A6, 0x03A8, 0x03A9,
 	0x03B1, 0x03B2, 0x03B3, 0x03B4, 0x03B5, 0x03B6, 0x03B7, 0x03B8, 0x03B9, 0x03BA,
 	0x03BB, 0x03BC, 0x03BD, 0x03BE, 0x03C0, 0x03C1, 0x03C3, 0x03C4, 0x03C5, 0x03C6,
 	0x03C7, 0x03C8, 0x03C9, 0x2070, 0x2074, 0x2075, 0x2076, 0x2077, 0x2078, 0x2079,
 	0x207A, 0x207B, 0x2190, 0x2192, 0x2194, 0x21D2, 0x21D4, 0x2200, 0x2202, 0x2203,
-	0x2207, 0x2208, 0x2209, 0x220F, 0x2211, 0x221A, 0x221E, 0x2229, 0x222A, 0x222B,
-	0x2248, 0x2260, 0x2264, 0x2265, 0x2282, 0x2283
+	0x2205, 0x2207, 0x2208, 0x2209, 0x220F, 0x2211, 0x221A, 0x221E, 0x2229, 0x222A,
+	0x222B, 0x2248, 0x2260, 0x2264, 0x2265, 0x2282, 0x2283, 0x2286, 0x2287
 };
 
 static const char *const TEXT_EXTENSIONS[] = {".txt", ".text", ".md", ".markdown"};
@@ -217,12 +218,20 @@ static void free_buffer(TextBuffer *buffer) {
 }
 
 static void reserve_buffer(TextBuffer *buffer, size_t extra) {
+	if (extra > SIZE_MAX - buffer->length - 1) {
+		fprintf(stderr, "[!] Fatal: text buffer size overflow\n");
+		exit(1);
+	}
 	size_t needed = buffer->length + extra + 1;
 	if (needed <= buffer->capacity) {
 		return;
 	}
 	size_t next_capacity = buffer->capacity ? buffer->capacity : 64;
 	while (next_capacity < needed) {
+		if (next_capacity > SIZE_MAX / 2) {
+			next_capacity = needed;
+			break;
+		}
 		next_capacity *= 2;
 	}
 	buffer->data = (char *)reallocate_memory(buffer->data, next_capacity);
@@ -1897,6 +1906,65 @@ static char *normalize_unicode(const char *text) {
 		int step = decode_utf8_point(nfc, byte_len, offset, &code);
 		offset += (size_t)(step > 0 ? step : 1);
 
+		/* Collapse TeX/Troff double curly single-quotes into ASCII double quote */
+		if ((code == 0x2018 || code == 0x2019) && offset < byte_len) {
+			uint32_t next_code = 0;
+			int next_step = decode_utf8_point(nfc, byte_len, offset, &next_code);
+			if (next_code == code) {
+				offset += (size_t)(next_step > 0 ? next_step : 1);
+				append_char(&out, '"');
+				continue;
+			}
+		}
+
+		/* Collapse decomposed copyright c + U+20DD into © */
+		if ((code == 'c' || code == 'C') && offset < byte_len) {
+			uint32_t next_code = 0;
+			int next_step = decode_utf8_point(nfc, byte_len, offset, &next_code);
+			if (next_code == 0x20DD) {
+				offset += (size_t)(next_step > 0 ? next_step : 1);
+				append_utf8_point(&out, 0x00A9);
+				continue;
+			}
+		}
+
+		/* Compose LaTeX \not overlay (U+0338) before relation symbol */
+		if (code == 0x0338 && offset < byte_len) {
+			size_t probe = offset;
+			bool skipped_space = false;
+			while (probe < byte_len && nfc[probe] == ' ') {
+				probe++;
+				skipped_space = true;
+			}
+			if (probe < byte_len) {
+				uint32_t rel_code = 0;
+				int rel_step = decode_utf8_point(nfc, byte_len, probe, &rel_code);
+				uint32_t negated = 0;
+				if (rel_code == '=') {
+					negated = 0x2260;
+				} else if (rel_code == 0x2208) {
+					negated = 0x2209;
+				} else if (rel_code == '<') {
+					negated = 0x226E;
+				} else if (rel_code == '>') {
+					negated = 0x226F;
+				} else if (rel_code == 0x2261) {
+					negated = 0x2262;
+				} else if (rel_code == 0x2286) {
+					negated = 0x2288;
+				}
+				if (negated != 0) {
+					if (skipped_space && out.length > 0 &&
+					    out.data[out.length - 1] != ' ') {
+						append_char(&out, ' ');
+					}
+					append_utf8_point(&out, negated);
+					offset = probe + (size_t)(rel_step > 0 ? rel_step : 1);
+					continue;
+				}
+			}
+		}
+
 		const char *replacement = lookup_ligature(code);
 		if (replacement) {
 			append_string(&out, replacement);
@@ -2037,16 +2105,6 @@ static char *dehyphenate_join(const char *previous, const char *following) {
 					hyphen_count++;
 				}
 			}
-			bool right_case = is_unicode_lower(right_first) || is_unicode_upper(right_first);
-			if (hyphen_count >= 2 && right_case) {
-				TextBuffer out;
-				init_buffer(&out);
-				append_string(&out, left);
-				append_string(&out, right);
-				free(left);
-				free(right);
-				return detach_buffer(&out);
-			}
 			size_t alpha_end = left_len - 1;
 			size_t alpha_start = alpha_end;
 			while (alpha_start > 0 && isalpha((unsigned char)left[alpha_start - 1])) {
@@ -2055,12 +2113,33 @@ static char *dehyphenate_join(const char *previous, const char *following) {
 			size_t prefix_len = alpha_end - alpha_start;
 			char prefix_buf[128];
 			bool in_keep = false;
+			bool is_connector = false;
 			if (prefix_len > 0 && prefix_len < sizeof(prefix_buf)) {
 				for (size_t k = 0; k < prefix_len; ++k) {
 					prefix_buf[k] = (char)tolower((unsigned char)left[alpha_start + k]);
 				}
 				prefix_buf[prefix_len] = '\0';
 				in_keep = is_keep_hyphen_prefix(prefix_buf);
+				static const char *const connectors[] = {
+					"to", "of", "in", "by", "on", "or",
+					"at", "as", "and", "the", "per", "for"
+				};
+				for (size_t k = 0; k < sizeof(connectors) / sizeof(connectors[0]); ++k) {
+					if (strcmp(prefix_buf, connectors[k]) == 0) {
+						is_connector = true;
+						break;
+					}
+				}
+			}
+			bool right_case = is_unicode_lower(right_first) || is_unicode_upper(right_first);
+			if (hyphen_count >= 2 && (in_keep || is_connector) && right_case) {
+				TextBuffer out;
+				init_buffer(&out);
+				append_string(&out, left);
+				append_string(&out, right);
+				free(left);
+				free(right);
+				return detach_buffer(&out);
 			}
 			if (is_unicode_lower(right_first) && !in_keep && prefix_len >= 2) {
 				TextBuffer out;
@@ -2168,45 +2247,36 @@ static bool search_toc_leader(const char *text) {
 		return false;
 	}
 	size_t len = strlen(text);
-	size_t end = len;
-	while (end > 0 && isspace((unsigned char)text[end - 1])) {
-		end--;
-	}
-	if (end == 0 || !isdigit((unsigned char)text[end - 1])) {
-		return false;
-	}
-	while (end > 0 && isdigit((unsigned char)text[end - 1])) {
-		end--;
-	}
-	while (end > 0 && isspace((unsigned char)text[end - 1])) {
-		end--;
-	}
-	/* Check for 4+ dots "...." */
-	if (end >= 4 && memcmp(text + end - 4, "....", 4) == 0) {
-		return true;
-	}
-	/* Check for 4+ spaced dots ". . . . " (trailing space already trimmed, so check ending with ".") */
-	size_t pos = end;
-	int spaced_dots = 0;
-	if (pos >= 7 && text[pos - 1] == '.') {
-		/* Match (?:\.\s){4,}\s*\d+\s*$ -> i.e. ". " repeated 4 times before optional whitespace + digits */
-		/* Wait: if whitespace after the 4th dot was consumed by \s*, end points at '.' or after '. ' */
-		/* Check backwards for ". <ws>" or "." pairs */
-		size_t probe = end;
-		while (probe > 0) {
-			if (text[probe - 1] == '.' && probe + 1 <= len && isspace((unsigned char)text[probe])) {
-				spaced_dots++;
-				probe--;
-				if (probe > 0 && isspace((unsigned char)text[probe - 1])) {
-					probe--;
-				} else if (spaced_dots < 4) {
-					break;
+	for (size_t i = 0; i < len; ++i) {
+		if (text[i] != '.') {
+			continue;
+		}
+		int dots = 1;
+		size_t pos = i + 1;
+		while (pos < len) {
+			size_t ws = 0;
+			while (pos + ws < len && (text[pos + ws] == ' ' || text[pos + ws] == '\t')) {
+				ws++;
+			}
+			if (ws <= 3 && pos + ws < len && text[pos + ws] == '.') {
+				dots++;
+				pos += ws + 1;
+				if (dots >= 4) {
+					return true;
 				}
 			} else {
 				break;
 			}
 		}
-		if (spaced_dots >= 4) {
+	}
+	return false;
+}
+
+static bool has_year_digits(const char *text, size_t len) {
+	for (size_t i = 0; i + 4 <= len; ++i) {
+		if (((text[i] == '1' && text[i + 1] == '9') ||
+		     (text[i] == '2' && text[i + 1] == '0')) &&
+		    isdigit((unsigned char)text[i + 2]) && isdigit((unsigned char)text[i + 3])) {
 			return true;
 		}
 	}
@@ -2229,11 +2299,13 @@ static bool match_watermark(const char *text) {
 		return false;
 	}
 	static const char *const exact_phrases[] = {
-		"confidential", "draft", "do not distribute", "internal use only"
+		"confidential", "draft", "do not distribute", "internal use only",
+		"this page intentionally left blank", "intentionally left blank"
 	};
-	for (size_t i = 0; i < 4; ++i) {
+	for (size_t i = 0; i < sizeof(exact_phrases) / sizeof(exact_phrases[0]); ++i) {
 		size_t plen = strlen(exact_phrases[i]);
-		if (len == plen && fz_strncasecmp(p, exact_phrases[i], plen) == 0) {
+		if ((len == plen || (len == plen + 1 && p[plen] == '.')) &&
+		    fz_strncasecmp(p, exact_phrases[i], plen) == 0) {
 			return true;
 		}
 	}
@@ -2251,6 +2323,23 @@ static bool match_watermark(const char *text) {
 	for (size_t i = 0; i < 4; ++i) {
 		size_t plen = strlen(prefix_phrases[i]);
 		if (len >= plen && fz_strncasecmp(p, prefix_phrases[i], plen) == 0) {
+			return true;
+		}
+	}
+	if (len <= 120) {
+		if (len >= 18 && fz_strncasecmp(p, "published through ", 18) == 0) {
+			return true;
+		}
+		if (len >= 16 && fz_strncasecmp(p, "first published ", 16) == 0 &&
+		    has_year_digits(p, len)) {
+			return true;
+		}
+		if (len >= 5 && fz_strncasecmp(p, "isbn", 4) == 0 &&
+		    (p[4] == ' ' || p[4] == ':' || p[4] == '-')) {
+			return true;
+		}
+		if (len >= 6 && (unsigned char)p[0] == 0xC2 && (unsigned char)p[1] == 0xA9 &&
+		    has_year_digits(p, len)) {
 			return true;
 		}
 	}
@@ -2496,6 +2585,575 @@ static bool is_monospace_span(const char *font_name, int flags) {
 	return false;
 }
 
+static bool is_diagram_font(const char *font_name) {
+	if (!font_name || !*font_name) {
+		return false;
+	}
+	static const char *const hints[] = {
+		"line10",  "linew10", "lcircle", "lasy",   "xyatip", "xybtip",
+		"xydash",  "xycirc",  "xycmat",  "xybsql", "xyeuat", "xyeubt"
+	};
+	for (size_t i = 0; i < sizeof(hints) / sizeof(hints[0]); ++i) {
+		if (contains_ignore_case(font_name, hints[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool is_symbol_font(const char *font_name) {
+	if (!font_name || !*font_name) {
+		return false;
+	}
+	if (contains_ignore_case(font_name, "standardsyml")) {
+		return true;
+	}
+	size_t len = strlen(font_name);
+	if (len >= 6 && fz_strncasecmp(font_name + len - 6, "symbol", 6) == 0) {
+		return true;
+	}
+	return false;
+}
+
+static bool is_prose_word(const char *word, size_t length) {
+	if (length < 1 || length > 12) {
+		return false;
+	}
+	static const char *const words[] = {
+		"a",       "about",     "all",       "also",      "an",       "any",
+		"are",     "be",        "because",   "been",      "between",  "but",
+		"by",      "can",       "could",     "did",       "does",     "each",
+		"from",    "had",       "has",       "have",      "however",  "into",
+		"it",      "its",       "just",      "may",       "more",     "most",
+		"must",    "of",        "only",      "other",     "our",      "should",
+		"some",    "such",      "than",      "that",      "the",      "their",
+		"there",   "therefore", "these",     "they",      "this",     "those",
+		"through", "to",        "very",      "was",       "we",       "were",
+		"when",    "where",     "which",     "will",      "with",     "without",
+		"would",   "you"
+	};
+	char lowered[16];
+	for (size_t i = 0; i < length; ++i) {
+		lowered[i] = (char)tolower((unsigned char)word[i]);
+	}
+	lowered[length] = '\0';
+	size_t low = 0;
+	size_t high = sizeof(words) / sizeof(words[0]);
+	while (low < high) {
+		size_t mid = low + (high - low) / 2;
+		int cmp = strcmp(words[mid], lowered);
+		if (cmp == 0) {
+			return true;
+		}
+		if (cmp < 0) {
+			low = mid + 1;
+		} else {
+			high = mid;
+		}
+	}
+	return false;
+}
+
+static int count_prose_words(const char *text, size_t byte_len) {
+	int count = 0;
+	bool in_double = false;
+	bool in_single = false;
+	for (size_t i = 0; i < byte_len; ++i) {
+		char ch = text[i];
+		if (!in_single && ch == '"') {
+			in_double = !in_double;
+			continue;
+		}
+		if (!in_double && ch == '\'') {
+			in_single = !in_single;
+			continue;
+		}
+		if (in_double || in_single) {
+			if (ch == '\\' && i + 1 < byte_len) {
+				i++;
+			}
+			continue;
+		}
+		if (ch == '/' && i + 1 < byte_len && text[i + 1] == '/') {
+			break;
+		}
+		if (ch == '/' && i + 1 < byte_len && text[i + 1] == '*') {
+			i += 2;
+			while (i + 1 < byte_len && !(text[i] == '*' && text[i + 1] == '/')) {
+				i++;
+			}
+			if (i + 1 < byte_len) {
+				i++;
+			}
+			continue;
+		}
+		if (isalpha((unsigned char)ch)) {
+			bool left_ok = (i == 0) ||
+				       (!isalnum((unsigned char)text[i - 1]) && text[i - 1] != '_');
+			size_t start = i;
+			while (i < byte_len && isalpha((unsigned char)text[i])) {
+				i++;
+			}
+			bool right_ok = (i >= byte_len) ||
+					(!isalnum((unsigned char)text[i]) && text[i] != '_');
+			if (left_ok && right_ok && is_prose_word(text + start, i - start)) {
+				count++;
+			}
+			if (i > start) {
+				i--;
+			}
+		}
+	}
+	return count;
+}
+
+static bool has_math_unicode(const char *text, size_t byte_len) {
+	size_t offset = 0;
+	while (offset < byte_len) {
+		uint32_t cp = 0;
+		int step = decode_utf8_point(text, byte_len, offset, &cp);
+		offset += (size_t)(step > 0 ? step : 1);
+		if (cp == 0x03B5 || cp == 0x03BB || cp == 0x2190 || cp == 0x2192 ||
+		    cp == 0x21D2 || cp == 0x21D4 || cp == 0x2200 || cp == 0x2203 ||
+		    cp == 0x2205 || cp == 0x2208 || cp == 0x2209 || cp == 0x220F ||
+		    cp == 0x2211 || cp == 0x2229 || cp == 0x222A || cp == 0x222B ||
+		    cp == 0x2260 || cp == 0x2264 || cp == 0x2265 || cp == 0x2282 ||
+		    cp == 0x2283 || cp == 0x2286 || cp == 0x2287) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool is_code_line(const char *line) {
+	if (!line) {
+		return false;
+	}
+	const char *p = line;
+	while (*p && isspace((unsigned char)*p)) {
+		p++;
+	}
+	size_t len = strlen(p);
+	while (len > 0 && isspace((unsigned char)p[len - 1])) {
+		len--;
+	}
+	if (len == 0) {
+		return false;
+	}
+
+	/* Comment lines */
+	if (len >= 2 && ((p[0] == '/' && p[1] == '/') || (p[0] == '/' && p[1] == '*') ||
+			 (p[0] == '*' && p[1] == '/'))) {
+		return true;
+	}
+
+	/* Preprocessor directives */
+	if (p[0] == '#') {
+		static const char *const directives[] = {
+			"#include", "#define", "#ifdef", "#ifndef", "#endif",
+			"#pragma",  "#undef",  "#elif",  "#else",   "#if"
+		};
+		for (size_t i = 0; i < sizeof(directives) / sizeof(directives[0]); ++i) {
+			size_t dlen = strlen(directives[i]);
+			if (len >= dlen && memcmp(p, directives[i], dlen) == 0 &&
+			    (len == dlen || isspace((unsigned char)p[dlen]) || p[dlen] == '<' ||
+			     p[dlen] == '"' || p[dlen] == '(')) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/* Exact single-token code lines */
+	static const char *const exact_code[] = {
+		"{", "}", "};", "});", "public:", "private:", "protected:",
+		"default:", "else", "else {", "} else {", "do {", "try {"
+	};
+	for (size_t i = 0; i < sizeof(exact_code) / sizeof(exact_code[0]); ++i) {
+		size_t elen = strlen(exact_code[i]);
+		if (len == elen && memcmp(p, exact_code[i], elen) == 0) {
+			return true;
+		}
+	}
+
+	if (match_list_item(p) || has_math_unicode(p, len)) {
+		return false;
+	}
+
+	/* Locate code portion before inline // comment */
+	size_t code_len = len;
+	bool in_double = false;
+	bool in_single = false;
+	for (size_t i = 0; i + 1 < len; ++i) {
+		if (!in_single && p[i] == '"') {
+			in_double = !in_double;
+		} else if (!in_double && p[i] == '\'') {
+			in_single = !in_single;
+		} else if (!in_double && !in_single && p[i] == '/' && p[i + 1] == '/') {
+			code_len = i;
+			break;
+		} else if ((in_double || in_single) && p[i] == '\\') {
+			i++;
+		}
+	}
+	while (code_len > 0 && isspace((unsigned char)p[code_len - 1])) {
+		code_len--;
+	}
+	if (code_len == 0) {
+		return true;
+	}
+
+	int prose_words = count_prose_words(p, code_len);
+	if (prose_words >= 4) {
+		return false;
+	}
+	char last_ch = p[code_len - 1];
+	if (prose_words >= 2 && (last_ch == '.' || last_ch == '?' || last_ch == '!')) {
+		return false;
+	}
+
+	/* Strong C/C++ operators and library tokens outside strings */
+	if (prose_words <= 2) {
+		static const char *const strong_tokens[] = {
+			"::", "->", "<<", ">>", "++", "--", "!=", "==", "<=", ">=",
+			"+=", "-=", "*=", "/=", "&&", "||", "nullptr", "sizeof(",
+			"static_cast<", "reinterpret_cast<", "const_cast<", "dynamic_cast<",
+			"template<", "template <", "std::", "printf(", "fprintf(",
+			"va_start(", "va_arg(", "va_end(", "cout ", "cerr "
+		};
+		for (size_t i = 0; i < sizeof(strong_tokens) / sizeof(strong_tokens[0]); ++i) {
+			size_t tlen = strlen(strong_tokens[i]);
+			if (tlen > code_len) {
+				continue;
+			}
+			for (size_t pos = 0; pos + tlen <= code_len; ++pos) {
+				if (memcmp(p + pos, strong_tokens[i], tlen) == 0) {
+					return true;
+				}
+			}
+		}
+	}
+
+	bool has_syntax = false;
+	bool has_lparen = false;
+	bool has_rparen = false;
+	bool has_brace = false;
+	bool has_colon = false;
+	for (size_t i = 0; i < code_len; ++i) {
+		char c = p[i];
+		if (c == '(') {
+			has_lparen = true;
+			has_syntax = true;
+		} else if (c == ')') {
+			has_rparen = true;
+			has_syntax = true;
+		} else if (c == '{' || c == '}') {
+			has_brace = true;
+			has_syntax = true;
+		} else if (c == ':') {
+			has_colon = true;
+			has_syntax = true;
+		} else if (c == ';' || c == '=' || c == '[' || c == ']' || c == '<' ||
+			   c == '>' || c == '*' || c == '&' || c == '_') {
+			has_syntax = true;
+		}
+	}
+
+	/* Case-sensitive code declaration / control starters */
+	if (prose_words <= 2 && has_syntax) {
+		static const char *const starters[] = {
+			"void ",      "int ",      "char ",     "char*",     "double ",
+			"float ",     "bool ",     "long ",     "short ",    "unsigned ",
+			"signed ",    "const ",    "static ",   "extern ",   "inline ",
+			"virtual ",   "constexpr ","auto ",     "struct ",   "class ",
+			"enum ",      "union ",    "typedef ",  "using ",    "namespace ",
+			"return ",    "return;",   "if (",      "if(",       "else if",
+			"for (",      "for(",      "while (",   "while(",    "switch (",
+			"switch(",    "case ",     "catch (",   "catch(",    "throw ",
+			"def ",       "fn ",       "func ",     "function ", "vector<",
+			"string "
+		};
+		for (size_t i = 0; i < sizeof(starters) / sizeof(starters[0]); ++i) {
+			size_t slen = strlen(starters[i]);
+			if (code_len >= slen && memcmp(p, starters[i], slen) == 0) {
+				return true;
+			}
+		}
+	}
+
+	/* Statements ending with semicolon */
+	if (last_ch == ';' && prose_words <= 2 && (has_syntax || code_len <= 40)) {
+		return true;
+	}
+
+	/* Block headers ending with open brace */
+	if (last_ch == '{' && prose_words <= 2 && (has_lparen || has_syntax)) {
+		return true;
+	}
+
+	/* Constructor/method signature or brace-initializer line */
+	if (prose_words <= 1 && has_lparen && has_rparen && (has_brace || has_colon)) {
+		return true;
+	}
+
+	/* Closing brace with trailing code or comment */
+	if (p[0] == '}' && prose_words <= 1) {
+		return true;
+	}
+
+	return false;
+}
+
+static bool is_data_line(const char *line) {
+	if (!line) {
+		return false;
+	}
+	const char *p = line;
+	while (*p && isspace((unsigned char)*p)) {
+		p++;
+	}
+	size_t len = strlen(p);
+	while (len > 0 && isspace((unsigned char)p[len - 1])) {
+		len--;
+	}
+	if (len < 2 || len > 120) {
+		return false;
+	}
+	if (count_prose_words(p, len) > 1) {
+		return false;
+	}
+	char first = p[0];
+	char last = p[len - 1];
+	bool starts_lit = (first == '"' || first == '\'' || first == '{' ||
+			   isdigit((unsigned char)first));
+	bool ends_lit = (last == ',' || last == '}' || last == ';');
+	return starts_lit && ends_lit;
+}
+
+static void strip_margin_numbers(const char *text, char *out, size_t out_cap) {
+	out[0] = '\0';
+	if (!text || out_cap < 2) {
+		return;
+	}
+	char *norm = normalize_unicode(text);
+	char *compact = collapse_whitespace_alloc(norm);
+	free(norm);
+
+	const char *start = compact;
+	size_t len = strlen(start);
+
+	/* Strip leading arabic or roman page number token */
+	while (len > 0) {
+		size_t tok = 0;
+		while (tok < len && start[tok] != ' ') {
+			tok++;
+		}
+		if (tok == 0 || tok == len) {
+			break;
+		}
+		char first_tok[32];
+		if (tok < sizeof(first_tok)) {
+			memcpy(first_tok, start, tok);
+			first_tok[tok] = '\0';
+			if (match_page_number(first_tok) || match_roman_page(first_tok)) {
+				start += tok;
+				len -= tok;
+				while (len > 0 && *start == ' ') {
+					start++;
+					len--;
+				}
+				continue;
+			}
+		}
+		break;
+	}
+
+	/* Strip trailing arabic or roman page number token */
+	while (len > 0) {
+		size_t end_tok = len;
+		while (end_tok > 0 && start[end_tok - 1] != ' ') {
+			end_tok--;
+		}
+		size_t tok_len = len - end_tok;
+		if (end_tok == 0 || tok_len == 0) {
+			break;
+		}
+		char last_tok[32];
+		if (tok_len < sizeof(last_tok)) {
+			memcpy(last_tok, start + end_tok, tok_len);
+			last_tok[tok_len] = '\0';
+			if (match_page_number(last_tok) || match_roman_page(last_tok)) {
+				len = end_tok;
+				while (len > 0 && start[len - 1] == ' ') {
+					len--;
+				}
+				continue;
+			}
+		}
+		break;
+	}
+
+	size_t copy_len = len < out_cap - 1 ? len : out_cap - 1;
+	memcpy(out, start, copy_len);
+	out[copy_len] = '\0';
+	free(compact);
+}
+
+static bool is_contents_header(const char *text) {
+	if (!text) {
+		return false;
+	}
+	char core[160];
+	strip_margin_numbers(text, core, sizeof(core));
+	if (!*core) {
+		return false;
+	}
+	static const char *const titles[] = {
+		"contents",          "table of contents", "list of figures",
+		"list of tables",    "list of algorithms","list of listings"
+	};
+	for (size_t i = 0; i < sizeof(titles) / sizeof(titles[0]); ++i) {
+		if (equals_ignore_case(core, titles[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool is_index_header(const char *text) {
+	if (!text) {
+		return false;
+	}
+	char core[160];
+	strip_margin_numbers(text, core, sizeof(core));
+	if (!*core || strlen(core) > 48) {
+		return false;
+	}
+	static const char *const exact_titles[] = {
+		"index", "subject index", "author index", "name index", "general index"
+	};
+	for (size_t i = 0; i < sizeof(exact_titles) / sizeof(exact_titles[0]); ++i) {
+		if (equals_ignore_case(core, exact_titles[i])) {
+			return true;
+		}
+	}
+	if (fz_strncasecmp(core, "index of ", 9) == 0) {
+		return true;
+	}
+	/* Handle alphabetical index dividers like "- U - Index" */
+	size_t clen = strlen(core);
+	if (clen >= 6 && clen <= 24 && fz_strncasecmp(core + clen - 5, "index", 5) == 0 &&
+	    core[clen - 6] == ' ') {
+		return true;
+	}
+	return false;
+}
+
+static bool is_running_header(const char *text) {
+	if (!text) {
+		return false;
+	}
+	if (match_page_number(text) || match_roman_page(text) || is_contents_header(text) ||
+	    is_index_header(text)) {
+		return true;
+	}
+	char core[160];
+	strip_margin_numbers(text, core, sizeof(core));
+	size_t len = strlen(core);
+	if (len == 0 || len > 110) {
+		return false;
+	}
+	static const char *const exact_sections[] = {
+		"preface",         "bibliography", "references", "exercises",
+		"acknowledgments", "acknowledgements", "glossary", "appendix"
+	};
+	for (size_t i = 0; i < sizeof(exact_sections) / sizeof(exact_sections[0]); ++i) {
+		if (equals_ignore_case(core, exact_sections[i])) {
+			return true;
+		}
+	}
+	if (fz_strncasecmp(core, "preface to ", 11) == 0) {
+		return true;
+	}
+	if ((len >= 9 && fz_strncasecmp(core, "chapter ", 8) == 0 &&
+	     isalnum((unsigned char)core[8])) ||
+	    (len >= 9 && fz_strncasecmp(core, "section ", 8) == 0 &&
+	     isdigit((unsigned char)core[8])) ||
+	    (len >= 10 && fz_strncasecmp(core, "appendix ", 9) == 0 &&
+	     isalnum((unsigned char)core[9])) ||
+	    (len >= 6 && fz_strncasecmp(core, "part ", 5) == 0 &&
+	     isalnum((unsigned char)core[5]))) {
+		return true;
+	}
+	/* Trailing "Chapter N" or "Section N.M" (e.g. "Functions Chapter 12") */
+	for (size_t i = 0; i + 9 <= len; ++i) {
+		if (i > 0 && core[i - 1] == ' ' &&
+		    ((fz_strncasecmp(core + i, "chapter ", 8) == 0 &&
+		      isdigit((unsigned char)core[i + 8])) ||
+		     (fz_strncasecmp(core + i, "section ", 8) == 0 &&
+		      isdigit((unsigned char)core[i + 8])))) {
+			size_t tail = i + 8;
+			while (tail < len && (isdigit((unsigned char)core[tail]) ||
+					      core[tail] == '.')) {
+				tail++;
+			}
+			if (tail == len) {
+				return true;
+			}
+		}
+	}
+	/* Numbered ALL-CAPS running header (e.g. "2.2. REGULAR EXPRESSIONS") */
+	if (isdigit((unsigned char)core[0])) {
+		size_t pos = 0;
+		bool saw_dot = false;
+		while (pos < len && (isdigit((unsigned char)core[pos]) || core[pos] == '.')) {
+			if (core[pos] == '.') {
+				saw_dot = true;
+			}
+			pos++;
+		}
+		if (saw_dot && pos < len && core[pos] == ' ') {
+			while (pos < len && core[pos] == ' ') {
+				pos++;
+			}
+			int uppers = 0;
+			int lowers = 0;
+			for (size_t k = pos; k < len; ++k) {
+				unsigned char c = (unsigned char)core[k];
+				if (c >= 'A' && c <= 'Z') {
+					uppers++;
+				} else if (c >= 'a' && c <= 'z') {
+					lowers++;
+				}
+			}
+			if (uppers >= 3 && lowers == 0) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool is_diagram_label(const char *text) {
+	if (!text) {
+		return false;
+	}
+	size_t byte_len = strlen(text);
+	size_t cp_len = count_utf8_points(text, byte_len);
+	if (cp_len == 0 || cp_len > 45) {
+		return false;
+	}
+	size_t words = count_split_words(text);
+	if (words >= 6) {
+		return false;
+	}
+	char last = text[byte_len - 1];
+	if (words >= 4 && (last == '.' || last == '!' || last == '?')) {
+		return false;
+	}
+	return true;
+}
+
 static bool is_math_display(const char *text) {
 	if (!text) {
 		return false;
@@ -2507,7 +3165,7 @@ static bool is_math_display(const char *text) {
 	if (cp_len == 0 || cp_len > 220 || starts_with_str(stripped, "```") ||
 	    starts_with_str(stripped, "|") || starts_with_str(stripped, "#") ||
 	    starts_with_str(stripped, "![") || starts_with_str(stripped, "$$") ||
-	    match_url_token(stripped)) {
+	    match_url_token(stripped) || is_code_line(stripped)) {
 		free(stripped);
 		return false;
 	}
