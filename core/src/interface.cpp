@@ -16,11 +16,134 @@
 #include <iostream>
 #include <mutex>
 #include <random>
+#include <string>
 #include <unordered_set>
 
 #include "../include/ai.hpp"
 #include "../include/parser.hpp"
 #include "../src/CUDA/transfer.cuh"
+
+namespace
+{
+
+constexpr const char* replacement_sequence = "\xEF\xBF\xBD";
+
+size_t expected_utf8_length(unsigned char lead_byte)
+{
+	if (lead_byte <= 0x7FU)
+	{
+		return 1U;
+	}
+	if (lead_byte >= 0xC2U && lead_byte <= 0xDFU)
+	{
+		return 2U;
+	}
+	if (lead_byte >= 0xE0U && lead_byte <= 0xEFU)
+	{
+		return 3U;
+	}
+	if (lead_byte >= 0xF0U && lead_byte <= 0xF4U)
+	{
+		return 4U;
+	}
+	return 0U;
+}
+
+bool valid_utf8_continuation(unsigned char first_byte, unsigned char current_byte, size_t offset)
+{
+	if (offset == 1U)
+	{
+		if (first_byte == 0xE0U)
+		{
+			return current_byte >= 0xA0U && current_byte <= 0xBFU;
+		}
+		if (first_byte == 0xEDU)
+		{
+			return current_byte >= 0x80U && current_byte <= 0x9FU;
+		}
+		if (first_byte == 0xF0U)
+		{
+			return current_byte >= 0x90U && current_byte <= 0xBFU;
+		}
+		if (first_byte == 0xF4U)
+		{
+			return current_byte >= 0x80U && current_byte <= 0x8FU;
+		}
+	}
+	return current_byte >= 0x80U && current_byte <= 0xBFU;
+}
+
+class Utf8StreamDecoder
+{
+public:
+	std::string decode_chunk(const std::string& bytes)
+	{
+		std::string output;
+		output.reserve(bytes.size() + pending_bytes_.size());
+
+		for (size_t index = 0; index < bytes.size();)
+		{
+			const unsigned char current_byte = static_cast<unsigned char>(bytes[index]);
+			if (pending_bytes_.empty())
+			{
+				const size_t sequence_length = expected_utf8_length(current_byte);
+				if (sequence_length == 1U)
+				{
+					output.push_back(static_cast<char>(current_byte));
+				}
+				else if (sequence_length > 1U)
+				{
+					pending_bytes_.push_back(static_cast<char>(current_byte));
+					expected_length_ = sequence_length;
+				}
+				else
+				{
+					output.append(replacement_sequence);
+				}
+				++index;
+				continue;
+			}
+
+			const unsigned char first_byte = static_cast<unsigned char>(pending_bytes_[0]);
+			if (valid_utf8_continuation(first_byte, current_byte, pending_bytes_.size()))
+			{
+				pending_bytes_.push_back(static_cast<char>(current_byte));
+				if (pending_bytes_.size() == expected_length_)
+				{
+					output.append(pending_bytes_);
+					pending_bytes_.clear();
+					expected_length_ = 0U;
+				}
+				++index;
+			}
+			else
+			{
+				output.append(replacement_sequence);
+				pending_bytes_.clear();
+				expected_length_ = 0U;
+			}
+		}
+
+		return output;
+	}
+
+	std::string flush_pending()
+	{
+		if (pending_bytes_.empty())
+		{
+			return {};
+		}
+		pending_bytes_.clear();
+		expected_length_ = 0U;
+		return replacement_sequence;
+	}
+
+private:
+	std::string pending_bytes_;
+	size_t expected_length_ = 0U;
+};
+
+} // namespace
 
 bool AI::predict(const std::vector<std::bfloat16_t>& context_window,
                  std::vector<float>& output_prediction)
@@ -526,6 +649,32 @@ bool AI::generate(const std::string& prompt,
 		return candidates.front().second;
 	};
 
+	Utf8StreamDecoder utf8_decoder;
+	auto emit_token = [&](const std::string& raw_token)
+	{
+		if (!token_callback)
+		{
+			return;
+		}
+		const std::string decoded_chunk = utf8_decoder.decode_chunk(raw_token);
+		if (!decoded_chunk.empty())
+		{
+			token_callback(decoded_chunk);
+		}
+	};
+	auto flush_tokens = [&]()
+	{
+		if (!token_callback)
+		{
+			return;
+		}
+		const std::string trailing_chunk = utf8_decoder.flush_pending();
+		if (!trailing_chunk.empty())
+		{
+			token_callback(trailing_chunk);
+		}
+	};
+
 	const bool use_trained_kv_cache =
 	    (enable_transformer && !layer_weights.empty() &&
 		 layer_weights[0].d_query_weights != nullptr && gpu_embeddings.d_table != nullptr);
@@ -533,8 +682,26 @@ bool AI::generate(const std::string& prompt,
 	if (use_trained_kv_cache)
 	{
 		const size_t max_cache_len =
-		    std::min<size_t>(config::max_seq_len_cap, tokens.size() + max_new_tokens + 1U);
-		if (!ensure_trained_cache(max_cache_len))
+		    (tokens.size() < config::max_seq_len_cap &&
+		     max_new_tokens < config::max_seq_len_cap - tokens.size())
+		        ? (tokens.size() + max_new_tokens + 1U)
+		        : config::max_seq_len_cap;
+		size_t target_capacity = trained_cache_capacity;
+		if (target_capacity < max_cache_len)
+		{
+			target_capacity = std::max<size_t>(config::context_window_size, max_cache_len);
+			if (trained_cache_capacity > 0U)
+			{
+				const size_t doubled_capacity =
+				    (trained_cache_capacity <= config::max_seq_len_cap / 2U)
+				        ? (trained_cache_capacity * 2U)
+				        : config::max_seq_len_cap;
+				target_capacity = std::max<size_t>(target_capacity, doubled_capacity);
+			}
+			target_capacity = std::min<size_t>(config::max_seq_len_cap, target_capacity);
+		}
+		if (!ensure_trained_cache(target_capacity) &&
+		    (target_capacity == max_cache_len || !ensure_trained_cache(max_cache_len)))
 		{
 			return false;
 		}
@@ -580,10 +747,7 @@ bool AI::generate(const std::string& prompt,
 
 			last_predicted_token_id = token_id;
 
-			if (token_callback)
-			{
-				token_callback(parser.token_to_string(input, token_id));
-			}
+			emit_token(parser.token_to_string(input, token_id));
 
 			history.push_back(token_id);
 			if (step + 1 < max_new_tokens)
@@ -599,6 +763,7 @@ bool AI::generate(const std::string& prompt,
 				++current_pos;
 			}
 		}
+		flush_tokens();
 		return true;
 	}
 
@@ -641,14 +806,12 @@ bool AI::generate(const std::string& prompt,
 			break;
 		}
 
-		if (token_callback)
-		{
-			token_callback(parser.token_to_string(input, token_id));
-		}
+		emit_token(parser.token_to_string(input, token_id));
 
 		std::rotate(context_ids.begin(), context_ids.begin() + 1, context_ids.end());
 		context_ids.back() = token_id;
 	}
 
+	flush_tokens();
 	return true;
 }
