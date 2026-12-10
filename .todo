@@ -9,12 +9,12 @@
 
 Every single failure visible in `output.md` (verbatim loops, `int x1; int y2; int z3; x5==y4 = 7; z6 += y8;`, `$$`, `■ Chapter Five`, `### void f(int n) {`, `Ex 11.7∗A`, `Discussions94.`, textbook continuation instead of answering questions) is caused by **8 compounding engineering bugs**, NOT random bad luck:
 
-1. **Inverted & Over-Aggressive Repetition Penalty (`1.35f` Applied EVEN in Greedy `Temp: 0.00`):**
+<!-- 1. **Inverted & Over-Aggressive Repetition Penalty (`1.35f` Applied EVEN in Greedy `Temp: 0.00`):**
    - `output.md:59` wrongly diagnoses "Missing Repetition Penalty." In reality, `core/src/interface.cpp:267` hardcodes `constexpr float repetition_penalty = 1.35f` (standard for base models is `1.05–1.12`, and **1.00 / disabled** in greedy mode) over a fixed **64-token lookback** (`interface.cpp:466`), and applies it inside the `temperature <= 1e-4f` greedy branch (`interface.cpp:288-295`).
 
    - **Direct proof in `output.md`:**
      - At `Temp: 0.00`, `hello` (`output.md:170-179`), `What is a pointer in C++?` (`183-188`), and `Explain how memory allocation works.` (`194-199`) all loop verbatim right after **~64 tokens**—the exact moment the opening tokens fall out of the 64-token penalty window!
-     - At `Temp: 0.70` (`output.md:221-225`), penalizing recently used variable/digit/operator tokens by `1.35×` forces the model to invent nonsensical incrementing tokens: `int x1; int y2; int z3; $$ x5==y4 = 7; $$ z6 += y8;`.
+     - At `Temp: 0.70` (`output.md:221-225`), penalizing recently used variable/digit/operator tokens by `1.35×` forces the model to invent nonsensical incrementing tokens: `int x1; int y2; int z3; $$ x5==y4 = 7; $$ z6 += y8;`. -->
 
 2. **Greedy Default (`Temp: 0.00`), Stateless Trained Chat, & Hardcoded 128-Token Cap:**
    - `core/src/main.cpp:726` initializes `float current_temp = 0.0f;` (ignoring `config::default_temperature = 0.7f`).
