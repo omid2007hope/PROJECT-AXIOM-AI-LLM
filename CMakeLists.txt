@@ -1,5 +1,4 @@
 cmake_minimum_required(VERSION 3.22)
-project(Axiom LANGUAGES CXX CUDA)
 
 # ==============================================================================
 # MANDATORY LICENSE ACCEPTANCE GATE (CLICKWRAP / COMMAND-WRAP ASSENT)
@@ -45,4 +44,6 @@ else()
     message(STATUS "[LEGAL] Licensee accepted Project Axiom License v2.0 (${AXIOM_LICENSE_FILE} | ${AXIOM_LICENSE_URL}).")
     message(STATUS "[LEGAL] Scope: Personal non-commercial evaluation only; B2B forum: Handelsgericht Wien (SHA-256 verified).")
 endif()
+
+project(Axiom LANGUAGES CXX CUDA)
 
