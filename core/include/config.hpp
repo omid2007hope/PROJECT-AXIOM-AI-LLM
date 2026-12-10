@@ -347,6 +347,7 @@ struct SamplingConfig
 	int top_k = Config::default_top_k;
 	float top_p = Config::default_top_p;
 	uint64_t seed = 0;
+	float repetition_penalty = Config::repetition_penalty;
 };
 
 struct AxiomModelConfig

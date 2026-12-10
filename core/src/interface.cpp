@@ -347,19 +347,6 @@ bool AI::generate(const std::string& prompt,
 				if (!std::isfinite(val))
 					continue;
 
-				if (recent_tokens.find(id) != recent_tokens.end())
-				{
-					if (is_logits)
-					{
-						val = (val > 0.0f) ? (val / config::default_repetition_penalty)
-						                   : (val * config::default_repetition_penalty);
-					}
-					else
-					{
-						val /= config::default_repetition_penalty;
-					}
-				}
-
 				if (val > best_score)
 				{
 					best_score = val;
@@ -368,6 +355,9 @@ bool AI::generate(const std::string& prompt,
 			}
 			return best_id;
 		}
+
+		const float penalty =
+		    (config.repetition_penalty > 1.0f) ? config.repetition_penalty : 1.0f;
 
 		std::vector<std::pair<float, uint32_t>> candidates;
 		candidates.reserve(std::min<size_t>(vocab_sz, allowed_count + 1));
@@ -385,10 +375,9 @@ bool AI::generate(const std::string& prompt,
 
 				float val = scores[id];
 
-				if (recent_tokens.find(id) != recent_tokens.end())
+				if (penalty > 1.0f && recent_tokens.find(id) != recent_tokens.end())
 				{
-					val = (val > 0.0f) ? (val / config::default_repetition_penalty)
-					                   : (val * config::default_repetition_penalty);
+					val = (val > 0.0f) ? (val / penalty) : (val * penalty);
 				}
 
 				float scaled = val * inv_temp;
@@ -443,9 +432,9 @@ bool AI::generate(const std::string& prompt,
 
 				if (std::isfinite(p) && p > 0.0f)
 				{
-					if (recent_tokens.find(id) != recent_tokens.end())
+					if (penalty > 1.0f && recent_tokens.find(id) != recent_tokens.end())
 					{
-						p /= config::default_repetition_penalty;
+						p /= penalty;
 					}
 
 					candidates.emplace_back(p, id);
@@ -568,12 +557,15 @@ bool AI::generate(const std::string& prompt,
 		for (size_t step = 0; step < max_new_tokens; ++step)
 		{
 			std::unordered_set<uint32_t> recent_tokens;
-			const size_t lookback = std::min<size_t>(history.size(), 64);
-			for (size_t k = history.size() - lookback; k < history.size(); ++k)
+			if (config.temperature > 1e-4f && config.repetition_penalty > 1.0f)
 			{
-				if (history[k] != vocab::PAD)
+				const size_t lookback = std::min<size_t>(history.size(), 64);
+				for (size_t k = history.size() - lookback; k < history.size(); ++k)
 				{
-					recent_tokens.insert(history[k]);
+					if (history[k] != vocab::PAD)
+					{
+						recent_tokens.insert(history[k]);
+					}
 				}
 			}
 
@@ -616,12 +608,15 @@ bool AI::generate(const std::string& prompt,
 		}
 
 		std::unordered_set<uint32_t> recent_tokens;
-		const size_t lookback = std::min<size_t>(context_ids.size(), 64);
-		for (size_t k = context_ids.size() - lookback; k < context_ids.size(); ++k)
+		if (config.temperature > 1e-4f && config.repetition_penalty > 1.0f)
 		{
-			if (context_ids[k] != vocab::PAD)
+			const size_t lookback = std::min<size_t>(context_ids.size(), 64);
+			for (size_t k = context_ids.size() - lookback; k < context_ids.size(); ++k)
 			{
-				recent_tokens.insert(context_ids[k]);
+				if (context_ids[k] != vocab::PAD)
+				{
+					recent_tokens.insert(context_ids[k]);
+				}
 			}
 		}
 
