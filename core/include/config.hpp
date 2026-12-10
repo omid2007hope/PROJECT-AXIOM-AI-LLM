@@ -149,7 +149,7 @@ struct Config
 
 	// Temperature
 	static constexpr float default_temperature = axiom::EMBEDDING_TEMP;
-	static constexpr float default_gpu_embedding_temperature = axiom::EMBEDDING_TEMP;
+	static constexpr float default_gpu_embedding_temperature = axiom::EMBEDDING_TEMP_FALLBACK;
 	static constexpr float fallback_gpu_embedding_temperature = axiom::EMBEDDING_TEMP_FALLBACK;
 
 	// Transformer weights and  memory allocation in memory_allocation.cu
@@ -241,11 +241,6 @@ constexpr float default_gpu_embedding_temperature =
         : Config::fallback_gpu_embedding_temperature;
 
 constexpr float fallback_gpu_embedding_temperature = Config::fallback_gpu_embedding_temperature;
-
-constexpr float inv_temp =
-    (Config::default_gpu_embedding_temperature > 1e-4f)
-        ? (Config::fallback_gpu_embedding_temperature / Config::default_gpu_embedding_temperature)
-        : Config::fallback_gpu_embedding_temperature;
 
 // Transformer weights and  memory allocation in memory_allocation.cu
 // Brings back Transformer weights to initial random state

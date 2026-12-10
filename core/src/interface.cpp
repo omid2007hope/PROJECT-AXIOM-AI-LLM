@@ -241,7 +241,8 @@ bool AI::generate(const std::string& prompt,
 		}
 	} temperature_guard {gpu_embeddings.temperature, gpu_embeddings.temperature};
 
-	gpu_embeddings.temperature = config::default_gpu_embedding_temperature;
+	gpu_embeddings.temperature =
+	    (config.temperature > 1e-4f) ? config.temperature : config::fallback_gpu_embedding_temperature;
 
 	if (prompt.empty() || max_new_tokens == 0)
 	{
@@ -324,11 +325,12 @@ bool AI::generate(const std::string& prompt,
 	                              size_t step_index,
 	                              const std::unordered_set<uint32_t>& recent_tokens) -> uint32_t
 	{
-		const float inv_temp = config::inv_temp;
+		const float inv_temp =
+		    (config.temperature > 1e-4f) ? (1.0f / config.temperature) : 1.0f;
 
 		const bool eos_allowed_now = (allow_eos && step_index >= 4);
 
-		if (config::default_gpu_embedding_temperature <= 1e-4f)
+		if (config.temperature <= 1e-4f)
 		{
 			float best_score = -1e30f;
 
