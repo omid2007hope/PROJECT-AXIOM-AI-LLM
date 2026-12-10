@@ -62,6 +62,13 @@
 // Number of layers in the Transformer (24 layers @ D=2048, FFN=6144 -> 1.47B tied / 1.78B untied)
 #define AXIOM_Weight_LAYERS 24U
 
+// Gpus Embedding Temperature, gpu_types.cuh
+#define AXIOM_EMBEDDING_TEMP 0.7f
+
+// Gpus Embedding Temperature, gpu_types.cuh FALLBACK
+// RULE !!!, ALWAYS KEEP 1.0f
+#define AXIOM_EMBEDDING_TEMP_FALLBACK 1.0f
+
 #ifdef __cplusplus
 namespace axiom
 {
@@ -80,6 +87,8 @@ constexpr size_t PAGED_TOTAL_BLOCKS = AXIOM_PAGED_TOTAL_BLOCKS;
 constexpr size_t PAGED_BLOCK_SIZE = AXIOM_PAGED_BLOCK_SIZE;
 constexpr size_t TRANSFORMER_LAYER_COUNT = AXIOM_Weight_LAYERS;
 constexpr float NORM_EPSILON = AXIOM_NORM_EPSILON;
+constexpr float EMBEDDING_TEMP = AXIOM_EMBEDDING_TEMP;
+constexpr float EMBEDDING_TEMP_FALLBACK = AXIOM_EMBEDDING_TEMP_FALLBACK;
 
 static_assert(VOCAB_SIZE % 128 == 0, "VOCAB_SIZE must be 128-aligned for Tensor Core LM head");
 static_assert(TOKEN_DIM % NUM_HEADS == 0, "TOKEN_DIM must be evenly divisible by NUM_HEADS");

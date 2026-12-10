@@ -86,8 +86,7 @@ extern "C"
 		void* final_moment_second = nullptr;  // device ptr to float (embedding_dim)
 		void* final_scale_gradient = nullptr; // device ptr to float (embedding_dim)
 
-		float temperature = 1.0;
-	};
+		float temperature = (axiom::EMBEDDING_TEMP >  1e-4f) ? axiom::EMBEDDING_TEMP : axiom::EMBEDDING_TEMP_FALLBACK;
 
 	// GPU-side mirror of the AI weights and biases.
 	struct GpuWeights

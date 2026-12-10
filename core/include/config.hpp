@@ -123,20 +123,21 @@ struct Config
 	static constexpr uint32_t axiom_model_magic = 0x4D4F4958U; // "XIOM"
 	static constexpr uint32_t axiom_model_version = 2U;
 	static constexpr size_t axiom_model_header_bytes = 64;
-	static constexpr uint64_t xform_magic = 0x5458464DU; // "TXFM"
+	static constexpr uint64_t xform_magic = 0x5458464DU;    // "TXFM"
 	static constexpr uint64_t xform_v2_magic = 0x54584632U; // "TXF2"
 	static constexpr uint64_t xform_v3_magic = 0x54584633U; // "TXF3"
-	static constexpr uint32_t num_layers = static_cast<uint32_t>(axiom::TRANSFORMER_LAYER_COUNT); // 24
+	static constexpr uint32_t num_layers =
+	    static_cast<uint32_t>(axiom::TRANSFORMER_LAYER_COUNT); // 24
 	static constexpr float rms_norm_eps = axiom::NORM_EPSILON;
 	static constexpr float rope_theta = AXIOM_ROPE_THETA;
 	static constexpr uint32_t max_seq_len_cap =
 	    static_cast<uint32_t>(axiom::PAGED_TOTAL_BLOCKS * axiom::PAGED_BLOCK_SIZE); // 32768U
-	static constexpr size_t mmap_chunk_bytes = 128ULL * 1024ULL * 1024ULL; // 128 MB for 16 GB DDR5 safety
+	static constexpr size_t mmap_chunk_bytes =
+	    128ULL * 1024ULL * 1024ULL; // 128 MB for 16 GB DDR5 safety
 	static constexpr size_t paged_total_blocks = axiom::PAGED_TOTAL_BLOCKS;
 	static constexpr size_t paged_block_size = axiom::PAGED_BLOCK_SIZE;
 	static constexpr size_t default_max_new_tokens = 512;
-	static constexpr float default_temperature = 0.7f;
-  	static constexpr float repetition_penalty = 1.05f;
+	static constexpr float repetition_penalty = 1.05f;
 	static constexpr int default_top_k = 40;
 	static constexpr float default_top_p = 0.9f;
 	static constexpr size_t default_vocab_size = 32768;
@@ -145,7 +146,11 @@ struct Config
 	static constexpr float adamw_beta2 = 0.95f;
 	static constexpr size_t default_num_experts = 8;
 	static constexpr int default_graph_benchmark_iterations = 100;
-	static constexpr float default_gpu_embedding_temperature = 1.0;
+
+	// Temperature
+	static constexpr float default_temperature = axiom::EMBEDDING_TEMP;
+	static constexpr float default_gpu_embedding_temperature = axiom::EMBEDDING_TEMP;
+	static constexpr float fallback_gpu_embedding_temperature = axiom::EMBEDDING_TEMP_FALLBACK;
 
 	// Transformer weights and  memory allocation in memory_allocation.cu
 	// Brings back Transformer weights to initial random state
@@ -218,7 +223,6 @@ constexpr size_t paged_total_blocks = Config::paged_total_blocks;
 constexpr size_t paged_block_size = Config::paged_block_size;
 constexpr float default_repetition_penalty = Config::repetition_penalty;
 constexpr size_t default_max_new_tokens = Config::default_max_new_tokens;
-constexpr float default_temperature = Config::default_temperature;
 constexpr int default_top_k = Config::default_top_k;
 constexpr float default_top_p = Config::default_top_p;
 constexpr size_t default_vocab_size = Config::default_vocab_size;
@@ -227,7 +231,21 @@ constexpr float max_gradient_norm = Config::max_gradient_norm;
 constexpr float adamw_beta2 = Config::adamw_beta2;
 constexpr size_t default_num_experts = Config::default_num_experts;
 constexpr int default_graph_benchmark_iterations = Config::default_graph_benchmark_iterations;
-constexpr float default_gpu_embedding_temperature = Config::default_gpu_embedding_temperature; 
+
+// Temperature
+constexpr float default_temperature = Config::default_temperature;
+
+constexpr float default_gpu_embedding_temperature =
+    (Config::default_gpu_embedding_temperature > 1e-4f)
+        ? Config::default_gpu_embedding_temperature
+        : Config::fallback_gpu_embedding_temperature;
+
+constexpr float fallback_gpu_embedding_temperature = Config::fallback_gpu_embedding_temperature;
+
+constexpr float inv_temp =
+    (Config::default_gpu_embedding_temperature > 1e-4f)
+        ? (Config::fallback_gpu_embedding_temperature / Config::default_gpu_embedding_temperature)
+        : Config::fallback_gpu_embedding_temperature;
 
 // Transformer weights and  memory allocation in memory_allocation.cu
 // Brings back Transformer weights to initial random state
@@ -286,15 +304,21 @@ constexpr uint32_t IM_START_TOKEN_ID = 151644;
 constexpr uint32_t IM_END_TOKEN_ID = 151645;
 
 static_assert(EOS + 1 == VISUAL_START_ID, "Special and VISUAL vocab ranges must be contiguous");
-static_assert(VISUAL_END_ID - VISUAL_START_ID + 1 == 256, "VISUAL codebook must have 256 byte slots");
+static_assert(VISUAL_END_ID - VISUAL_START_ID + 1 == 256,
+              "VISUAL codebook must have 256 byte slots");
 static_assert(VISUAL_END_ID + 1 == VIDEO_START_ID, "VISUAL and VIDEO ranges must be contiguous");
 static_assert(VIDEO_END_ID - VIDEO_START_ID + 1 == 256, "VIDEO codebook must have 256 byte slots");
-static_assert(VIDEO_END_ID + 1 == ACOUSTIC_START_ID, "VIDEO and ACOUSTIC ranges must be contiguous");
-static_assert(ACOUSTIC_END_ID - ACOUSTIC_START_ID + 1 == 256, "ACOUSTIC codebook must have 256 byte slots");
+static_assert(VIDEO_END_ID + 1 == ACOUSTIC_START_ID,
+              "VIDEO and ACOUSTIC ranges must be contiguous");
+static_assert(ACOUSTIC_END_ID - ACOUSTIC_START_ID + 1 == 256,
+              "ACOUSTIC codebook must have 256 byte slots");
 static_assert(ACOUSTIC_END_ID + 1 == TEXT_START_ID, "ACOUSTIC and TEXT ranges must be contiguous");
-static_assert(TEXT_MAX_ID + 1 == EXPANSION_START_ID, "TEXT and EXPANSION ranges must be contiguous");
-static_assert(EXPANSION_MAX_ID - EXPANSION_START_ID + 1 == 512, "EXPANSION range must preserve 512 slots");
-static_assert(EXPANSION_MAX_ID < ENDOFTEXT_TOKEN_ID, "EXPANSION slots must not collide with chat tokens");
+static_assert(TEXT_MAX_ID + 1 == EXPANSION_START_ID,
+              "TEXT and EXPANSION ranges must be contiguous");
+static_assert(EXPANSION_MAX_ID - EXPANSION_START_ID + 1 == 512,
+              "EXPANSION range must preserve 512 slots");
+static_assert(EXPANSION_MAX_ID < ENDOFTEXT_TOKEN_ID,
+              "EXPANSION slots must not collide with chat tokens");
 static_assert(IM_END_TOKEN_ID < VOCAB_SIZE, "Chat template token IDs must fit within VOCAB_SIZE");
 } // namespace vocab
 
