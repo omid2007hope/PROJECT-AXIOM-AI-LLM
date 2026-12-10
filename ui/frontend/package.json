@@ -1,23 +1,23 @@
 {
-  "license": "LicenseRef-Axiom-Proprietary-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "name": "my-project",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-  "license": "LicenseRef-Axiom-Proprietary-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
-  "license": "LicenseRef-Axiom-Proprietary-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-  "license": "LicenseRef-Axiom-Proprietary-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "@eslint/js": "^10.0.1",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
