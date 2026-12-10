@@ -119,7 +119,7 @@ struct Config
 	// Transformer, MoE, PagedAttention & Generation defaults (RTX 4080 Laptop 12 GB profile)
 	// 4 layers fits full FP32 AdamW (16 B/param, tied embeddings) in ~9.5 GB VRAM;
 	// raise to 8-12 only with BF16/8-bit optimizer states or LoRA.
-	static constexpr size_t default_training_layers = 4;
+	static constexpr size_t default_training_layers = 24;
 	static constexpr uint32_t axiom_model_magic = 0x4D4F4958U; // "XIOM"
 	static constexpr uint32_t axiom_model_version = 2U;
 	static constexpr size_t axiom_model_header_bytes = 64;
