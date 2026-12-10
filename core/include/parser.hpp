@@ -33,10 +33,8 @@
 
 #include "config.hpp"
 
-
-
-
-struct Test {
+struct Test
+{
 	std::vector<std::string> test_input {};
 
 	std::vector<std::string> data_image = {};
@@ -44,13 +42,15 @@ struct Test {
 	std::vector<std::string> data_voice = {};
 };
 
-struct BytePairMerge {
+struct BytePairMerge
+{
 	uint32_t left_token = 0;
 	uint32_t right_token = 0;
 	uint32_t merged_token = 0;
 };
 
-struct Input {
+struct Input
+{
 	std::vector<uint32_t> tokenized_data = {};
 	std::vector<std::bfloat16_t> embedded_data = {};
 
@@ -90,37 +90,42 @@ struct Input {
 	uint32_t next_voice_id = vocab::ACOUSTIC_START_ID;
 };
 
-inline uint64_t pack_token_pair(uint32_t left_token, uint32_t right_token) {
+inline uint64_t pack_token_pair(uint32_t left_token, uint32_t right_token)
+{
 	return (static_cast<uint64_t>(left_token) << 32) | static_cast<uint64_t>(right_token);
 }
 
-inline void rebuild_merge_ranks(Input& input) {
+inline void rebuild_merge_ranks(Input& input)
+{
 	input.merge_rank_table.clear();
 	input.merge_rank_table.reserve(input.byte_pair_merges.size());
-	for (size_t rank = 0; rank < input.byte_pair_merges.size(); ++rank) {
+	for (size_t rank = 0; rank < input.byte_pair_merges.size(); ++rank)
+	{
 		const BytePairMerge& merge = input.byte_pair_merges[rank];
 		input.merge_rank_table[pack_token_pair(merge.left_token, merge.right_token)] =
-			static_cast<uint32_t>(rank);
+		    static_cast<uint32_t>(rank);
 	}
 }
 
 // Deterministic 64-bit FNV-1a checksum over token IDs, bytes, and merge rules
-inline uint64_t compute_vocabulary_checksum(const Input& input) {
-	if (input.main_dictionary.empty()) {
+inline uint64_t compute_vocabulary_checksum(const Input& input)
+{
+	if (input.main_dictionary.empty())
+	{
 		return 0ULL;
 	}
 	uint64_t hash_state = 14695981039346656037ULL;
 	constexpr uint64_t hash_prime = 1099511628211ULL;
-	auto mix_bytes = [&](const void* data, size_t count) {
+	auto mix_bytes = [&](const void* data, size_t count)
+	{
 		const uint8_t* bytes = static_cast<const uint8_t*>(data);
-		for (size_t i = 0; i < count; ++i) {
+		for (size_t i = 0; i < count; ++i)
+		{
 			hash_state ^= static_cast<uint64_t>(bytes[i]);
 			hash_state *= hash_prime;
 		}
 	};
-	auto mix_value = [&](auto value) {
-		mix_bytes(&value, sizeof(value));
-	};
+	auto mix_value = [&](auto value) { mix_bytes(&value, sizeof(value)); };
 
 	const char version_tag[8] = {'A', 'X', 'V', 'O', 'C', 'A', 'B', '2'};
 	mix_bytes(version_tag, sizeof(version_tag));
@@ -128,27 +133,35 @@ inline uint64_t compute_vocabulary_checksum(const Input& input) {
 
 	std::vector<std::pair<uint32_t, const std::string*>> sorted_entries;
 	sorted_entries.reserve(input.main_dictionary.size());
-	for (const auto& entry : input.main_dictionary) {
+	for (const auto& entry : input.main_dictionary)
+	{
 		sorted_entries.emplace_back(entry.second, &entry.first);
 	}
-	std::sort(sorted_entries.begin(), sorted_entries.end(), [](const auto& left, const auto& right) {
-		if (left.first != right.first) {
-			return left.first < right.first;
-		}
-		return *left.second < *right.second;
-	});
+	std::sort(sorted_entries.begin(),
+	          sorted_entries.end(),
+	          [](const auto& left, const auto& right)
+	          {
+		          if (left.first != right.first)
+		          {
+			          return left.first < right.first;
+		          }
+		          return *left.second < *right.second;
+	          });
 
 	mix_value(static_cast<uint64_t>(sorted_entries.size()));
-	for (const auto& entry : sorted_entries) {
+	for (const auto& entry : sorted_entries)
+	{
 		mix_value(entry.first);
 		mix_value(static_cast<uint64_t>(entry.second->size()));
-		if (!entry.second->empty()) {
+		if (!entry.second->empty())
+		{
 			mix_bytes(entry.second->data(), entry.second->size());
 		}
 	}
 
 	mix_value(static_cast<uint64_t>(input.byte_pair_merges.size()));
-	for (const BytePairMerge& merge : input.byte_pair_merges) {
+	for (const BytePairMerge& merge : input.byte_pair_merges)
+	{
 		mix_value(merge.left_token);
 		mix_value(merge.right_token);
 		mix_value(merge.merged_token);
@@ -158,63 +171,83 @@ inline uint64_t compute_vocabulary_checksum(const Input& input) {
 }
 
 // Computes Tensor Core 8-aligned active vocabulary upper bound across all loaded modalities
-inline size_t compute_active_vocabulary(const Input& input, size_t max_vocabulary) {
+inline size_t compute_active_vocabulary(const Input& input, size_t max_vocabulary)
+{
 	size_t highest_token = 0;
-	if (input.next_text_id > vocab::TEXT_START_ID) {
+	if (input.next_text_id > vocab::TEXT_START_ID)
+	{
 		highest_token = static_cast<size_t>(input.next_text_id);
 	}
-	for (const auto& entry : input.main_dictionary) {
+	for (const auto& entry : input.main_dictionary)
+	{
 		const size_t candidate = static_cast<size_t>(entry.second) + 1ULL;
-		if (candidate > highest_token) {
+		if (candidate > highest_token)
+		{
 			highest_token = candidate;
 		}
 	}
-	if (!input.image_dictionary.empty()) {
+	if (!input.image_dictionary.empty())
+	{
 		const size_t visual_bound = static_cast<size_t>(vocab::VISUAL_END_ID) + 1ULL;
-		if (visual_bound > highest_token) {
+		if (visual_bound > highest_token)
+		{
 			highest_token = visual_bound;
 		}
 	}
-	if (!input.video_dictionary.empty()) {
+	if (!input.video_dictionary.empty())
+	{
 		const size_t video_bound = static_cast<size_t>(vocab::VIDEO_END_ID) + 1ULL;
-		if (video_bound > highest_token) {
+		if (video_bound > highest_token)
+		{
 			highest_token = video_bound;
 		}
 	}
-	if (!input.voice_dictionary.empty()) {
+	if (!input.voice_dictionary.empty())
+	{
 		const size_t acoustic_bound = static_cast<size_t>(vocab::ACOUSTIC_END_ID) + 1ULL;
-		if (acoustic_bound > highest_token) {
+		if (acoustic_bound > highest_token)
+		{
 			highest_token = acoustic_bound;
 		}
 	}
-	if (highest_token == 0) {
+	if (highest_token == 0)
+	{
 		return 0;
 	}
 	const size_t aligned_vocabulary = (highest_token + 7ULL) & ~7ULL;
 	return (max_vocabulary > 0 && aligned_vocabulary > max_vocabulary) ? max_vocabulary
-																	   : aligned_vocabulary;
+	                                                                   : aligned_vocabulary;
 }
 
 // ***********
 // File size formatter
 // ***********
-inline std::string format_file_size(uintmax_t bytes) {
+inline std::string format_file_size(uintmax_t bytes)
+{
 	std::ostringstream oss;
 
-	if (bytes < 1024) {
+	if (bytes < 1024)
+	{
 		oss << bytes << " B";
-	} else if (bytes < 1024 * 1024) {
+	}
+	else if (bytes < 1024 * 1024)
+	{
 		oss << std::fixed << std::setprecision(1) << (bytes / 1024.0) << " KB";
-	} else if (bytes < 1024ULL * 1024ULL * 1024ULL) {
+	}
+	else if (bytes < 1024ULL * 1024ULL * 1024ULL)
+	{
 		oss << std::fixed << std::setprecision(1) << (bytes / (1024.0 * 1024.0)) << " MB";
-	} else {
+	}
+	else
+	{
 		oss << std::fixed << std::setprecision(2) << (bytes / (1024.0 * 1024.0 * 1024.0)) << " GB";
 	}
 
 	return oss.str();
 }
 
-class Parser {
+class Parser
+{
 private:
 	// Binary file written by embedding(); decided by the caller.
 	std::filesystem::path embedded_path;
@@ -232,11 +265,14 @@ private:
 	bool streaming_to_disk_ = false;
 	bool stream_write_failed_ = false;
 
-	void emit_token(Input& input, uint32_t token_id) {
-		if (streaming_to_disk_) {
+	void emit_token(Input& input, uint32_t token_id)
+	{
+		if (streaming_to_disk_)
+		{
 			active_ocean_buffer_.push_back(token_id);
 			++active_ocean_count_;
-			if (active_ocean_buffer_.size() >= (config::chunk_tokens * 4)) {
+			if (active_ocean_buffer_.size() >= (config::chunk_tokens * 4))
+			{
 				flush_ocean_buffer();
 			}
 			return;
@@ -244,20 +280,24 @@ private:
 		input.tokenized_data.push_back(token_id);
 	}
 
-	void flush_ocean_buffer() {
-		if (!streaming_to_disk_ || active_ocean_buffer_.empty() || stream_write_failed_) {
+	void flush_ocean_buffer()
+	{
+		if (!streaming_to_disk_ || active_ocean_buffer_.empty() || stream_write_failed_)
+		{
 			return;
 		}
 		active_ocean_stream_.write(
-			reinterpret_cast<const char*>(active_ocean_buffer_.data()),
-			static_cast<std::streamsize>(active_ocean_buffer_.size() * sizeof(uint32_t)));
-		if (!active_ocean_stream_) {
+		    reinterpret_cast<const char*>(active_ocean_buffer_.data()),
+		    static_cast<std::streamsize>(active_ocean_buffer_.size() * sizeof(uint32_t)));
+		if (!active_ocean_stream_)
+		{
 			stream_write_failed_ = true;
 		}
 		active_ocean_buffer_.clear();
 	}
 
-	size_t active_token_count(const Input& input) const {
+	size_t active_token_count(const Input& input) const
+	{
 		return streaming_to_disk_ ? active_ocean_count_ : input.tokenized_data.size();
 	}
 
@@ -265,12 +305,18 @@ private:
 	// add to dictionaries
 	// ********************
 	template <typename T>
-	void add_assign_increase(const T& data, std::unordered_map<T, uint32_t>& dictionary,
-							 uint32_t& next_id, Input& input) {
+	void add_assign_increase(const T& data,
+	                         std::unordered_map<T, uint32_t>& dictionary,
+	                         uint32_t& next_id,
+	                         Input& input)
+	{
 		auto existing = dictionary.find(data);
-		if (existing == dictionary.end()) {
-			if constexpr (std::is_same_v<T, std::string>) {
-				if (next_id > vocab::TEXT_MAX_ID) {
+		if (existing == dictionary.end())
+		{
+			if constexpr (std::is_same_v<T, std::string>)
+			{
+				if (next_id > vocab::TEXT_MAX_ID)
+				{
 					emit_token(input, vocab::UNK);
 					return;
 				}
@@ -279,24 +325,36 @@ private:
 				emit_token(input, next_id);
 				next_id += 1;
 				return;
-			} else if constexpr (std::is_same_v<T, uint8_t>) {
+			}
+			else if constexpr (std::is_same_v<T, uint8_t>)
+			{
 				uint32_t byte_id = 0;
-				if (next_id >= vocab::ACOUSTIC_START_ID) {
+				if (next_id >= vocab::ACOUSTIC_START_ID)
+				{
 					byte_id = vocab::ACOUSTIC_START_ID + static_cast<uint32_t>(data);
-				} else if (next_id >= vocab::VIDEO_START_ID) {
+				}
+				else if (next_id >= vocab::VIDEO_START_ID)
+				{
 					byte_id = vocab::VIDEO_START_ID + static_cast<uint32_t>(data);
-				} else {
+				}
+				else
+				{
 					byte_id = vocab::VISUAL_START_ID + static_cast<uint32_t>(data);
 				}
 				dictionary[data] = byte_id;
 				emit_token(input, byte_id);
 				return;
-			} else {
-				if (next_id < vocab::VOCAB_SIZE) {
+			}
+			else
+			{
+				if (next_id < vocab::VOCAB_SIZE)
+				{
 					uint32_t id = next_id++;
 					dictionary[data] = id;
 					emit_token(input, id);
-				} else {
+				}
+				else
+				{
 					emit_token(input, vocab::UNK);
 				}
 				return;
@@ -309,9 +367,11 @@ private:
 	// Generic data saver for any vector type (floats, ints, etc.)
 	// ********************
 	template <typename T>
-	void save_data(const std::vector<T>& data, const std::filesystem::path& full_path) {
+	void save_data(const std::vector<T>& data, const std::filesystem::path& full_path)
+	{
 		// Create the output folder (and any subfolders) if they don't exist
-		if (!full_path.parent_path().empty()) {
+		if (!full_path.parent_path().empty())
+		{
 			std::error_code ec;
 			std::filesystem::create_directories(full_path.parent_path(), ec);
 		}
@@ -319,7 +379,8 @@ private:
 		// Use full_path for the file stream
 		std::ofstream out_file(full_path, std::ios::binary | std::ios::trunc);
 
-		if (!out_file) {
+		if (!out_file)
+		{
 			std::cerr << "Warning: Failed to open " << full_path << " for writing.\n";
 			return;
 		}
@@ -333,33 +394,40 @@ private:
 	// Read from disk
 	// ********************
 	void tokenize_from_disk(const std::string& fileName,
-							std::unordered_map<uint8_t, uint32_t>& dictionary, uint32_t& next_id,
-							Input& input) {
-
+	                        std::unordered_map<uint8_t, uint32_t>& dictionary,
+	                        uint32_t& next_id,
+	                        Input& input)
+	{
 		std::string cleaned_name = fileName;
-		if (cleaned_name.size() >= 2 && cleaned_name.front() == '"' && cleaned_name.back() == '"') {
+		if (cleaned_name.size() >= 2 && cleaned_name.front() == '"' && cleaned_name.back() == '"')
+		{
 			cleaned_name = cleaned_name.substr(1, cleaned_name.size() - 2);
 		}
 
 		std::filesystem::path c_standard_fileName(cleaned_name);
 
-		if (!c_standard_fileName.is_absolute()) {
-			for (const auto& dir : asset_dirs) {
+		if (!c_standard_fileName.is_absolute())
+		{
+			for (const auto& dir : asset_dirs)
+			{
 				const std::filesystem::path each_path = dir / cleaned_name;
-				if (std::filesystem::exists(each_path)) {
+				if (std::filesystem::exists(each_path))
+				{
 					c_standard_fileName = each_path;
 					break;
 				}
 			}
 		}
 
-		auto tokenize_single_file = [&](const std::filesystem::path& path) {
+		auto tokenize_single_file = [&](const std::filesystem::path& path)
+		{
 			std::error_code ec;
 			uintmax_t fsize = std::filesystem::file_size(path, ec);
 			if (ec)
 				fsize = 0;
 			std::ifstream parsed_data(path, std::ios::binary);
-			if (!parsed_data) {
+			if (!parsed_data)
+			{
 				std::cerr << "Failed to open " << path << "\n";
 				return false;
 			}
@@ -369,69 +437,85 @@ private:
 			const bool show_progress = (fsize >= config::progress_min_file_bytes);
 			const size_t initial_tokens = active_token_count(input);
 
-			while (parsed_data.read(buf, sizeof(buf)) || parsed_data.gcount() > 0) {
+			while (parsed_data.read(buf, sizeof(buf)) || parsed_data.gcount() > 0)
+			{
 				std::streamsize n = parsed_data.gcount();
-				for (std::streamsize i = 0; i < n; ++i) {
+				for (std::streamsize i = 0; i < n; ++i)
+				{
 					add_assign_increase(static_cast<uint8_t>(buf[i]), dictionary, next_id, input);
 				}
 				bytes_read += static_cast<uintmax_t>(n);
 				if (show_progress &&
-					(bytes_read - last_progress_bytes >= config::progress_step_bytes ||
-					 bytes_read >= fsize)) {
+				    (bytes_read - last_progress_bytes >= config::progress_step_bytes ||
+				     bytes_read >= fsize))
+				{
 					last_progress_bytes = bytes_read;
 					const double pct =
-						(fsize > 0)
-							? (static_cast<double>(bytes_read) / static_cast<double>(fsize)) * 100.0
-							: 100.0;
+					    (fsize > 0)
+					        ? (static_cast<double>(bytes_read) / static_cast<double>(fsize)) * 100.0
+					        : 100.0;
 					constexpr int bar_w = config::progress_bar_width;
 					const int filled = static_cast<int>((pct / 100.0) * bar_w);
 					std::string bar = "[";
-					for (int b = 0; b < bar_w; ++b) {
-						if (b < filled) {
+					for (int b = 0; b < bar_w; ++b)
+					{
+						if (b < filled)
+						{
 							bar += '=';
-						} else if (b == filled && filled < bar_w) {
+						}
+						else if (b == filled && filled < bar_w)
+						{
 							bar += '>';
-						} else {
+						}
+						else
+						{
 							bar += ' ';
 						}
 					}
 					bar += "]";
 					{
 						FormatGuard fmt(std::cout);
-						std::cout << "\r  [..] Ingesting " << path.filename().string() << " "
-							  << bar << " " << std::fixed << std::setprecision(1) << pct
-							  << "%" << std::flush;
+						std::cout << "\r  [..] Ingesting " << path.filename().string() << " " << bar
+						          << " " << std::fixed << std::setprecision(1) << pct << "%"
+						          << std::flush;
 					}
 				}
 			}
 			const size_t added = active_token_count(input) - initial_tokens;
-			if (show_progress) {
+			if (show_progress)
+			{
 				std::cout
-					<< "\r                                                                                \r";
+				    << "\r                                                                                \r";
 			}
 			std::cout << "  [OK] Ingested " << path.filename().string() << " ("
-					  << format_file_size(fsize) << ") -> " << added << " tokens mapped\n"
-					  << std::flush;
+			          << format_file_size(fsize) << ") -> " << added << " tokens mapped\n"
+			          << std::flush;
 			return true;
 		};
 
 		std::error_code ec;
-		if (std::filesystem::is_directory(c_standard_fileName, ec)) {
+		if (std::filesystem::is_directory(c_standard_fileName, ec))
+		{
 			bool found_any = false;
-			for (const auto& entry : std::filesystem::directory_iterator(c_standard_fileName, ec)) {
-				if (entry.is_regular_file(ec)) {
-					if (tokenize_single_file(entry.path())) {
+			for (const auto& entry : std::filesystem::directory_iterator(c_standard_fileName, ec))
+			{
+				if (entry.is_regular_file(ec))
+				{
+					if (tokenize_single_file(entry.path()))
+					{
 						found_any = true;
 					}
 				}
 			}
-			if (!found_any) {
+			if (!found_any)
+			{
 				std::cerr << "Failed to open or find files in " << c_standard_fileName << "\n";
 			}
 			return;
 		}
 
-		if (!std::filesystem::exists(c_standard_fileName, ec)) {
+		if (!std::filesystem::exists(c_standard_fileName, ec))
+		{
 			std::cerr << "Failed to open " << c_standard_fileName << "\n";
 			return;
 		}
@@ -444,40 +528,46 @@ public:
 	bool developer_mode;
 
 	// Every setting is handed in by the caller; the parser decides nothing.
-	Parser(bool developer_mode, std::filesystem::path embedded_path,
-		   std::vector<std::filesystem::path> asset_dirs)
-		: embedded_path(std::move(embedded_path)),
-		  asset_dirs(std::move(asset_dirs)),
-		  developer_mode(developer_mode) {}
+	Parser(bool developer_mode,
+	       std::filesystem::path embedded_path,
+	       std::vector<std::filesystem::path> asset_dirs)
+	    : embedded_path(std::move(embedded_path)),
+	      asset_dirs(std::move(asset_dirs)),
+	      developer_mode(developer_mode)
+	{
+	}
 
 	// Standalone parser, isolated from AI!
 	std::vector<uint32_t> tokenization(Input& input, Test& test);
 
 	// Bulk directory parser: scans and tokenizes all files in a folder (Text, PDF, Images, Video, Audio, 3D Models).
 	// When ocean_path is non-empty, token IDs stream directly to disk in bounded 1 MiB chunks.
-	size_t bulk_tokenize_directory(const std::filesystem::path& dir_path, Input& input,
-								   size_t max_files = 0, uint32_t min_frequency = 1,
-								   const std::filesystem::path& ocean_path = {},
-								   bool shuffle_files = false,
-								   uint32_t shuffle_seed = config::random_seed,
-								   size_t* total_tokens = nullptr,
-								   bool preserve_vocabulary = false);
+	size_t bulk_tokenize_directory(const std::filesystem::path& dir_path,
+	                               Input& input,
+	                               size_t max_files = 0,
+	                               uint32_t min_frequency = 1,
+	                               const std::filesystem::path& ocean_path = {},
+	                               bool shuffle_files = false,
+	                               uint32_t shuffle_seed = config::random_seed,
+	                               size_t* total_tokens = nullptr,
+	                               bool preserve_vocabulary = false);
 
 	// Splits a streamed staging file into bounded validation tokens + globally block-shuffled Train Ocean
 	bool prepare_training_ocean(const std::filesystem::path& staging_path,
-								const std::filesystem::path& ocean_path,
-								size_t context_window,
-								size_t pool_capacity,
-								uint32_t shuffle_seed,
-								std::vector<uint32_t>& validation_tokens,
-								size_t& train_tokens_out) const;
+	                            const std::filesystem::path& ocean_path,
+	                            size_t context_window,
+	                            size_t pool_capacity,
+	                            uint32_t shuffle_seed,
+	                            std::vector<uint32_t>& validation_tokens,
+	                            size_t& train_tokens_out) const;
 
 	// Writes flat uint32_t token IDs to disk in bounded chunks (the persistent Token Ocean)
 	bool save_token_ocean(const std::filesystem::path& target_path,
-						  const std::vector<uint32_t>& token_stream) const;
+	                      const std::vector<uint32_t>& token_stream) const;
 
 	// Returns the list of files processed in the most recent bulk tokenization run
-	const std::vector<std::filesystem::path>& get_last_bulk_files() const {
+	const std::vector<std::filesystem::path>& get_last_bulk_files() const
+	{
 		return last_bulk_files;
 	}
 
@@ -503,10 +593,11 @@ public:
 	std::vector<uint32_t> tokenize_for_inference(const Input& input, const std::string& prompt);
 
 	// Native byte-level BPE training, encoding, and lossless byte decoding
-	void train_byte_tokenizer(Input& input, const std::vector<std::string>& corpus_texts,
-							  uint32_t min_frequency = 2,
-							  size_t max_vocabulary = config::default_token_budget,
-							  bool preserve_vocabulary = false);
+	void train_byte_tokenizer(Input& input,
+	                          const std::vector<std::string>& corpus_texts,
+	                          uint32_t min_frequency = 2,
+	                          size_t max_vocabulary = config::default_token_budget,
+	                          bool preserve_vocabulary = false);
 	std::vector<uint32_t> encode_byte_tokens(const Input& input, const std::string& text) const;
 	std::string decode_byte_tokens(const Input& input, const std::vector<uint32_t>& tokens) const;
 
@@ -515,18 +606,19 @@ public:
 
 	// Exact case-preserving longest-match tokenizer for native Axiom BPE vocabulary
 	std::vector<uint32_t> tokenize_exact_code(const Input& input,
-											  const std::string& raw_prompt) const;
+	                                          const std::string& raw_prompt) const;
 	static std::vector<uint32_t> tokenize_exact_code(
-		const std::string& raw_prompt, const std::unordered_map<std::string, uint32_t>& vocab);
+	    const std::string& raw_prompt, const std::unordered_map<std::string, uint32_t>& vocab);
 
 	// Right-aligned window of token IDs: newest token in the last slot, leading slots are PAD (0)
 	std::vector<uint32_t> build_context_ids(const std::vector<uint32_t>& tokens,
-											size_t context_tokens);
+	                                        size_t context_tokens);
 
 	// Converts a sequence of token IDs into a context window vector (size = context_tokens * token_dim)
 	std::vector<std::bfloat16_t> build_context_window(
-		const Input& input, const std::vector<uint32_t>& tokens,
-		size_t context_tokens = config::context_window_size);
+	    const Input& input,
+	    const std::vector<uint32_t>& tokens,
+	    size_t context_tokens = config::context_window_size);
 
 	// Vocabulary serialization & persistence (Flat binary AXVK format)
 	bool save_vocabulary(const std::filesystem::path& filepath, const Input& input);
