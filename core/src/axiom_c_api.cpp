@@ -18,6 +18,7 @@
 #include "../include/decompressor/decompress_audio.hpp"
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -64,20 +65,28 @@ size_t clamp_utf8_boundary(const std::string& text, size_t max_bytes) {
 	return cut;
 }
 
+std::filesystem::path utf8_to_path(const char* utf8_path) {
+	if (!utf8_path || utf8_path[0] == '\0') {
+		return {};
+	}
+	return std::filesystem::path(reinterpret_cast<const char8_t*>(utf8_path));
+}
+
 int extract_document_content(const char* filepath, std::string& output) {
-	if (!filepath) {
+	const std::filesystem::path file_path = utf8_to_path(filepath);
+	if (file_path.empty()) {
 		return -1;
 	}
-	IdentifiedFile info = Identifier::identify(filepath);
+	IdentifiedFile info = Identifier::identify(file_path);
 	if (!info.is_valid ||
 	    (!Identifier::is_document(info.format) && !Identifier::is_audio(info.format))) {
 		return -2;
 	}
 
 	if (Identifier::is_document(info.format)) {
-		output = DecompressDocument::extract_text(filepath);
+		output = DecompressDocument::extract_text(file_path);
 	} else if (Identifier::is_audio(info.format)) {
-		DecodedAudio audio = DecompressAudio::decode_audio(filepath);
+		DecodedAudio audio = DecompressAudio::decode_audio(file_path);
 		if (audio.is_valid) {
 			std::ostringstream stream;
 			double duration_seconds = audio.duration_seconds;
@@ -107,9 +116,12 @@ int extract_document_content(const char* filepath, std::string& output) {
 bool load_session_checkpoint(EngineSession& session, const char* model_path, const char* vocab_path) {
 	std::lock_guard<std::mutex> lock(session.session_mutex);
 
+	const std::filesystem::path model_file = utf8_to_path(model_path);
+	const std::filesystem::path vocab_file = utf8_to_path(vocab_path);
+
 	bool is_trained_format = false;
-	if (model_path && std::strlen(model_path) > 0) {
-		std::ifstream probe(model_path, std::ios::binary);
+	if (!model_file.empty()) {
+		std::ifstream probe(model_file, std::ios::binary);
 		char header_bytes[8] = {};
 		if (probe.read(header_bytes, sizeof(header_bytes))) {
 			is_trained_format = (std::memcmp(header_bytes, "AXIOM_V1", 8) == 0 ||
@@ -131,8 +143,8 @@ bool load_session_checkpoint(EngineSession& session, const char* model_path, con
 						     false,
 						     false);
 		session.vocabulary_state = Input {};
-		if (vocab_path && std::strlen(vocab_path) > 0) {
-			if (!session.parser.load_vocabulary(vocab_path, session.vocabulary_state)) {
+		if (!vocab_file.empty()) {
+			if (!session.parser.load_vocabulary(vocab_file, session.vocabulary_state)) {
 				return false;
 			}
 		}
@@ -225,15 +237,19 @@ int generate_session_text(EngineSession& session,
 extern "C" {
 
 __declspec(dllexport) int axiom_required_size(const char* filepath) {
-	std::string extracted;
-	const int status = extract_document_content(filepath, extracted);
-	if (status < 0) {
-		return status;
+	try {
+		std::string extracted;
+		const int status = extract_document_content(filepath, extracted);
+		if (status < 0) {
+			return status;
+		}
+		if (extracted.size() > static_cast<size_t>(std::numeric_limits<int>::max() - 1)) {
+			return std::numeric_limits<int>::max() - 1;
+		}
+		return static_cast<int>(extracted.size());
+	} catch (...) {
+		return -3;
 	}
-	if (extracted.size() > static_cast<size_t>(std::numeric_limits<int>::max() - 1)) {
-		return std::numeric_limits<int>::max() - 1;
-	}
-	return static_cast<int>(extracted.size());
 }
 
 __declspec(dllexport) int axiom_extract_document(
@@ -241,39 +257,53 @@ __declspec(dllexport) int axiom_extract_document(
 	char* out_buffer,
 	int out_buffer_capacity
 ) {
-	if (!filepath) {
-		return -1;
-	}
-	if (!out_buffer && out_buffer_capacity == 0) {
-		return axiom_required_size(filepath);
-	}
-	if (!out_buffer || out_buffer_capacity <= 1) {
-		return -1;
-	}
+	try {
+		if (!filepath) {
+			return -1;
+		}
+		if (!out_buffer && out_buffer_capacity == 0) {
+			return axiom_required_size(filepath);
+		}
+		if (!out_buffer || out_buffer_capacity <= 1) {
+			return -1;
+		}
 
-	std::string extracted;
-	const int status = extract_document_content(filepath, extracted);
-	if (status < 0) {
-		return status;
-	}
-	if (extracted.empty()) {
-		out_buffer[0] = '\0';
-		return 0;
-	}
+		std::string extracted;
+		const int status = extract_document_content(filepath, extracted);
+		if (status < 0) {
+			return status;
+		}
+		if (extracted.empty()) {
+			out_buffer[0] = '\0';
+			return 0;
+		}
 
-	const size_t copy_bytes =
-		clamp_utf8_boundary(extracted, static_cast<size_t>(out_buffer_capacity - 1));
-	std::memcpy(out_buffer, extracted.data(), copy_bytes);
-	out_buffer[copy_bytes] = '\0';
-	return static_cast<int>(copy_bytes);
+		const size_t copy_bytes =
+			clamp_utf8_boundary(extracted, static_cast<size_t>(out_buffer_capacity - 1));
+		std::memcpy(out_buffer, extracted.data(), copy_bytes);
+		out_buffer[copy_bytes] = '\0';
+		return static_cast<int>(copy_bytes);
+	} catch (...) {
+		if (out_buffer && out_buffer_capacity > 0) {
+			out_buffer[0] = '\0';
+		}
+		return -3;
+	}
 }
 
 __declspec(dllexport) void* axiom_create_engine() {
-	return new EngineSession();
+	try {
+		return new EngineSession();
+	} catch (...) {
+		return nullptr;
+	}
 }
 
 __declspec(dllexport) void axiom_destroy_engine(void* engine_handle) {
-	delete static_cast<EngineSession*>(engine_handle);
+	try {
+		delete static_cast<EngineSession*>(engine_handle);
+	} catch (...) {
+	}
 }
 
 __declspec(dllexport) bool axiom_load_engine(
@@ -281,10 +311,15 @@ __declspec(dllexport) bool axiom_load_engine(
 	const char* model_path,
 	const char* vocab_path
 ) {
-	if (!engine_handle) {
+	try {
+		if (!engine_handle) {
+			return false;
+		}
+		return load_session_checkpoint(
+			*static_cast<EngineSession*>(engine_handle), model_path, vocab_path);
+	} catch (...) {
 		return false;
 	}
-	return load_session_checkpoint(*static_cast<EngineSession*>(engine_handle), model_path, vocab_path);
 }
 
 __declspec(dllexport) int axiom_generate_engine(
@@ -295,23 +330,37 @@ __declspec(dllexport) int axiom_generate_engine(
 	int max_new_tokens,
 	float temperature
 ) {
-	if (!engine_handle) {
-		return 0;
+	try {
+		if (!engine_handle) {
+			if (out_buffer && max_buffer_len > 0) {
+				out_buffer[0] = '\0';
+			}
+			return 0;
+		}
+		return generate_session_text(*static_cast<EngineSession*>(engine_handle),
+					     prompt,
+					     out_buffer,
+					     max_buffer_len,
+					     max_new_tokens,
+					     temperature);
+	} catch (...) {
+		if (out_buffer && max_buffer_len > 0) {
+			out_buffer[0] = '\0';
+		}
+		return -1;
 	}
-	return generate_session_text(*static_cast<EngineSession*>(engine_handle),
-				     prompt,
-				     out_buffer,
-				     max_buffer_len,
-				     max_new_tokens,
-				     temperature);
 }
 
 __declspec(dllexport) bool axiom_load_model(const char* model_path, const char* vocab_path) {
-	std::lock_guard<std::mutex> lock(engine_mutex);
-	if (!default_session) {
-		default_session = std::make_unique<EngineSession>();
+	try {
+		std::lock_guard<std::mutex> lock(engine_mutex);
+		if (!default_session) {
+			default_session = std::make_unique<EngineSession>();
+		}
+		return load_session_checkpoint(*default_session, model_path, vocab_path);
+	} catch (...) {
+		return false;
 	}
-	return load_session_checkpoint(*default_session, model_path, vocab_path);
 }
 
 __declspec(dllexport) int axiom_generate_text(
@@ -321,20 +370,30 @@ __declspec(dllexport) int axiom_generate_text(
 	int max_new_tokens,
 	float temperature
 ) {
-	std::lock_guard<std::mutex> lock(engine_mutex);
-	if (!default_session) {
+	try {
+		std::lock_guard<std::mutex> lock(engine_mutex);
+		if (!default_session) {
+			if (out_buffer && max_buffer_len > 0) {
+				out_buffer[0] = '\0';
+			}
+			return 0;
+		}
+		return generate_session_text(
+			*default_session, prompt, out_buffer, max_buffer_len, max_new_tokens, temperature);
+	} catch (...) {
 		if (out_buffer && max_buffer_len > 0) {
 			out_buffer[0] = '\0';
 		}
-		return 0;
+		return -1;
 	}
-	return generate_session_text(
-		*default_session, prompt, out_buffer, max_buffer_len, max_new_tokens, temperature);
 }
 
 __declspec(dllexport) void axiom_free_model() {
-	std::lock_guard<std::mutex> lock(engine_mutex);
-	default_session.reset();
+	try {
+		std::lock_guard<std::mutex> lock(engine_mutex);
+		default_session.reset();
+	} catch (...) {
+	}
 }
 
 }

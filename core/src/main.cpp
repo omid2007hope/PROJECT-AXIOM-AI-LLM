@@ -2694,6 +2694,7 @@ int main(int argc, char* argv[])
 			    << "Execution Modes:\n"
 			    << "  (no argument)       Interactive console menu\n"
 			    << "  --chat              Speak directly with Axiom (Native GQA Transformer)\n"
+			    << "  --use               Run interactive inference engine on a checkpoint\n"
 			    << "  --bulk [N]          Bulk train on all files in asset directory (optional N steps)\n"
 			    << "  --benchmark         Run hardware saturation & telemetry benchmark\n"
 			    << "  --test              Run all automated test suites\n"
@@ -2988,6 +2989,11 @@ int main(int argc, char* argv[])
 		mode = AppMode::Chat;
 		developer_mode = true;
 	}
+	else if (primary_mode_arg == "--use")
+	{
+		mode = AppMode::Use;
+		developer_mode = true;
+	}
 	else if (primary_mode_arg == "--benchmark")
 	{
 		mode = AppMode::Benchmark;
@@ -2997,6 +3003,11 @@ int main(int argc, char* argv[])
 	{
 		mode = AppMode::BulkTrain;
 		developer_mode = false;
+	}
+	else if (!custom_weights_path.empty() && custom_data_dir.empty())
+	{
+		mode = AppMode::Chat;
+		developer_mode = true;
 	}
 
 	// Everything below is configured here and handed down to the backend
@@ -3085,6 +3096,12 @@ int main(int argc, char* argv[])
 		if (mode == AppMode::Chat)
 		{
 			run_chat_engine(ai, parser, input, llm_weights_path, llm_vocab_path);
+			return 0;
+		}
+
+		if (mode == AppMode::Use)
+		{
+			run_inference_engine(ai, parser, input, llm_weights_path, llm_vocab_path);
 			return 0;
 		}
 
