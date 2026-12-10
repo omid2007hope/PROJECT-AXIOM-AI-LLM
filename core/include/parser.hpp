@@ -364,33 +364,6 @@ private:
 	}
 
 	// ********************
-	// Generic data saver for any vector type (floats, ints, etc.)
-	// ********************
-	template <typename T>
-	void save_data(const std::vector<T>& data, const std::filesystem::path& full_path)
-	{
-		// Create the output folder (and any subfolders) if they don't exist
-		if (!full_path.parent_path().empty())
-		{
-			std::error_code ec;
-			std::filesystem::create_directories(full_path.parent_path(), ec);
-		}
-
-		// Use full_path for the file stream
-		std::ofstream out_file(full_path, std::ios::binary | std::ios::trunc);
-
-		if (!out_file)
-		{
-			std::cerr << "Warning: Failed to open " << full_path << " for writing.\n";
-			return;
-		}
-		// Write the entire vector to disk in one lightning-fast operation
-		out_file.write(reinterpret_cast<const char*>(data.data()), data.size() * sizeof(T));
-		out_file.close();
-		std::cout << "Saved " << data.size() << " items to " << full_path << "\n" << std::flush;
-	}
-
-	// ********************
 	// Read from disk
 	// ********************
 	void tokenize_from_disk(const std::string& fileName,
