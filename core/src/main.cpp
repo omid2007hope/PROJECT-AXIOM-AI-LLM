@@ -721,14 +721,16 @@ void run_chat_engine(AI& ai,
 		return;
 	}
 
-	std::string conversation_history =
+	const std::string system_prompt =
 	    "<|im_start|>system\nYou are Project Axiom, an expert C++23, CUDA, and systems programming AI.<|im_end|>\n";
-	float current_temp = config::default_gpu_embedding_temperature;
+	std::string conversation_history = system_prompt;
+	std::string trained_history;
+	float current_temp = config::default_temperature;
 
 	std::string user_input;
 	while (true)
 	{
-		std::cout << "\n\033[1;36mYou ❯ \033[0m";
+		std::cout << "\n\033[1;36mYou ❯ \033[0m" << std::flush;
 		if (!std::getline(std::cin, user_input))
 			break;
 		strip_utf8_bom(user_input);
@@ -747,27 +749,41 @@ void run_chat_engine(AI& ai,
 		}
 		if (user_input == "clear" || user_input == "reset")
 		{
-			conversation_history =
-			    "<|im_start|>system\nYou are Project Axiom, an expert C++23, CUDA, and systems programming AI.<|im_end|>\n";
+			conversation_history = system_prompt;
+			trained_history.clear();
 			std::cout << "\033[33m[Axiom] Context memory reset.\033[0m\n";
 			continue;
 		}
 		if (user_input.rfind("temp ", 0) == 0)
 		{
+			bool valid = false;
+			float parsed_value = 0.0f;
 			try
 			{
-				current_temp = std::stof(user_input.substr(5));
-				std::cout << "\033[33m[Axiom] Generation temperature set to: " << current_temp
-				          << "\033[0m\n";
+				const std::string temperature_text = user_input.substr(5);
+				size_t parsed_length = 0;
+				parsed_value = std::stof(temperature_text, &parsed_length);
+				valid = (parsed_length == temperature_text.size() && std::isfinite(parsed_value) &&
+				         parsed_value >= 0.0f && parsed_value <= 5.0f);
 			}
 			catch (...)
 			{
-				std::cout << "\033[31m[!] Invalid temperature value.\033[0m\n";
+				valid = false;
+			}
+			if (valid)
+			{
+				current_temp = parsed_value;
+				std::cout << "\033[33m[Axiom] Generation temperature set to: " << current_temp
+				          << "\033[0m\n";
+			}
+			else
+			{
+				std::cout << "\033[31m[!] Invalid temperature value (expected 0.0 to 5.0).\033[0m\n";
 			}
 			continue;
 		}
 
-		std::cout << "\n\033[1;32mAxiom ❯ \033[0m";
+		std::cout << "\n\033[1;32mAxiom ❯ \033[0m" << std::flush;
 		std::string assistant_reply;
 		auto t_start = std::chrono::steady_clock::now();
 		auto t_first = t_start;
@@ -798,24 +814,32 @@ void run_chat_engine(AI& ai,
 			std::cout << "\n";
 			conversation_history += assistant_reply + "<|im_end|>\n";
 
-			if (conversation_history.size() > 12288)
+			while (conversation_history.size() > 12288)
 			{
-				size_t second_turn = conversation_history.find("<|im_start|>user", 64);
-				if (second_turn != std::string::npos)
+				const size_t first_turn =
+				    conversation_history.find("<|im_start|>user", system_prompt.size());
+				if (first_turn == std::string::npos)
 				{
-					conversation_history =
-					    "<|im_start|>system\nYou are Project Axiom, an expert C++23, CUDA, and systems programming AI.<|im_end|>\n" +
-					    conversation_history.substr(second_turn);
+					break;
 				}
+				const size_t next_turn =
+				    conversation_history.find("<|im_start|>user", first_turn + 1);
+				if (next_turn == std::string::npos)
+				{
+					break;
+				}
+				conversation_history = system_prompt + conversation_history.substr(next_turn);
 			}
 		}
 		else
 		{
-			ai.generate(user_input,
+			trained_history += "User: " + user_input + "\nAssistant: ";
+
+			ai.generate(trained_history,
 			            parser,
 			            input,
-			            128,
-			            SamplingConfig {current_temp, 40, 0.9f},
+			            config::default_max_new_tokens,
+			            SamplingConfig {current_temp, config::default_top_k, config::default_top_p},
 			            [&](const std::string& tok)
 			            {
 				            if (first_token)
@@ -836,6 +860,17 @@ void run_chat_engine(AI& ai,
 				            }
 			            });
 			std::cout << "\n";
+			trained_history += assistant_reply + "\n";
+
+			while (trained_history.size() > 12288)
+			{
+				const size_t next_turn = trained_history.find("User: ", 1);
+				if (next_turn == std::string::npos)
+				{
+					break;
+				}
+				trained_history.erase(0, next_turn);
+			}
 		}
 
 		auto t_end = std::chrono::steady_clock::now();

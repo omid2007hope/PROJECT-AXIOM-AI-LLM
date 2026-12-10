@@ -19,6 +19,7 @@ Every single failure visible in `output.md` (verbatim loops, `int x1; int y2; in
 2. **Greedy Default (`Temp: 0.00`), Stateless Trained Chat, & Hardcoded 128-Token Cap:**
    - `core/src/main.cpp:726` initializes `float current_temp = 0.0f;` (ignoring `config::default_temperature = 0.7f`).
    - `core/src/main.cpp:812-839` (the trained-checkpoint chat branch) **completely ignores `conversation_history`** and feeds raw `user_input` as a bare single-turn prompt with hardcoded `max_new_tokens = 128` (ignoring `config::default_max_new_tokens = 512`), while `clear`/`reset` (`main.cpp:748-754`) pretends to reset context.
+
 3. **Severely Polluted Training Corpus (`core/asset_sample/text/*.md`) from `gen_corpus.c` / `gen_corpus.py` Defects:**
    - Measured directly across all 25 training `.md` files currently in `core/asset_sample/text/`:
      - **`23,196` lines of `$$`** (`gen_corpus.c:123-132, 2499-2573` treats ASCII `<`, `=`, `>`, `_`, `^` as math operators, wrapping C++ code like `x5==y4 = 7;` and `vector<int>` in `$$` and chopping multi-line equations into broken fragments—seen verbatim at `output.md:189, 222, 224`).
