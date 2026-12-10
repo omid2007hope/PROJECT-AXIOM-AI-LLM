@@ -2697,7 +2697,15 @@ static int count_prose_words(const char *text, size_t byte_len) {
 			bool right_ok = (i >= byte_len) ||
 					(!isalnum((unsigned char)text[i]) && text[i] != '_');
 			if (left_ok && right_ok && is_prose_word(text + start, i - start)) {
-				count++;
+				bool is_this_member =
+					(i - start == 4) &&
+					memcmp(text + start, "this", 4) == 0 &&
+					((i + 1 < byte_len && text[i] == '-' &&
+					  text[i + 1] == '>') ||
+					 (i < byte_len && text[i] == '.'));
+				if (!is_this_member) {
+					count++;
+				}
 			}
 			if (i > start) {
 				i--;
@@ -2776,7 +2784,7 @@ static bool is_code_line(const char *line) {
 		}
 	}
 
-	if (match_list_item(p) || has_math_unicode(p, len)) {
+	if (match_list_item(p) || match_watermark(p) || has_math_unicode(p, len)) {
 		return false;
 	}
 
@@ -2839,9 +2847,14 @@ static bool is_code_line(const char *line) {
 	bool has_rparen = false;
 	bool has_brace = false;
 	bool has_colon = false;
+	size_t first_lparen = code_len;
+	size_t last_colon = 0;
 	for (size_t i = 0; i < code_len; ++i) {
 		char c = p[i];
 		if (c == '(') {
+			if (!has_lparen) {
+				first_lparen = i;
+			}
 			has_lparen = true;
 			has_syntax = true;
 		} else if (c == ')') {
@@ -2852,6 +2865,7 @@ static bool is_code_line(const char *line) {
 			has_syntax = true;
 		} else if (c == ':') {
 			has_colon = true;
+			last_colon = i;
 			has_syntax = true;
 		} else if (c == ';' || c == '=' || c == '[' || c == ']' || c == '<' ||
 			   c == '>' || c == '*' || c == '&' || c == '_') {
@@ -2876,6 +2890,11 @@ static bool is_code_line(const char *line) {
 		for (size_t i = 0; i < sizeof(starters) / sizeof(starters[0]); ++i) {
 			size_t slen = strlen(starters[i]);
 			if (code_len >= slen && memcmp(p, starters[i], slen) == 0) {
+				if ((strcmp(starters[i], "func ") == 0 ||
+				     strcmp(starters[i], "function ") == 0) &&
+				    !has_lparen) {
+					continue;
+				}
 				return true;
 			}
 		}
@@ -2892,7 +2911,8 @@ static bool is_code_line(const char *line) {
 	}
 
 	/* Constructor/method signature or brace-initializer line */
-	if (prose_words <= 1 && has_lparen && has_rparen && (has_brace || has_colon)) {
+	if (prose_words <= 1 && has_lparen && has_rparen &&
+	    (has_brace || (has_colon && first_lparen < last_colon))) {
 		return true;
 	}
 
@@ -3143,7 +3163,16 @@ static bool is_diagram_label(const char *text) {
 	if (cp_len == 0 || cp_len > 45) {
 		return false;
 	}
-	size_t words = count_split_words(text);
+	size_t words = 0;
+	bool in_word = false;
+	for (size_t i = 0; i < byte_len; ++i) {
+		if (isspace((unsigned char)text[i])) {
+			in_word = false;
+		} else if (!in_word) {
+			in_word = true;
+			words++;
+		}
+	}
 	if (words >= 6) {
 		return false;
 	}
@@ -3173,6 +3202,26 @@ static bool is_math_display(const char *text) {
 	int alpha_count = 0;
 	size_t offset = 0;
 	while (offset < byte_len) {
+		/* Ignore angle-bracketed header/template names like <chrono>, <int>, <quad.h> */
+		if (stripped[offset] == '<' && offset + 2 < byte_len &&
+		    (isalpha((unsigned char)stripped[offset + 1]) || stripped[offset + 1] == '_')) {
+			size_t scan = offset + 1;
+			while (scan < byte_len &&
+			       (isalnum((unsigned char)stripped[scan]) || stripped[scan] == '_' ||
+				stripped[scan] == '.' || stripped[scan] == '/' ||
+				stripped[scan] == ':')) {
+				scan++;
+			}
+			if (scan < byte_len && stripped[scan] == '>') {
+				for (size_t k = offset + 1; k < scan; ++k) {
+					if (isalpha((unsigned char)stripped[k])) {
+						alpha_count++;
+					}
+				}
+				offset = scan + 1;
+				continue;
+			}
+		}
 		uint32_t code = 0;
 		int step = decode_utf8_point(stripped, byte_len, offset, &code);
 		offset += (size_t)(step > 0 ? step : 1);
@@ -4939,7 +4988,8 @@ static bool paths_are_neighbors(BoxRect r1, BoxRect r2, double tol) {
 	return x_near && y_near;
 }
 
-static char *extract_cell_text_from_stext(fz_stext_page *stext_page, BoxRect cell) {
+static char *extract_cell_text_from_stext(fz_context *context, fz_stext_page *stext_page,
+                                          BoxRect cell) {
 	TextBuffer out;
 	init_buffer(&out);
 
@@ -4958,19 +5008,91 @@ static char *extract_cell_text_from_stext(fz_stext_page *stext_page, BoxRect cel
 			}
 			TextBuffer line_buf;
 			init_buffer(&line_buf);
-			for (fz_stext_char *ch = line->first_char; ch; ch = ch->next) {
+			bool has_prev_nonspace = false;
+			bool last_was_nonspace = false;
+			double prev_x1 = 0.0;
+			double prev_y0 = 0.0;
+			double prev_sz = 10.0;
+
+			for (fz_stext_char *ch = line->first_char; ch; ) {
 				fz_rect cr = fz_rect_from_quad(ch->quad);
 				double cx = 0.5 * (cr.x0 + cr.x1);
 				double cy = 0.5 * (cr.y0 + cr.y1);
-				if (cx >= cell.x0 && cx < cell.x1 && cy >= cell.y0 && cy < cell.y1) {
-					if (ch->flags & FZ_STEXT_UNICODE_IS_CID) {
-						char cid[32];
-						snprintf(cid, sizeof(cid), "(cid:%d)", ch->c);
-						append_string(&line_buf, cid);
-					} else if (ch->c >= 0) {
-						append_utf8_point(&line_buf, (uint32_t)ch->c);
+				if (!(cx >= cell.x0 && cx < cell.x1 && cy >= cell.y0 &&
+				      cy < cell.y1)) {
+					ch = ch->next;
+					continue;
+				}
+				const char *fname =
+					ch->font ? fz_font_name(context, ch->font) : "";
+				if (is_diagram_font(fname)) {
+					ch = ch->next;
+					continue;
+				}
+				bool is_cid = (ch->flags & FZ_STEXT_UNICODE_IS_CID) != 0;
+				bool is_sp = !is_cid && ch->c >= 0 &&
+					     is_unicode_space((uint32_t)ch->c);
+				if (is_sp) {
+					if (has_prev_nonspace && ch->next &&
+					    !(ch->next->flags & FZ_STEXT_UNICODE_IS_CID) &&
+					    ch->next->c >= 0 &&
+					    !is_unicode_space((uint32_t)ch->next->c)) {
+						fz_rect nx_r = fz_rect_from_quad(ch->next->quad);
+						double ref_sz = fmax(
+							fmin(prev_sz, (double)ch->next->size), 1.0);
+						if (((double)nx_r.x0 - prev_x1) < 0.06 * ref_sz &&
+						    ((double)nx_r.x0 - (double)cr.x0) <
+							    0.08 * ref_sz) {
+							ch = ch->next;
+							continue;
+						}
+					}
+					append_utf8_point(&line_buf, (uint32_t)ch->c);
+					last_was_nonspace = false;
+					ch = ch->next;
+					continue;
+				}
+
+				bool is_combining = !is_cid &&
+						    (ch->c == 0x0338 || ch->c == 0x20DD ||
+						     (ch->c >= 0x0300 && ch->c <= 0x036F));
+				if (last_was_nonspace && !is_combining) {
+					double min_sz = fmax(fmin(prev_sz, (double)ch->size), 1.0);
+					double max_sz = fmax(fmax(prev_sz, (double)ch->size), 1.0);
+					if (((double)cr.x0 - prev_x1) >= 0.18 * min_sz &&
+					    fabs((double)cr.y0 - prev_y0) < 0.65 * max_sz) {
+						append_char(&line_buf, ' ');
 					}
 				}
+
+				if (is_symbol_font(fname) && !is_cid && ch->c == '/' && ch->next &&
+				    ch->next->font == ch->font &&
+				    !(ch->next->flags & FZ_STEXT_UNICODE_IS_CID) &&
+				    ch->next->c == '0') {
+					fz_rect next_r = fz_rect_from_quad(ch->next->quad);
+					append_utf8_point(&line_buf, 0x2205);
+					prev_x1 = (double)next_r.x1;
+					prev_y0 = (double)cr.y0;
+					prev_sz = (double)ch->size;
+					has_prev_nonspace = true;
+					last_was_nonspace = true;
+					ch = ch->next->next;
+					continue;
+				}
+
+				if (is_cid) {
+					char cid[32];
+					snprintf(cid, sizeof(cid), "(cid:%d)", ch->c);
+					append_string(&line_buf, cid);
+				} else if (ch->c >= 0) {
+					append_utf8_point(&line_buf, (uint32_t)ch->c);
+				}
+				prev_x1 = (double)cr.x1;
+				prev_y0 = (double)cr.y0;
+				prev_sz = (double)ch->size;
+				has_prev_nonspace = true;
+				last_was_nonspace = true;
+				ch = ch->next;
 			}
 			char *line_str = detach_buffer(&line_buf);
 			if (*line_str) {
@@ -4987,9 +5109,10 @@ static char *extract_cell_text_from_stext(fz_stext_page *stext_page, BoxRect cel
 	return result;
 }
 
-static void extract_page_tables(PageCollectDevice *collect, fz_stext_page *stext_page,
-                                double page_height, PageItemList *page_items,
-                                BoxRect **out_table_boxes, size_t *out_table_count) {
+static void extract_page_tables(fz_context *context, PageCollectDevice *collect,
+                                fz_stext_page *stext_page, double page_height,
+                                PageItemList *page_items, BoxRect **out_table_boxes,
+                                size_t *out_table_count) {
 	*out_table_boxes = NULL;
 	*out_table_count = 0;
 
@@ -5287,7 +5410,8 @@ static void extract_page_tables(PageCollectDevice *collect, fz_stext_page *stext
 					if (found_cell) {
 						push_text_owned(&row,
 								extract_cell_text_from_stext(
-									stext_page, *found_cell));
+									context, stext_page,
+									*found_cell));
 					} else {
 						push_text_copy(&row, "");
 					}
@@ -5439,6 +5563,94 @@ typedef struct {
 	bool is_bold;
 } LineRecord;
 
+static size_t cluster_diagram_boxes(const BoxRect *glyph_boxes, size_t glyph_count,
+                                    double page_width, double page_height,
+                                    BoxRect **out_clusters) {
+	*out_clusters = NULL;
+	if (glyph_count < 3) {
+		return 0;
+	}
+	BoxRect *pending = (BoxRect *)allocate_memory(glyph_count * sizeof(BoxRect));
+	memcpy(pending, glyph_boxes, glyph_count * sizeof(BoxRect));
+	size_t rem = glyph_count;
+
+	BoxRect *clusters = (BoxRect *)allocate_memory(glyph_count * sizeof(BoxRect));
+	size_t cluster_count = 0;
+
+	while (rem > 0) {
+		BoxRect cur = pending[0];
+		pending[0] = pending[--rem];
+		size_t members = 1;
+		bool changed = true;
+		while (changed) {
+			changed = false;
+			for (size_t i = rem; i > 0; --i) {
+				size_t idx = i - 1;
+				if (paths_are_neighbors(cur, pending[idx], 22.0)) {
+					if (pending[idx].x0 < cur.x0) {
+						cur.x0 = pending[idx].x0;
+					}
+					if (pending[idx].y0 < cur.y0) {
+						cur.y0 = pending[idx].y0;
+					}
+					if (pending[idx].x1 > cur.x1) {
+						cur.x1 = pending[idx].x1;
+					}
+					if (pending[idx].y1 > cur.y1) {
+						cur.y1 = pending[idx].y1;
+					}
+					pending[idx] = pending[--rem];
+					members++;
+					changed = true;
+				}
+			}
+		}
+		double cw = cur.x1 - cur.x0;
+		double ch = cur.y1 - cur.y0;
+		if (members >= 3 && cw >= 25.0 && ch >= 20.0) {
+			BoxRect padded = {
+				fmax(0.0, cur.x0 - 24.0), fmax(0.0, cur.y0 - 18.0),
+				fmin(page_width, cur.x1 + 24.0), fmin(page_height, cur.y1 + 18.0)
+			};
+			clusters[cluster_count++] = padded;
+		}
+	}
+	free(pending);
+	*out_clusters = clusters;
+	return cluster_count;
+}
+
+static char *merge_code_blocks(const char *previous, const char *following, bool blank_gap) {
+	const char *p_start = previous ? previous : "";
+	size_t p_len = strlen(p_start);
+	if (p_len >= 4 && memcmp(p_start, "```\n", 4) == 0) {
+		p_start += 4;
+		p_len -= 4;
+	}
+	if (p_len >= 4 && memcmp(p_start + p_len - 4, "\n```", 4) == 0) {
+		p_len -= 4;
+	}
+
+	const char *f_start = following ? following : "";
+	size_t f_len = strlen(f_start);
+	if (f_len >= 4 && memcmp(f_start, "```\n", 4) == 0) {
+		f_start += 4;
+		f_len -= 4;
+	}
+	if (f_len >= 4 && memcmp(f_start + f_len - 4, "\n```", 4) == 0) {
+		f_len -= 4;
+	}
+
+	TextBuffer out;
+	init_buffer(&out);
+	append_string(&out, "```\n");
+	append_bytes(&out, p_start, p_len);
+	append_string(&out, blank_gap ? "\n\n" : "\n");
+	append_bytes(&out, f_start, f_len);
+	append_string(&out, "\n```");
+	return detach_buffer(&out);
+}
+
 static void analyze_stext_line(fz_context *context, fz_stext_line *line, double body_size,
                                size_t *total_corrupt, size_t *total_raw,
                                LineRecord *out_record, bool *out_nonempty) {
@@ -5451,6 +5663,12 @@ static void analyze_stext_line(fz_context *context, fz_stext_line *line, double 
 	size_t bold_chars = 0;
 	double size_acc = 0.0;
 
+	bool has_prev_nonspace = false;
+	bool last_was_nonspace = false;
+	double prev_nonspace_x1 = 0.0;
+	double prev_nonspace_y0 = 0.0;
+	double prev_nonspace_size = body_size;
+
 	/* Group consecutive chars into spans matching PyMuPDF span boundaries */
 	fz_stext_char *ch = line->first_char;
 	while (ch) {
@@ -5458,6 +5676,8 @@ static void analyze_stext_line(fz_context *context, fz_stext_line *line, double 
 		float span_size = ch->size;
 		int span_bold_flag = (ch->flags & FZ_STEXT_BOLD) != 0;
 		const char *font_name = span_font ? fz_font_name(context, span_font) : "";
+		bool span_diagram = is_diagram_font(font_name);
+		bool span_symbol = is_symbol_font(font_name);
 		int font_flags = 0;
 		if (span_font && fz_font_is_monospaced(context, span_font)) {
 			font_flags |= 8;
@@ -5472,13 +5692,78 @@ static void analyze_stext_line(fz_context *context, fz_stext_line *line, double 
 		init_buffer(&span_buf);
 		while (ch && ch->font == span_font && fabsf(ch->size - span_size) < 0.01f &&
 		       ((ch->flags & FZ_STEXT_BOLD) != 0) == span_bold_flag) {
-			if (ch->flags & FZ_STEXT_UNICODE_IS_CID) {
+			if (span_diagram) {
+				ch = ch->next;
+				continue;
+			}
+			bool is_cid = (ch->flags & FZ_STEXT_UNICODE_IS_CID) != 0;
+			bool is_sp = !is_cid && ch->c >= 0 && is_unicode_space((uint32_t)ch->c);
+			if (is_sp) {
+				/* Drop synthetic kerning spaces whose next glyph overlaps them */
+				if (has_prev_nonspace && ch->next &&
+				    !(ch->next->flags & FZ_STEXT_UNICODE_IS_CID) &&
+				    ch->next->c >= 0 && !is_unicode_space((uint32_t)ch->next->c)) {
+					fz_rect sp_r = fz_rect_from_quad(ch->quad);
+					fz_rect nx_r = fz_rect_from_quad(ch->next->quad);
+					double ref_sz = fmax(
+						fmin(prev_nonspace_size, (double)ch->next->size),
+						1.0);
+					double gap_pn = (double)nx_r.x0 - prev_nonspace_x1;
+					double gap_sn = (double)nx_r.x0 - (double)sp_r.x0;
+					if (gap_pn < 0.06 * ref_sz && gap_sn < 0.08 * ref_sz) {
+						ch = ch->next;
+						continue;
+					}
+				}
+				append_utf8_point(&span_buf, (uint32_t)ch->c);
+				last_was_nonspace = false;
+				ch = ch->next;
+				continue;
+			}
+
+			fz_rect cur_r = fz_rect_from_quad(ch->quad);
+			bool is_combining = !is_cid &&
+					    (ch->c == 0x0338 || ch->c == 0x20DD ||
+					     (ch->c >= 0x0300 && ch->c <= 0x036F));
+			if (last_was_nonspace && !is_combining) {
+				double min_sz =
+					fmax(fmin(prev_nonspace_size, (double)ch->size), 1.0);
+				double max_sz =
+					fmax(fmax(prev_nonspace_size, (double)ch->size), 1.0);
+				double gap = (double)cur_r.x0 - prev_nonspace_x1;
+				if (gap >= 0.18 * min_sz &&
+				    fabs((double)cur_r.y0 - prev_nonspace_y0) < 0.65 * max_sz) {
+					append_char(&span_buf, ' ');
+				}
+			}
+
+			/* Map Type-1 Symbol font "/0" (empty set) to U+2205 */
+			if (span_symbol && !is_cid && ch->c == '/' && ch->next &&
+			    ch->next->font == span_font &&
+			    !(ch->next->flags & FZ_STEXT_UNICODE_IS_CID) && ch->next->c == '0') {
+				fz_rect next_r = fz_rect_from_quad(ch->next->quad);
+				append_utf8_point(&span_buf, 0x2205);
+				prev_nonspace_x1 = (double)next_r.x1;
+				prev_nonspace_y0 = (double)cur_r.y0;
+				prev_nonspace_size = (double)ch->size;
+				has_prev_nonspace = true;
+				last_was_nonspace = true;
+				ch = ch->next->next;
+				continue;
+			}
+
+			if (is_cid) {
 				char cid[32];
 				snprintf(cid, sizeof(cid), "(cid:%d)", ch->c);
 				append_string(&span_buf, cid);
 			} else if (ch->c >= 0) {
 				append_utf8_point(&span_buf, (uint32_t)ch->c);
 			}
+			prev_nonspace_x1 = (double)cur_r.x1;
+			prev_nonspace_y0 = (double)cur_r.y0;
+			prev_nonspace_size = (double)ch->size;
+			has_prev_nonspace = true;
+			last_was_nonspace = true;
 			ch = ch->next;
 		}
 
@@ -5604,6 +5889,15 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 	size_t total_corrupt = 0;
 	size_t total_raw = 0;
 
+	fz_var(size_weights);
+	fz_var(size_weight_count);
+	fz_var(size_weight_cap);
+	fz_var(xref_stats);
+	fz_var(xref_stat_count);
+	fz_var(xref_stat_cap);
+	fz_var(total_corrupt);
+	fz_var(total_raw);
+
 	/* Pass 1: Stream pages for body font size, running headers/footers, and logo xrefs */
 	for (int page_idx = 0; page_idx < total_pages; ++page_idx) {
 		fz_page *page = NULL;
@@ -5612,6 +5906,7 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 		init_text_counter(&page_seen_chrome);
 		fz_var(page);
 		fz_var(stext);
+		fz_var(page_seen_chrome);
 
 		fz_try(context) {
 			page = fz_load_page(context, fz_doc, page_idx);
@@ -5631,18 +5926,26 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					while (ch) {
 						fz_font *sfont = ch->font;
 						float ssize = ch->size;
+						const char *sfname =
+							sfont ? fz_font_name(context, sfont) : "";
+						bool skip_diag = is_diagram_font(sfname);
 						TextBuffer span_buf;
 						init_buffer(&span_buf);
 						while (ch && ch->font == sfont &&
 						       fabsf(ch->size - ssize) < 0.01f) {
-							if (ch->flags & FZ_STEXT_UNICODE_IS_CID) {
-								char cid[32];
-								snprintf(cid, sizeof(cid),
-									 "(cid:%d)", ch->c);
-								append_string(&span_buf, cid);
-							} else if (ch->c >= 0) {
-								append_utf8_point(&span_buf,
-										  (uint32_t)ch->c);
+							if (!skip_diag) {
+								if (ch->flags &
+								    FZ_STEXT_UNICODE_IS_CID) {
+									char cid[32];
+									snprintf(cid, sizeof(cid),
+										 "(cid:%d)", ch->c);
+									append_string(&span_buf,
+										      cid);
+								} else if (ch->c >= 0) {
+									append_utf8_point(
+										&span_buf,
+										(uint32_t)ch->c);
+								}
 							}
 							ch = ch->next;
 						}
@@ -5826,6 +6129,14 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 	int *seen_xrefs = NULL;
 	size_t seen_xref_count = 0;
 	size_t seen_xref_cap = 0;
+	double last_code_y1 = 0.0;
+	int last_code_page = -1;
+
+	fz_var(seen_xrefs);
+	fz_var(seen_xref_count);
+	fz_var(seen_xref_cap);
+	fz_var(last_code_y1);
+	fz_var(last_code_page);
 
 	/* Pass 2: Structured page reconstruction with tables, columns, figures, and captions */
 	for (int page_idx = 0; page_idx < total_pages; ++page_idx) {
@@ -5844,6 +6155,10 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 		BoxRect *prose_bboxes = NULL;
 		size_t prose_bbox_count = 0;
 		size_t prose_bbox_cap = 0;
+		BoxRect *diagram_bboxes = NULL;
+		size_t diagram_count = 0;
+		BoxRect *vec_clusters = NULL;
+		size_t vec_count = 0;
 		CaptionCandidate *caption_pool = NULL;
 		size_t caption_count = 0;
 		size_t caption_cap = 0;
@@ -5851,6 +6166,25 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 		fz_var(page);
 		fz_var(stext);
 		fz_var(collect);
+		fz_var(page_items);
+		fz_var(table_bboxes);
+		fz_var(table_count);
+		fz_var(image_bboxes);
+		fz_var(image_bbox_count);
+		fz_var(image_bbox_cap);
+		fz_var(code_bboxes);
+		fz_var(code_bbox_count);
+		fz_var(code_bbox_cap);
+		fz_var(prose_bboxes);
+		fz_var(prose_bbox_count);
+		fz_var(prose_bbox_cap);
+		fz_var(diagram_bboxes);
+		fz_var(diagram_count);
+		fz_var(vec_clusters);
+		fz_var(vec_count);
+		fz_var(caption_pool);
+		fz_var(caption_count);
+		fz_var(caption_cap);
 
 		fz_try(context) {
 			page = fz_load_page(context, fz_doc, page_idx);
@@ -5859,18 +6193,118 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 			double page_h = fmax((double)(prect.y1 - prect.y0), 1.0);
 
 			stext = fz_new_stext_page_from_page(context, page, &stext_opts);
+
+			/* Pre-scan page for TOC/index boilerplate and LaTeX picture-font diagrams */
+			size_t toc_leader_lines = 0;
+			bool has_contents_margin = false;
+			bool has_index_margin = false;
+			bool has_contents_heading = false;
+			BoxRect *pic_rects = NULL;
+			size_t pic_rect_count = 0;
+			size_t pic_rect_cap = 0;
+
+			for (fz_stext_block *blk = stext->first_block; blk; blk = blk->next) {
+				if (blk->type != FZ_STEXT_BLOCK_TEXT) {
+					continue;
+				}
+				BoxRect bbox = {blk->bbox.x0, blk->bbox.y0, blk->bbox.x1,
+						blk->bbox.y1};
+				bool in_margin =
+					(bbox.y1 <= 0.10 * page_h || bbox.y0 <= 0.08 * page_h ||
+					 bbox.y0 >= 0.90 * page_h || bbox.y1 >= 0.92 * page_h);
+				TextBuffer pre_blk;
+				init_buffer(&pre_blk);
+				for (fz_stext_line *line = blk->u.t.first_line; line;
+				     line = line->next) {
+					TextBuffer pre_line;
+					init_buffer(&pre_line);
+					for (fz_stext_char *ch = line->first_char; ch;
+					     ch = ch->next) {
+						const char *fname =
+							ch->font ? fz_font_name(context, ch->font)
+								 : "";
+						if (is_diagram_font(fname)) {
+							fz_rect cr = fz_rect_from_quad(ch->quad);
+							BoxRect dr = {cr.x0, cr.y0, cr.x1, cr.y1};
+							push_box_rect(&pic_rects, &pic_rect_count,
+								      &pic_rect_cap, dr);
+							continue;
+						}
+						if (!(ch->flags & FZ_STEXT_UNICODE_IS_CID) &&
+						    ch->c >= 0) {
+							append_utf8_point(&pre_line,
+									  (uint32_t)ch->c);
+						}
+					}
+					if (pre_line.length > 0) {
+						if (search_toc_leader(pre_line.data)) {
+							toc_leader_lines++;
+						}
+						if (pre_blk.length > 0) {
+							append_char(&pre_blk, ' ');
+						}
+						append_bytes(&pre_blk, pre_line.data,
+							     pre_line.length);
+					}
+					free_buffer(&pre_line);
+				}
+				if (pre_blk.length > 0) {
+					if (in_margin) {
+						if (is_contents_header(pre_blk.data)) {
+							has_contents_margin = true;
+						}
+						if (is_index_header(pre_blk.data)) {
+							has_index_margin = true;
+						}
+					} else if (bbox.y0 <= 0.30 * page_h &&
+						   is_contents_header(pre_blk.data)) {
+						has_contents_heading = true;
+					}
+				}
+				free_buffer(&pre_blk);
+			}
+
+			bool skip_boilerplate_page = false;
+			if (total_pages >= 10) {
+				if (has_contents_margin) {
+					skip_boilerplate_page = true;
+				} else if (page_idx >= (int)(0.75 * (double)total_pages) &&
+					   has_index_margin) {
+					skip_boilerplate_page = true;
+				} else if (toc_leader_lines >= 8 ||
+					   (toc_leader_lines >= 4 &&
+					    (has_contents_heading ||
+					     page_idx < (int)(0.25 * (double)total_pages) ||
+					     page_idx >= (int)(0.75 * (double)total_pages)))) {
+					skip_boilerplate_page = true;
+				}
+			}
+
+			if (skip_boilerplate_page) {
+				free(pic_rects);
+				goto page_done;
+			}
+			if (pic_rect_count >= 3) {
+				diagram_count = cluster_diagram_boxes(
+					pic_rects, pic_rect_count, page_w, page_h,
+					&diagram_bboxes);
+			}
+			free(pic_rects);
+
 			collect = new_collect_device(context);
 			fz_run_page(context, page, &collect->super,
-				    fz_make_matrix(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f), NULL);
+				    fz_make_matrix(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f),
+				    NULL);
 			fz_close_device(context, &collect->super);
 
 			/* 1. Extract Markdown tables first so overlapping text blocks are not duplicated */
-			extract_page_tables(collect, stext, page_h, &page_items, &table_bboxes,
-					    &table_count);
+			extract_page_tables(context, collect, stext, page_h, &page_items,
+					    &table_bboxes, &table_count);
 
 			/* 2. Extract and classify text blocks */
 			size_t page_text_chars = 0;
-			for (fz_stext_block *blk = stext->first_block; blk; blk = blk->next) {
+			for (fz_stext_block *blk = stext->first_block; blk;
+			     blk = blk->next) {
 				if (blk->type != FZ_STEXT_BLOCK_TEXT) {
 					continue;
 				}
@@ -5878,7 +6312,8 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 						blk->bbox.y1};
 				bool overlaps_table = false;
 				for (size_t t = 0; t < table_count; ++t) {
-					if (rectangle_overlap_ratio(bbox, table_bboxes[t]) >= 0.50) {
+					if (rectangle_overlap_ratio(
+						    bbox, table_bboxes[t]) >= 0.50) {
 						overlaps_table = true;
 						break;
 					}
@@ -5887,19 +6322,35 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					continue;
 				}
 
-				bool in_top = (bbox.y1 <= 0.10 * page_h || bbox.y0 <= 0.08 * page_h);
-				bool in_bottom =
-					(bbox.y0 >= 0.90 * page_h || bbox.y1 >= 0.92 * page_h);
+				bool in_top = (bbox.y1 <= 0.10 * page_h ||
+					       bbox.y0 <= 0.08 * page_h);
+				bool in_bottom = (bbox.y0 >= 0.90 * page_h ||
+						  bbox.y1 >= 0.92 * page_h);
+				bool in_outer_band = (bbox.y1 <= 0.09 * page_h ||
+						      bbox.y0 >= 0.91 * page_h);
+				double first_char_size = body_size;
+				bool got_first_size = false;
 				TextBuffer raw_blk_buf;
 				init_buffer(&raw_blk_buf);
 				for (fz_stext_line *line = blk->u.t.first_line; line;
 				     line = line->next) {
 					for (fz_stext_char *ch = line->first_char; ch;
 					     ch = ch->next) {
+						const char *fname =
+							ch->font ? fz_font_name(context,
+										ch->font)
+								 : "";
+						if (is_diagram_font(fname)) {
+							continue;
+						}
+						if (!got_first_size && ch->size > 0.0f) {
+							first_char_size = (double)ch->size;
+							got_first_size = true;
+						}
 						if (ch->flags & FZ_STEXT_UNICODE_IS_CID) {
 							char cid[32];
-							snprintf(cid, sizeof(cid), "(cid:%d)",
-								 ch->c);
+							snprintf(cid, sizeof(cid),
+								 "(cid:%d)", ch->c);
 							append_string(&raw_blk_buf, cid);
 						} else if (ch->c >= 0) {
 							append_utf8_point(&raw_blk_buf,
@@ -5917,16 +6368,26 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					continue;
 				}
 
+				size_t raw_cp_len =
+					count_utf8_points(raw_blk_text,
+							  strlen(raw_blk_text));
 				char *tmpl = normalize_template(raw_blk_text);
 				bool skip_chrome = false;
 				if (*tmpl) {
+					int repeat_limit = chrome_threshold;
+					if (in_outer_band && total_pages >= 8 &&
+					    raw_cp_len <= 100 &&
+					    first_char_size <= body_size * 1.20 &&
+					    repeat_limit > 3) {
+						repeat_limit = 3;
+					}
 					if (in_top) {
 						TextBuffer k;
 						init_buffer(&k);
 						append_string(&k, "top|");
 						append_string(&k, tmpl);
 						if (get_text_count(&chrome_counts, k.data) >=
-						    chrome_threshold) {
+						    repeat_limit) {
 							skip_chrome = true;
 						}
 						free_buffer(&k);
@@ -5937,7 +6398,7 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 						append_string(&k, "bottom|");
 						append_string(&k, tmpl);
 						if (get_text_count(&chrome_counts, k.data) >=
-						    chrome_threshold) {
+						    repeat_limit) {
 							skip_chrome = true;
 						}
 						free_buffer(&k);
@@ -5947,16 +6408,17 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 
 				if (skip_chrome ||
 				    ((in_top || in_bottom) &&
-				     (match_page_number(raw_blk_text) ||
-				      match_roman_page(raw_blk_text)))) {
+				     is_running_header(raw_blk_text))) {
 					free(raw_blk_text);
 					continue;
 				}
 
 				size_t blk_corrupt = 0, blk_raw = 0;
-				count_corrupt_characters(raw_blk_text, &blk_corrupt, &blk_raw);
+				count_corrupt_characters(raw_blk_text, &blk_corrupt,
+							 &blk_raw);
 				free(raw_blk_text);
-				if (blk_raw > 0 && ((double)blk_corrupt / (double)blk_raw) > 0.15) {
+				if (blk_raw > 0 &&
+				    ((double)blk_corrupt / (double)blk_raw) > 0.15) {
 					continue;
 				}
 
@@ -5967,14 +6429,17 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 				     line = line->next) {
 					LineRecord rec;
 					bool nonempty = false;
-					analyze_stext_line(context, line, body_size, NULL, NULL,
-							   &rec, &nonempty);
+					analyze_stext_line(context, line, body_size, NULL,
+							   NULL, &rec, &nonempty);
 					if (nonempty) {
 						if (line_count == line_cap) {
-							line_cap = line_cap ? line_cap * 2 : 8;
-							lines = (LineRecord *)reallocate_memory(
-								lines,
-								line_cap * sizeof(LineRecord));
+							line_cap =
+								line_cap ? line_cap * 2 : 8;
+							lines = (LineRecord *)
+								reallocate_memory(
+									lines,
+									line_cap *
+										sizeof(LineRecord));
 						}
 						lines[line_count++] = rec;
 					}
@@ -5986,15 +6451,23 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 
 				size_t clean_joined_len = 0;
 				size_t mono_lines = 0;
+				size_t code_lines = 0;
+				size_t data_lines = 0;
 				bool all_bold = true;
-				double *sizes =
-					(double *)allocate_memory(line_count * sizeof(double));
+				double *sizes = (double *)allocate_memory(
+					line_count * sizeof(double));
 				for (size_t l = 0; l < line_count; ++l) {
 					char *tr = duplicate_string(lines[l].norm_line);
 					trim_inplace(tr);
-					clean_joined_len += count_utf8_points(tr, strlen(tr));
+					clean_joined_len +=
+						count_utf8_points(tr, strlen(tr));
 					if (l > 0) {
 						clean_joined_len += 1;
+					}
+					if (is_code_line(tr)) {
+						code_lines++;
+					} else if (is_data_line(tr)) {
+						data_lines++;
 					}
 					free(tr);
 					if (lines[l].is_mono) {
@@ -6007,17 +6480,41 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 				}
 				page_text_chars += clean_joined_len;
 
-				/* Classify code block */
-				if (((double)mono_lines / (double)line_count) >= 0.75) {
+				/* Median line size */
+				qsort(sizes, line_count, sizeof(double), compare_double_asc);
+				double dominant_size =
+					(line_count % 2 == 1)
+						? sizes[line_count / 2]
+						: 0.5 * (sizes[line_count / 2 - 1] +
+							 sizes[line_count / 2]);
+				free(sizes);
+
+				/* Classify code block (monospace or structural code syntax) */
+				bool is_mono_block =
+					((double)mono_lines / (double)line_count) >= 0.75;
+				bool is_syntax_code =
+					(code_lines > 0) &&
+					(dominant_size <= body_size * 1.08) &&
+					(((double)code_lines / (double)line_count) >= 0.50);
+				bool is_code_data =
+					(data_lines > 0) &&
+					(((double)(code_lines + data_lines) /
+					  (double)line_count) >= 0.75) &&
+					all_bold && (dominant_size <= body_size * 0.90);
+				if (is_mono_block || is_syntax_code || is_code_data) {
 					TextBuffer code_buf;
 					init_buffer(&code_buf);
 					append_string(&code_buf, "```\n");
 					size_t kept_code = 0;
+					BoxRect prev_cb = {0, 0, 0, 0};
+					double prev_ch = fmax(dominant_size, 8.0);
 					for (size_t l = 0; l < line_count; ++l) {
-						if (!has_non_whitespace(lines[l].norm_line)) {
+						if (!has_non_whitespace(
+							    lines[l].norm_line)) {
 							continue;
 						}
-						char *rl = duplicate_string(lines[l].norm_line);
+						char *rl =
+							duplicate_string(lines[l].norm_line);
 						size_t rlen = strlen(rl);
 						while (rlen > 0 &&
 						       (rl[rlen - 1] == ' ' ||
@@ -6026,37 +6523,47 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 							rl[rlen - 1] == '\n')) {
 							rl[--rlen] = '\0';
 						}
+						BoxRect cb = lines[l].bbox;
+						double ch_h =
+							fmax(fmax(cb.y1 - cb.y0,
+								  lines[l].avg_size),
+							     8.0);
 						if (kept_code > 0) {
-							append_char(&code_buf, '\n');
+							bool same_row =
+								(fabs(cb.y0 - prev_cb.y0) <
+								 0.45 * prev_ch) &&
+								(cb.x0 >= prev_cb.x1 - 2.0);
+							if (same_row) {
+								append_string(&code_buf,
+									      "  ");
+							} else {
+								append_char(&code_buf,
+									    '\n');
+							}
 						}
 						append_string(&code_buf, rl);
 						free(rl);
+						prev_cb = cb;
+						prev_ch = ch_h;
 						kept_code++;
 					}
 					append_string(&code_buf, "\n```");
 					if (kept_code > 0) {
-						push_box_rect(&code_bboxes, &code_bbox_count,
+						push_box_rect(&code_bboxes,
+							      &code_bbox_count,
 							      &code_bbox_cap, bbox);
-						push_page_item(&page_items, bbox, BLOCK_CODE,
+						push_page_item(&page_items, bbox,
+							       BLOCK_CODE,
 							       detach_buffer(&code_buf));
 					} else {
 						free_buffer(&code_buf);
 					}
-					free(sizes);
 					for (size_t l = 0; l < line_count; ++l) {
 						free(lines[l].norm_line);
 					}
 					free(lines);
 					continue;
 				}
-
-				/* Median line size */
-				qsort(sizes, line_count, sizeof(double), compare_double_asc);
-				double dominant_size = (line_count % 2 == 1)
-							       ? sizes[line_count / 2]
-							       : 0.5 * (sizes[line_count / 2 - 1] +
-									sizes[line_count / 2]);
-				free(sizes);
 
 				TextBuffer head_buf;
 				init_buffer(&head_buf);
@@ -6071,24 +6578,33 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 				char *heading_text = detach_buffer(&head_buf);
 				trim_inplace(heading_text);
 				size_t heading_cp_len =
-					count_utf8_points(heading_text, strlen(heading_text));
+					count_utf8_points(heading_text,
+							  strlen(heading_text));
 				bool ends_punct = false;
 				if (heading_text[0] != '\0') {
-					char last = heading_text[strlen(heading_text) - 1];
-					ends_punct = (last == '.' || last == ',' || last == ';' ||
-						      last == ':');
+					char last =
+						heading_text[strlen(heading_text) - 1];
+					ends_punct = (last == '.' || last == ',' ||
+						      last == ';' || last == ':' ||
+						      last == '{' || last == '}' ||
+						      last == '=');
 				}
 				bool is_heading =
 					(heading_cp_len > 0) && (line_count <= 2) &&
-					(heading_cp_len <= 140) && !match_caption(heading_text) &&
+					(heading_cp_len <= 140) &&
+					!match_caption(heading_text) &&
+					(code_lines == 0) && !is_code_line(heading_text) &&
+					!is_running_header(heading_text) &&
 					(dominant_size >= body_size * 1.15 ||
-					 (all_bold && heading_cp_len <= 80 && !ends_punct));
+					 (all_bold && dominant_size >= body_size * 0.95 &&
+					  heading_cp_len <= 80 && !ends_punct));
 				if (is_heading) {
 					TextBuffer h_out;
 					init_buffer(&h_out);
-					append_string(&h_out, (dominant_size >= body_size * 1.35)
-								      ? "## "
-								      : "### ");
+					append_string(&h_out,
+						      (dominant_size >= body_size * 1.35)
+							      ? "## "
+							      : "### ");
 					append_string(&h_out, heading_text);
 					push_page_item(&page_items, bbox, BLOCK_HEADING,
 						       detach_buffer(&h_out));
@@ -6102,8 +6618,8 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 				free(heading_text);
 
 				/* Reconstruct paragraphs with tight per-paragraph bboxes */
-				push_box_rect(&prose_bboxes, &prose_bbox_count, &prose_bbox_cap,
-					      bbox);
+				push_box_rect(&prose_bboxes, &prose_bbox_count,
+					      &prose_bbox_cap, bbox);
 
 				typedef struct {
 					BlockKind kind;
@@ -6122,7 +6638,8 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 				double prev_height = fmax(body_size, 10.0);
 
 				for (size_t l = 0; l < line_count; ++l) {
-					char *cleaned = clean_prose_line(lines[l].norm_line);
+					char *cleaned =
+						clean_prose_line(lines[l].norm_line);
 					if (!*cleaned) {
 						free(cleaned);
 						continue;
@@ -6131,12 +6648,14 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					if (is_math_display(cleaned) && line_count <= 3) {
 						if (current_para && has_para_bbox) {
 							if (para_count == para_cap) {
-								para_cap = para_cap ? para_cap * 2
-										    : 8;
-								paras = (TightPara *)reallocate_memory(
-									paras,
-									para_cap *
-										sizeof(TightPara));
+								para_cap = para_cap
+										   ? para_cap * 2
+										   : 8;
+								paras = (TightPara *)
+									reallocate_memory(
+										paras,
+										para_cap *
+											sizeof(TightPara));
 							}
 							paras[para_count++] = (TightPara){
 								BLOCK_PROSE, current_para,
@@ -6151,47 +6670,57 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 						append_string(&mb, "\n$$");
 						free(cleaned);
 						if (para_count == para_cap) {
-							para_cap = para_cap ? para_cap * 2 : 8;
-							paras = (TightPara *)reallocate_memory(
-								paras,
-								para_cap * sizeof(TightPara));
+							para_cap =
+								para_cap ? para_cap * 2 : 8;
+							paras = (TightPara *)
+								reallocate_memory(
+									paras,
+									para_cap *
+										sizeof(TightPara));
 						}
 						paras[para_count++] = (TightPara){
-							BLOCK_MATH, detach_buffer(&mb), lbbox};
+							BLOCK_MATH, detach_buffer(&mb),
+							lbbox};
 						prev_bbox = lbbox;
 						has_prev_bbox = true;
 						continue;
 					}
 
-					double line_h = fmax(fmax(lbbox.y1 - lbbox.y0,
-								  lines[l].avg_size),
-							     8.0);
+					double line_h =
+						fmax(fmax(lbbox.y1 - lbbox.y0,
+							  lines[l].avg_size),
+						     8.0);
 					bool starts_list = match_list_item(cleaned);
-					if (has_prev_bbox && current_para && has_para_bbox) {
+					if (has_prev_bbox && current_para &&
+					    has_para_bbox) {
 						double v_gap = lbbox.y0 - prev_bbox.y1;
-						double indent_shift = lbbox.x0 - prev_bbox.x0;
+						double indent_shift =
+							lbbox.x0 - prev_bbox.x0;
 						bool same_row_split =
 							(fabs(lbbox.y0 - prev_bbox.y0) <
 							 0.5 * prev_height) &&
 							((lbbox.x0 - prev_bbox.x1) > 18.0);
 						char last_ch =
-							current_para[strlen(current_para) - 1];
+							current_para[strlen(current_para) -
+								     1];
 						bool ends_sent =
 							(last_ch == '.' || last_ch == '!' ||
 							 last_ch == '?' || last_ch == ':' ||
 							 last_ch == '"' || last_ch == ')');
-						bool is_para_break = starts_list || same_row_split ||
-								     (v_gap > 1.3 * prev_height) ||
-								     (indent_shift > 10.0 &&
-								      ends_sent);
+						bool is_para_break =
+							starts_list || same_row_split ||
+							(v_gap > 1.3 * prev_height) ||
+							(indent_shift > 10.0 && ends_sent);
 						if (is_para_break) {
 							if (para_count == para_cap) {
-								para_cap = para_cap ? para_cap * 2
-										    : 8;
-								paras = (TightPara *)reallocate_memory(
-									paras,
-									para_cap *
-										sizeof(TightPara));
+								para_cap = para_cap
+										   ? para_cap * 2
+										   : 8;
+								paras = (TightPara *)
+									reallocate_memory(
+										paras,
+										para_cap *
+											sizeof(TightPara));
 							}
 							paras[para_count++] = (TightPara){
 								BLOCK_PROSE, current_para,
@@ -6205,10 +6734,14 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 							free(current_para);
 							free(cleaned);
 							current_para = joined;
-							para_bbox.x0 = fmin(para_bbox.x0, lbbox.x0);
-							para_bbox.y0 = fmin(para_bbox.y0, lbbox.y0);
-							para_bbox.x1 = fmax(para_bbox.x1, lbbox.x1);
-							para_bbox.y1 = fmax(para_bbox.y1, lbbox.y1);
+							para_bbox.x0 =
+								fmin(para_bbox.x0, lbbox.x0);
+							para_bbox.y0 =
+								fmin(para_bbox.y0, lbbox.y0);
+							para_bbox.x1 =
+								fmax(para_bbox.x1, lbbox.x1);
+							para_bbox.y1 =
+								fmax(para_bbox.y1, lbbox.y1);
 						}
 					} else {
 						free(current_para);
@@ -6224,10 +6757,11 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					if (para_count == para_cap) {
 						para_cap = para_cap ? para_cap * 2 : 8;
 						paras = (TightPara *)reallocate_memory(
-							paras, para_cap * sizeof(TightPara));
+							paras,
+							para_cap * sizeof(TightPara));
 					}
-					paras[para_count++] = (TightPara){BLOCK_PROSE, current_para,
-									  para_bbox};
+					paras[para_count++] = (TightPara){
+						BLOCK_PROSE, current_para, para_bbox};
 					current_para = NULL;
 				}
 				free(current_para);
@@ -6235,21 +6769,24 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 				for (size_t p = 0; p < para_count; ++p) {
 					if (paras[p].kind == BLOCK_PROSE) {
 						if (caption_count == caption_cap) {
-							caption_cap =
-								caption_cap ? caption_cap * 2 : 16;
-							caption_pool =
-								(CaptionCandidate *)reallocate_memory(
+							caption_cap = caption_cap
+									      ? caption_cap *
+											2
+									      : 16;
+							caption_pool = (CaptionCandidate *)
+								reallocate_memory(
 									caption_pool,
 									caption_cap *
 										sizeof(CaptionCandidate));
 						}
-						caption_pool[caption_count].bbox = paras[p].box;
+						caption_pool[caption_count].bbox =
+							paras[p].box;
 						caption_pool[caption_count].text =
 							duplicate_string(paras[p].text);
 						caption_count++;
 					}
-					push_page_item(&page_items, paras[p].box, paras[p].kind,
-						       paras[p].text);
+					push_page_item(&page_items, paras[p].box,
+						       paras[p].kind, paras[p].text);
 				}
 				free(paras);
 				for (size_t l = 0; l < line_count; ++l) {
@@ -6263,7 +6800,8 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 			if (extract_images && pdf_doc) {
 				pdf_page *ppage = pdf_page_from_fz_page(context, page);
 				PdfImageRef *refs = NULL;
-				size_t ref_count = collect_page_image_refs(context, ppage, &refs);
+				size_t ref_count =
+					collect_page_image_refs(context, ppage, &refs);
 				int fig_seq = 0;
 
 				for (size_t i = 0; i < ref_count; ++i) {
@@ -6273,7 +6811,8 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					bool is_repeated = false;
 					for (size_t j = 0; j < xref_stat_count; ++j) {
 						if (xref_stats[j].xref == xref &&
-						    xref_stats[j].count >= DOCUMENT_LOGO_PAGES) {
+						    xref_stats[j].count >=
+							    DOCUMENT_LOGO_PAGES) {
 							is_repeated = true;
 							break;
 						}
@@ -6293,10 +6832,12 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					}
 
 					if (seen_xref_count == seen_xref_cap) {
-						seen_xref_cap =
-							seen_xref_cap ? seen_xref_cap * 2 : 32;
+						seen_xref_cap = seen_xref_cap
+									? seen_xref_cap * 2
+									: 32;
 						seen_xrefs = (int *)reallocate_memory(
-							seen_xrefs, seen_xref_cap * sizeof(int));
+							seen_xrefs,
+							seen_xref_cap * sizeof(int));
 					}
 					seen_xrefs[seen_xref_count++] = xref;
 					fig_seq++;
@@ -6317,48 +6858,62 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					fz_var(save_status);
 
 					char fig_name[512];
-					snprintf(fig_name, sizeof(fig_name), "%s_p%d_fig%d.png",
-						 stem, page_idx + 1, fig_seq);
+					snprintf(fig_name, sizeof(fig_name),
+						 "%s_p%d_fig%d.png", stem, page_idx + 1,
+						 fig_seq);
 					char *png_dest = join_path(images_dir, fig_name);
 
 					fz_try(context) {
-						pdf_obj *img_obj =
-							pdf_new_indirect(context, pdf_doc, xref, 0);
-						fz_img = pdf_load_image(context, pdf_doc, img_obj);
+						pdf_obj *img_obj = pdf_new_indirect(
+							context, pdf_doc, xref, 0);
+						fz_img = pdf_load_image(context, pdf_doc,
+									img_obj);
 						pdf_drop_obj(context, img_obj);
-						fz_image_digest(context, fz_img, img_digest);
+						fz_image_digest(context, fz_img,
+								img_digest);
 						got_digest = true;
 
-						pix = fz_get_pixmap_from_image(context, fz_img,
-									       NULL, NULL, NULL,
-									       NULL);
+						pix = fz_get_pixmap_from_image(
+							context, fz_img, NULL, NULL, NULL,
+							NULL);
 						if (fz_pixmap_components(context, pix) -
 							    fz_pixmap_alpha(context, pix) >=
 						    4) {
 							fz_pixmap *conv = fz_convert_pixmap(
-								context, pix, fz_device_rgb(context),
-								NULL, NULL, DEFAULT_COLOR_PARAMS,
-								fz_pixmap_alpha(context, pix));
+								context, pix,
+								fz_device_rgb(context),
+								NULL, NULL,
+								DEFAULT_COLOR_PARAMS,
+								fz_pixmap_alpha(context,
+										pix));
 							fz_drop_pixmap(context, pix);
 							pix = conv;
 						}
-						if (smask > 0 && fz_pixmap_alpha(context, pix) == 0) {
+						if (smask > 0 &&
+						    fz_pixmap_alpha(context, pix) == 0) {
 							fz_try(context) {
-								pdf_obj *mobj = pdf_new_indirect(
-									context, pdf_doc, smask, 0);
+								pdf_obj *mobj =
+									pdf_new_indirect(
+										context,
+										pdf_doc,
+										smask, 0);
 								mask_img = pdf_load_image(
-									context, pdf_doc, mobj);
+									context, pdf_doc,
+									mobj);
 								pdf_drop_obj(context, mobj);
 								mask_pix =
 									fz_get_pixmap_from_image(
-										context, mask_img,
-										NULL, NULL, NULL,
-										NULL);
+										context,
+										mask_img,
+										NULL, NULL,
+										NULL, NULL);
 								if (fz_pixmap_components(
-									    context, mask_pix) !=
+									    context,
+									    mask_pix) !=
 									    1 ||
-								    fz_pixmap_alpha(context,
-										    mask_pix) !=
+								    fz_pixmap_alpha(
+									    context,
+									    mask_pix) !=
 									    0) {
 									fz_pixmap *gmask =
 										fz_convert_pixmap(
@@ -6366,28 +6921,35 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 											mask_pix,
 											fz_device_gray(
 												context),
-											NULL, NULL,
+											NULL,
+											NULL,
 											DEFAULT_COLOR_PARAMS,
 											0);
-									fz_drop_pixmap(context,
-										       mask_pix);
+									fz_drop_pixmap(
+										context,
+										mask_pix);
 									mask_pix = gmask;
 								}
-								if (fz_pixmap_width(context,
-										    mask_pix) ==
-									    fz_pixmap_width(context,
-											    pix) &&
-								    fz_pixmap_height(context,
-										     mask_pix) ==
+								if (fz_pixmap_width(
+									    context,
+									    mask_pix) ==
+									    fz_pixmap_width(
+										    context,
+										    pix) &&
+								    fz_pixmap_height(
+									    context,
+									    mask_pix) ==
 									    fz_pixmap_height(
-										    context, pix)) {
+										    context,
+										    pix)) {
 									fz_pixmap *masked =
 										fz_new_pixmap_from_color_and_mask(
 											context,
 											pix,
 											mask_pix);
-									fz_drop_pixmap(context,
-										       pix);
+									fz_drop_pixmap(
+										context,
+										pix);
 									pix = masked;
 								}
 							}
@@ -6397,9 +6959,10 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 						}
 						save_status = save_filtered_pixmap(
 							context, pix, png_dest,
-							&out_doc->image_dhashes, corpus_state,
-							&out_doc->image_digests, enable_dedup,
-							MIN_IMAGE_SIZE);
+							&out_doc->image_dhashes,
+							corpus_state,
+							&out_doc->image_digests,
+							enable_dedup, MIN_IMAGE_SIZE);
 					}
 					fz_always(context) {
 						if (mask_pix) {
@@ -6419,19 +6982,27 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 						save_status = PNG_REJECTED;
 					}
 
-					BoxRect ibbox = {0.0, page_h * 0.5, page_w, page_h * 0.5};
+					BoxRect ibbox = {0.0, page_h * 0.5, page_w,
+							 page_h * 0.5};
 					if (got_digest) {
-						for (size_t k = 0; k < collect->image_count; ++k) {
+						for (size_t k = 0; k < collect->image_count;
+						     ++k) {
 							if (memcmp(img_digest,
-								   collect->placed_images[k].digest,
+								   collect->placed_images[k]
+									   .digest,
 								   16) == 0) {
-								ibbox = collect->placed_images[k]
-										.bbox;
+								ibbox = collect->placed_images
+										[k]
+											.bbox;
 								double area =
-									(ibbox.x1 - ibbox.x0) *
-									(ibbox.y1 - ibbox.y0);
-								if (area >= 0.60 * page_w * page_h) {
-									has_large_raster = true;
+									(ibbox.x1 -
+									 ibbox.x0) *
+									(ibbox.y1 -
+									 ibbox.y0);
+								if (area >= 0.60 * page_w *
+										    page_h) {
+									has_large_raster =
+										true;
 								}
 								break;
 							}
@@ -6442,12 +7013,14 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 						out_doc->image_count++;
 						push_text_owned(&out_doc->saved_images,
 								duplicate_string(png_dest));
-						push_box_rect(&image_bboxes, &image_bbox_count,
+						push_box_rect(&image_bboxes,
+							      &image_bbox_count,
 							      &image_bbox_cap, ibbox);
 						char *caption = find_nearest_caption(
 							ibbox, caption_pool, caption_count);
 						char *rel_link =
-							compute_relative_path(png_dest, md_dir);
+							compute_relative_path(png_dest,
+									      md_dir);
 						TextBuffer md_img;
 						init_buffer(&md_img);
 						append_string(&md_img, "![");
@@ -6455,15 +7028,21 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 							append_string(&md_img, caption);
 						} else {
 							char fallback_alt[512];
-							snprintf(fallback_alt, sizeof(fallback_alt),
-								 "Figure %d from %s (page %d)",
-								 fig_seq, stem, page_idx + 1);
-							append_string(&md_img, fallback_alt);
+							snprintf(
+								fallback_alt,
+								sizeof(fallback_alt),
+								"Figure %d from %s (page "
+								"%d)",
+								fig_seq, stem,
+								page_idx + 1);
+							append_string(&md_img,
+								      fallback_alt);
 						}
 						append_string(&md_img, "](");
 						append_string(&md_img, rel_link);
 						append_char(&md_img, ')');
-						push_page_item(&page_items, ibbox, BLOCK_IMAGE,
+						push_page_item(&page_items, ibbox,
+							       BLOCK_IMAGE,
 							       detach_buffer(&md_img));
 						free(caption);
 						free(rel_link);
@@ -6471,129 +7050,6 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 					free(png_dest);
 				}
 				free(refs);
-
-				/* 4. Tier 2: Capture vector diagrams/charts via path collector */
-				if (capture_vectors) {
-					size_t excluded_total = table_count + image_bbox_count +
-								code_bbox_count;
-					BoxRect *excluded = (BoxRect *)allocate_memory(
-						(excluded_total + 1) * sizeof(BoxRect));
-					size_t ex_pos = 0;
-					for (size_t k = 0; k < table_count; ++k) {
-						excluded[ex_pos++] = table_bboxes[k];
-					}
-					for (size_t k = 0; k < image_bbox_count; ++k) {
-						excluded[ex_pos++] = image_bboxes[k];
-					}
-					for (size_t k = 0; k < code_bbox_count; ++k) {
-						excluded[ex_pos++] = code_bboxes[k];
-					}
-
-					BoxRect *vec_clusters = NULL;
-					size_t vec_count = cluster_vector_drawings(
-						collect->drawing_rects, collect->drawing_count,
-						page_w, page_h, excluded, excluded_total,
-						prose_bboxes, prose_bbox_count, &vec_clusters);
-					free(excluded);
-
-					for (size_t v = 0; v < vec_count; ++v) {
-						BoxRect vbbox = vec_clusters[v];
-						char vec_name[512];
-						snprintf(vec_name, sizeof(vec_name),
-							 "%s_p%d_vec%zu.png", stem, page_idx + 1,
-							 v + 1);
-						char *png_dest = join_path(images_dir, vec_name);
-						fz_pixmap *vpix = NULL;
-						fz_device *draw_dev = NULL;
-						SavePngStatus vstatus = PNG_REJECTED;
-						fz_var(vpix);
-						fz_var(draw_dev);
-						fz_var(vstatus);
-
-						fz_try(context) {
-							float scale = (float)VECTOR_DPI / 72.0f;
-							fz_matrix ctm = fz_scale(scale, scale);
-							fz_rect clip_rect = fz_make_rect(
-								(float)vbbox.x0, (float)vbbox.y0,
-								(float)vbbox.x1, (float)vbbox.y1);
-							fz_rect scaled =
-								fz_transform_rect(clip_rect, ctm);
-							fz_irect clip_ib = fz_round_rect(scaled);
-							if (!fz_is_empty_irect(clip_ib)) {
-								vpix = fz_new_pixmap_with_bbox(
-									context,
-									fz_device_rgb(context),
-									clip_ib, NULL, 0);
-								fz_clear_pixmap_with_value(
-									context, vpix, 255);
-								draw_dev =
-									fz_new_draw_device_with_bbox(
-										context, ctm, vpix,
-										&clip_ib);
-								fz_run_page(
-									context, page, draw_dev,
-									fz_make_matrix(1.0f, 0.0f,
-										       0.0f, 1.0f,
-										       0.0f, 0.0f),
-									NULL);
-								fz_close_device(context, draw_dev);
-								vstatus = save_filtered_pixmap(
-									context, vpix, png_dest,
-									&out_doc->image_dhashes,
-									corpus_state,
-									&out_doc->image_digests,
-									enable_dedup,
-									MIN_IMAGE_SIZE);
-							}
-						}
-						fz_always(context) {
-							if (draw_dev) {
-								fz_drop_device(context, draw_dev);
-							}
-							if (vpix) {
-								fz_drop_pixmap(context, vpix);
-							}
-						}
-						fz_catch(context) {
-							vstatus = PNG_REJECTED;
-						}
-
-						if (vstatus == PNG_SAVED) {
-							out_doc->image_count++;
-							push_text_owned(&out_doc->saved_images,
-									duplicate_string(png_dest));
-							char *caption = find_nearest_caption(
-								vbbox, caption_pool, caption_count);
-							char *rel_link = compute_relative_path(
-								png_dest, md_dir);
-							TextBuffer md_vec;
-							init_buffer(&md_vec);
-							append_string(&md_vec, "![");
-							if (*caption) {
-								append_string(&md_vec, caption);
-							} else {
-								char fallback_alt[512];
-								snprintf(fallback_alt,
-									 sizeof(fallback_alt),
-									 "Diagram %zu from %s "
-									 "(page %d)",
-									 v + 1, stem, page_idx + 1);
-								append_string(&md_vec,
-									      fallback_alt);
-							}
-							append_string(&md_vec, "](");
-							append_string(&md_vec, rel_link);
-							append_char(&md_vec, ')');
-							push_page_item(&page_items, vbbox,
-								       BLOCK_IMAGE,
-								       detach_buffer(&md_vec));
-							free(caption);
-							free(rel_link);
-						}
-						free(png_dest);
-					}
-					free(vec_clusters);
-				}
 			} else if (page_text_chars < 50) {
 				double page_area = page_w * page_h;
 				for (size_t k = 0; k < collect->image_count; ++k) {
@@ -6606,6 +7062,184 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 				}
 			}
 
+			/* 4. Tier 2: Cluster vector drawings (used for both diagram label
+			 * suppression and optional vector figure rasterization) */
+			if (collect->drawing_count >= 6) {
+				size_t excluded_total = table_count + image_bbox_count +
+							code_bbox_count;
+				BoxRect *excluded = (BoxRect *)allocate_memory(
+					(excluded_total + 1) * sizeof(BoxRect));
+				size_t ex_pos = 0;
+				for (size_t k = 0; k < table_count; ++k) {
+					excluded[ex_pos++] = table_bboxes[k];
+				}
+				for (size_t k = 0; k < image_bbox_count; ++k) {
+					excluded[ex_pos++] = image_bboxes[k];
+				}
+				for (size_t k = 0; k < code_bbox_count; ++k) {
+					excluded[ex_pos++] = code_bboxes[k];
+				}
+				vec_count = cluster_vector_drawings(
+					collect->drawing_rects, collect->drawing_count,
+					page_w, page_h, excluded, excluded_total,
+					prose_bboxes, prose_bbox_count, &vec_clusters);
+				free(excluded);
+			}
+
+			if (extract_images && pdf_doc && capture_vectors && vec_count > 0) {
+				for (size_t v = 0; v < vec_count; ++v) {
+					BoxRect vbbox = vec_clusters[v];
+					char vec_name[512];
+					snprintf(vec_name, sizeof(vec_name),
+						 "%s_p%d_vec%zu.png", stem, page_idx + 1,
+						 v + 1);
+					char *png_dest = join_path(images_dir, vec_name);
+					fz_pixmap *vpix = NULL;
+					fz_device *draw_dev = NULL;
+					SavePngStatus vstatus = PNG_REJECTED;
+					fz_var(vpix);
+					fz_var(draw_dev);
+					fz_var(vstatus);
+
+					fz_try(context) {
+						float scale = (float)VECTOR_DPI / 72.0f;
+						fz_matrix ctm = fz_scale(scale, scale);
+						fz_rect clip_rect = fz_make_rect(
+							(float)vbbox.x0, (float)vbbox.y0,
+							(float)vbbox.x1, (float)vbbox.y1);
+						fz_rect scaled =
+							fz_transform_rect(clip_rect, ctm);
+						fz_irect clip_ib = fz_round_rect(scaled);
+						if (!fz_is_empty_irect(clip_ib)) {
+							vpix = fz_new_pixmap_with_bbox(
+								context,
+								fz_device_rgb(context),
+								clip_ib, NULL, 0);
+							fz_clear_pixmap_with_value(
+								context, vpix, 255);
+							draw_dev =
+								fz_new_draw_device_with_bbox(
+									context, ctm, vpix,
+									&clip_ib);
+							fz_run_page(
+								context, page, draw_dev,
+								fz_make_matrix(1.0f, 0.0f,
+									       0.0f, 1.0f,
+									       0.0f, 0.0f),
+								NULL);
+							fz_close_device(context, draw_dev);
+							vstatus = save_filtered_pixmap(
+								context, vpix, png_dest,
+								&out_doc->image_dhashes,
+								corpus_state,
+								&out_doc->image_digests,
+								enable_dedup,
+								MIN_IMAGE_SIZE);
+						}
+					}
+					fz_always(context) {
+						if (draw_dev) {
+							fz_drop_device(context, draw_dev);
+						}
+						if (vpix) {
+							fz_drop_pixmap(context, vpix);
+						}
+					}
+					fz_catch(context) {
+						vstatus = PNG_REJECTED;
+					}
+
+					if (vstatus == PNG_SAVED) {
+						out_doc->image_count++;
+						push_text_owned(&out_doc->saved_images,
+								duplicate_string(png_dest));
+						char *caption = find_nearest_caption(
+							vbbox, caption_pool, caption_count);
+						char *rel_link = compute_relative_path(
+							png_dest, md_dir);
+						TextBuffer md_vec;
+						init_buffer(&md_vec);
+						append_string(&md_vec, "![");
+						if (*caption) {
+							append_string(&md_vec, caption);
+						} else {
+							char fallback_alt[512];
+							snprintf(fallback_alt,
+								 sizeof(fallback_alt),
+								 "Diagram %zu from %s "
+								 "(page %d)",
+								 v + 1, stem, page_idx + 1);
+							append_string(&md_vec,
+								      fallback_alt);
+						}
+						append_string(&md_vec, "](");
+						append_string(&md_vec, rel_link);
+						append_char(&md_vec, ')');
+						push_page_item(&page_items, vbbox,
+							       BLOCK_IMAGE,
+							       detach_buffer(&md_vec));
+						free(caption);
+						free(rel_link);
+					}
+					free(png_dest);
+				}
+			}
+
+			/* 5. Suppress isolated short diagram labels overlapping picture/vector clusters */
+			if (diagram_count > 0 || vec_count > 0) {
+				size_t write_idx = 0;
+				for (size_t i = 0; i < page_items.count; ++i) {
+					PageItem *it = &page_items.items[i];
+					bool drop_label = false;
+					if ((it->kind == BLOCK_PROSE ||
+					     it->kind == BLOCK_HEADING ||
+					     it->kind == BLOCK_MATH) &&
+					    !match_caption(it->content) &&
+					    is_diagram_label(it->content)) {
+						for (size_t d = 0; d < diagram_count; ++d) {
+							if (rectangle_overlap_ratio(
+								    it->bbox,
+								    diagram_bboxes[d]) >=
+							    0.45) {
+								drop_label = true;
+								break;
+							}
+						}
+						for (size_t v = 0;
+						     !drop_label && v < vec_count; ++v) {
+							if (rectangle_overlap_ratio(
+								    it->bbox,
+								    vec_clusters[v]) >=
+							    0.45) {
+								drop_label = true;
+								break;
+							}
+						}
+					} else if (it->kind == BLOCK_CODE &&
+						   diagram_count > 0) {
+						size_t clen = strlen(it->content);
+						if (clen <= 22) {
+							for (size_t d = 0;
+							     d < diagram_count; ++d) {
+								if (rectangle_overlap_ratio(
+									    it->bbox,
+									    diagram_bboxes[d]) >=
+								    0.45) {
+									drop_label = true;
+									break;
+								}
+							}
+						}
+					}
+					if (drop_label) {
+						free(it->content);
+					} else {
+						page_items.items[write_idx++] = *it;
+					}
+				}
+				page_items.count = write_idx;
+			}
+
 			if (page_text_chars < 50 && has_large_raster) {
 				out_doc->scanned_pages++;
 			}
@@ -6613,39 +7247,90 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 			sort_reading_order(&page_items, page_w);
 			for (size_t i = 0; i < page_items.count; ++i) {
 				PageItem *item = &page_items.items[i];
+				if (item->kind == BLOCK_CODE && out_doc->blocks.count > 0 &&
+				    out_doc->blocks.items[out_doc->blocks.count - 1].kind ==
+					    BLOCK_CODE) {
+					ContentBlock *prev_blk =
+						&out_doc->blocks
+							 .items[out_doc->blocks.count - 1];
+					bool blank_gap =
+						(last_code_page == page_idx) &&
+						((item->bbox.y0 - last_code_y1) >
+						 body_size * 1.15);
+					char *merged = merge_code_blocks(
+						prev_blk->text, item->content, blank_gap);
+					free(prev_blk->text);
+					prev_blk->text = merged;
+					last_code_y1 = item->bbox.y1;
+					last_code_page = page_idx;
+					continue;
+				}
+
 				bool merge_with_prev = false;
-				if (item->kind == BLOCK_PROSE && out_doc->blocks.count > 0 &&
+				bool prime_subscript_join = false;
+				if (item->kind == BLOCK_PROSE &&
+				    out_doc->blocks.count > 0 &&
 				    out_doc->blocks.items[out_doc->blocks.count - 1].kind ==
 					    BLOCK_PROSE &&
-				    !match_list_item(item->content) && item->content[0] != '\0') {
+				    !match_list_item(item->content) &&
+				    item->content[0] != '\0') {
 					const char *prev_text =
-						out_doc->blocks.items[out_doc->blocks.count - 1]
+						out_doc->blocks
+							.items[out_doc->blocks.count - 1]
 							.text;
-					size_t plen = strlen(prev_text);
-					char plast = plen > 0 ? prev_text[plen - 1] : '\0';
-					bool ends_stop = (plast == '.' || plast == '!' ||
-							  plast == '?' || plast == ':' ||
-							  plast == '"' || plast == ')' ||
-							  plast == ']');
-					uint32_t first_cp = 0;
-					decode_utf8_point(item->content, strlen(item->content), 0,
-							  &first_cp);
-					if (!ends_stop && is_unicode_lower(first_cp)) {
-						merge_with_prev = true;
+					if (!match_caption(prev_text)) {
+						size_t plen = strlen(prev_text);
+						char plast =
+							plen > 0 ? prev_text[plen - 1]
+								 : '\0';
+						bool ends_stop =
+							(plast == '.' || plast == '!' ||
+							 plast == '?' || plast == ':' ||
+							 plast == '"' || plast == ')' ||
+							 plast == ']');
+						uint32_t first_cp = 0;
+						decode_utf8_point(item->content,
+								  strlen(item->content), 0,
+								  &first_cp);
+						if (ends_with_str(prev_text,
+								  "\xE2\x80\xB2") &&
+						    isdigit((unsigned char)
+								    item->content[0])) {
+							prime_subscript_join = true;
+						} else if (!ends_stop &&
+							   is_unicode_lower(first_cp)) {
+							merge_with_prev = true;
+						}
 					}
 				}
-				if (merge_with_prev) {
+				if (prime_subscript_join) {
 					ContentBlock *prev_blk =
-						&out_doc->blocks.items[out_doc->blocks.count - 1];
-					char *merged =
-						dehyphenate_join(prev_blk->text, item->content);
+						&out_doc->blocks
+							 .items[out_doc->blocks.count - 1];
+					TextBuffer joined_sub;
+					init_buffer(&joined_sub);
+					append_string(&joined_sub, prev_blk->text);
+					append_string(&joined_sub, item->content);
+					free(prev_blk->text);
+					prev_blk->text = detach_buffer(&joined_sub);
+				} else if (merge_with_prev) {
+					ContentBlock *prev_blk =
+						&out_doc->blocks
+							 .items[out_doc->blocks.count - 1];
+					char *merged = dehyphenate_join(prev_blk->text,
+									item->content);
 					free(prev_blk->text);
 					prev_blk->text = merged;
 				} else {
 					push_block(&out_doc->blocks, item->kind,
 						   duplicate_string(item->content));
+					if (item->kind == BLOCK_CODE) {
+						last_code_y1 = item->bbox.y1;
+						last_code_page = page_idx;
+					}
 				}
 			}
+		page_done:;
 		}
 		fz_always(context) {
 			if (collect) {
@@ -6667,6 +7352,8 @@ static void extract_pdf_document(fz_context *context, const char *pdf_path, cons
 		free(image_bboxes);
 		free(code_bboxes);
 		free(prose_bboxes);
+		free(diagram_bboxes);
+		free(vec_clusters);
 		for (size_t c = 0; c < caption_count; ++c) {
 			free(caption_pool[c].text);
 		}
