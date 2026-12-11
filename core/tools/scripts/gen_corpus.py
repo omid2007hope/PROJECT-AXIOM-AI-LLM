@@ -111,9 +111,6 @@ LIGATURE_MAP = {
     "\u2026": "...",
 }
 
-# Strip soft hyphens, zero-width/bidi controls, BOM, U+FFFD, U+FFFE/FFFF,
-# variation selectors (U+FE00..U+FE0F), giant math bracket parts (U+239B..U+23B3),
-# and stray box-cancel glyph (U+2327).
 INVISIBLE_PATTERN = re.compile(
     r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff\ufffd\ufffe\uffff"
     r"\ufe00-\ufe0f\u239b-\u23b3\u2327]"
@@ -123,7 +120,7 @@ TEX_FF_LIGATURE_PATTERN = re.compile(r"(?<=[A-Za-z])\u21b5|\u21b5(?=[A-Za-z])")
 DOUBLE_CURLY_QUOTE_PATTERN = re.compile(r"\u2018\u2018|\u2019\u2019")
 DECOMPOSED_COPYRIGHT_PATTERN = re.compile(r"[cC]\u20dd")
 CALCULUS_FRACTION_L_PATTERN = re.compile(r"\bd([xyzuvwf])ld([xyzts])\b")
-EM_DASH_ARROW_PATTERN = re.compile(r"[\u2014\u2015-]{2,}>")
+EM_DASH_ARROW_PATTERN = re.compile(r"\s*(?:[\u2014\u2015]-*|-{2,})\s*>")
 DETACHED_ACUTE_PATTERN = re.compile(r"\u00b4([A-Za-z])")
 DETACHED_DIAERESIS_PATTERN = re.compile(r"\u00a8([A-Za-z])")
 DETACHED_RING_PATTERN = re.compile(r"\u02da([A-Za-z])")
@@ -162,11 +159,14 @@ PURE_JUNK_RUN_PATTERN = re.compile(r"^\s*([A-Za-z.=~*#•·\-])\1{5,}\s*$")
 REPEATED_LETTER_NOISE_PATTERN = re.compile(r"\b([A-Za-z])\1{4,}\b")
 LIST_ITEM_PATTERN = re.compile(r"^\s*(?:[-*•●▪◦]|\d+[.)]|\([a-zA-Z0-9]{1,3}\))\s+")
 CAPTION_PATTERN = re.compile(
-    r"^(?:Figure|Fig\.?|Diagram|Chart|Scheme|Plate|Table|Listing)\s*\d+[\.:a-zA-Z0-9\-]*",
+    r"^(?:Figure|Fig\.?|Diagram|Chart|Scheme|Plate|Table|Listing)\s*(?:[A-Za-z]\.)?\d+[\.:a-zA-Z0-9\-]*",
     re.IGNORECASE,
 )
 ORPHAN_FIGURE_CAPTION_PATTERN = re.compile(
-    r"^\s*(?:Figure|Fig\.?)\s*[A-Za-z]?\d+(?:\.\d+)*\b", re.IGNORECASE
+    r"^\s*(?:Figure|Fig\.?)\s*(?:[A-Za-z]\.)?\d+(?:\.\d+)*\b", re.IGNORECASE
+)
+ORPHAN_TABLE_ATTRIB_CAPTION_PATTERN = re.compile(
+    r"^\s*Table\s*(?:[A-Za-z]\.)?\d+(?:\.\d+)*\.?\s+.*\bby\s+[A-Z]\.", re.IGNORECASE
 )
 REFERENCE_HEADING_PATTERN = re.compile(
     r"^#{1,3}\s*(?:references|bibliography|works cited)\s*$", re.IGNORECASE
@@ -174,17 +174,26 @@ REFERENCE_HEADING_PATTERN = re.compile(
 ATTRIBUTION_HEADING_PATTERN = re.compile(
     r"^#{1,3}\s*(?:attributions?|image attributions?)\s*$", re.IGNORECASE
 )
+FRONTMATTER_SECTION_HEADING_PATTERN = re.compile(
+    r"^#{1,3}\s*(?:preface|about the book|acknowledgements?|acknowledgments?|dedication|contents|table of contents)\s*$",
+    re.IGNORECASE,
+)
+CHAPTER_HEADING_PATTERN = re.compile(
+    r"^#{1,3}\s*(?:chapter\s+\d+|part\s+\d+|unit\s+\d+)\b", re.IGNORECASE
+)
 BACKMATTER_HEADING_PATTERN = re.compile(
     r"^#{1,3}\s*(?:about the authors?|versioning history|colophon)\s*$", re.IGNORECASE
 )
 FRONTMATTER_BOILERPLATE_PATTERN = re.compile(
     r"(?:is licensed under a creative commons|cc by(?:-sa|-nc|-nd)?\s*\d\.\d|"
     r"download for free from the|sample apa-style citation|"
-    r"cover image attribution|produced with pressbooks|rendered with prince|"
-    r"open educational resources\s*\(oer\)|bccampus open education|"
+    r"cover image attribution|generic licen[cs]e\.?|^licen[cs]e\.?$|"
+    r"^where otherwise noted\.?$|produced with pressbooks|rendered with prince|"
+    r"open educational resources\s*\(oer\)|bccampus(?:\s+victoria|\s+open education)?|"
     r"adoption of an open textbook form|if you redistribute all or part of this book|"
     r"the cc licen[cs]e permits you to|for more information about this project|"
-    r"this textbook can be referenced|retrieved from https?://)",
+    r"this textbook can be referenced|retrieved from https?://|"
+    r"new to this edition are more examples)",
     re.IGNORECASE,
 )
 CITATION_LINE_PATTERN = re.compile(
@@ -199,6 +208,7 @@ ANGLE_TEMPLATE_PATTERN = re.compile(r"<[A-Za-z_][A-Za-z0-9_./:]*>")
 GLOSSARY_DEFINITION_PATTERN = re.compile(
     r"^[A-Za-z][A-Za-z0-9\s()\-/]{1,55}:\s+[a-z]"
 )
+PROSE_COLON_SPACE_PATTERN = re.compile(r"(?<=[A-Za-z]):(?=[A-Za-z])")
 
 MONOSPACE_HINTS = (
     "courier",
@@ -301,27 +311,32 @@ CONTINUATION_END_WORDS = {
     "these", "those", "each", "every", "some", "any", "such",
 }
 
+# Strict case-sensitive SQL statement starters (prevents matching prose/headings like
+# "Create Database", "Update Anomaly", "SELECT Statement", "INSERT statements...")
+SQL_PROSE_HEADING_REJECT = re.compile(
+    r"^\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|FOREIGN\s+KEY|PRIMARY\s+KEY)\s+"
+    r"(?:statements?|command|clause|syntax|rules?|examples?|anomal(?:y|ies)|constraint|database\s*$|table\s*$)",
+    re.IGNORECASE,
+)
+
 SQL_STARTER_PATTERN = re.compile(
     r"^\s*(?:"
-    r"CREATE\s+(?:TABLE|DATABASE|VIEW|INDEX|SCHEMA|PROCEDURE|TRIGGER)\b|"
-    r"ALTER\s+(?:TABLE|DATABASE|VIEW)\b|"
-    r"DROP\s+(?:TABLE|DATABASE|VIEW|INDEX)\b|"
-    r"USE\s+[A-Za-z_][A-Za-z0-9_]*\s*$|GO\s*$|"
-    r"SELECT\s+(?:DISTINCT\s+|\*|[A-Za-z_\[('\"])|"
-    r"SELECT\s*$|"
-    r"INSERT\s+(?:INTO\s+)?[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
+    r"CREATE\s+(?:TABLE|DATABASE|VIEW|INDEX|SCHEMA|PROCEDURE|TRIGGER)\s+[A-Za-z_<\[][A-Za-z0-9_\.\[\]<>]*|"
+    r"ALTER\s+(?:TABLE|DATABASE|VIEW)\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
+    r"DROP\s+(?:TABLE|DATABASE|VIEW|INDEX)\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
+    r"(?:USE|Use)\s+[A-Za-z_][A-Za-z0-9_]*\s*$|(?:GO|Go)\s*$|"
+    r"SELECT(?:\s+(?:DISTINCT\s+|\*|[A-Za-z_\[('\"])|\s*$)|"
+    r"INSERT\s+(?:(?:INTO|into)\s+)?[A-Za-z_\[][A-Za-z0-9_\.\[\]]*(?:\s*\(|\s*$|\s+SELECT\b|\s+VALUES\b|\s+\[)|"
     r"UPDATE\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*\s*$|"
-    r"DELETE\s+FROM\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
-    r"DELETE\s*$|"
+    r"DELETE\s+(?:FROM\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|\[FROM\]|\s*$)|"
     r"SET\s+IDENTITY_INSERT\b|"
     r"sp_addtype\b|"
-    r"CONSTRAINT\s+[A-Za-z_][A-Za-z0-9_]*\b|"
-    r"(?:PRIMARY|FOREIGN)\s+KEY\s*\(|"
-    r"REFERENCES\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
-    r"CHECK\s*\(|"
-    r"ADD\s+(?:CONSTRAINT|FOREIGN\s+KEY|[A-Za-z_][A-Za-z0-9_]*\s+(?:int|bit|char|varchar|money|numeric|decimal|date|datetime|smallint|tinyint|float|real))\b"
-    r")",
-    re.IGNORECASE,
+    r"(?:CONSTRAINT|Constraint)\s+[A-Za-z_][A-Za-z0-9_]*\b|"
+    r"(?:PRIMARY|Primary|FOREIGN|Foreign)\s+(?:KEY|Key)\s*\(\s*[A-Za-z_\[][A-Za-z0-9_,\s\[\]]*\)|"
+    r"(?:REFERENCES|References)\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
+    r"(?:CHECK|Check)\s*\(\s*[A-Za-z_\[][A-Za-z0-9_.\s\'\"><=!]+\)|"
+    r"(?:ADD|Add)\s+(?:CONSTRAINT|Constraint|FOREIGN\s+KEY|Foreign\s+Key|[A-Za-z_][A-Za-z0-9_]*\s+(?:int|bit|char|varchar|money|numeric|decimal|date|datetime|smallint|tinyint|float|real))\b"
+    r")"
 )
 
 SQL_CLAUSE_PATTERN = re.compile(
@@ -331,33 +346,38 @@ SQL_CLAUSE_PATTERN = re.compile(
     r"GROUP\s+BY\s+.+|"
     r"ORDER[Y]?\s+BY\s+.+|"
     r"HAVING\s+.+|"
-    r"VALUES\s*\(|"
-    r"SET\s+[A-Za-z_][A-Za-z0-9_\.]*\s*=|"
+    r"(?:VALUES|Values)\s*\(|"
+    r"(?:SET|Set)\s+[A-Za-z_][A-Za-z0-9_\.]*\s*=|"
     r"(?:INNER|LEFT(?:\s+OUTER)?|RIGHT(?:\s+OUTER)?|FULL(?:\s+OUTER)?|CROSS)\s+JOIN\s+.+|"
-    r"JOIN\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*\s+ON\b|"
+    r"JOIN\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*\s+(?:ON|on)\b|"
     r"ON\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*\s*=|"
-    r"(?:UNION(?:\s+ALL)?|INTERSECT|EXCEPT)\s*$|"
-    r"ADD\s+[A-Za-z_][A-Za-z0-9_]*\b"
-    r")",
-    re.IGNORECASE,
+    r"(?:UNION(?:\s+ALL)?|INTERSECT|EXCEPT|Except)\s*$"
+    r")"
 )
 
+# Column definition requires EITHER a sized type like CHAR(10)/Numeric(8,2), a bracketed
+# column name like [OrderID] int, OR an explicit SQL column modifier (NOT NULL/NULL/IDENTITY/PRIMARY KEY/DEFAULT/CHECK/UNIQUE/trailing comma).
 SQL_COLUMN_DEF_PATTERN = re.compile(
-    r"^\s*(?:\[[A-Za-z_][A-Za-z0-9_ ]*\]|[A-Za-z_][A-Za-z0-9_]*)\s+"
-    r"(?:int|integer|smallint|tinyint|bigint|bit|char|varchar|nvarchar|text|"
-    r"numeric|decimal|money|smallmoney|float|real|date|datetime|smalldatetime|"
-    r"timestamp|binary|varbinary|image|uniqueidentifier|currency|logical|sin)\b",
+    r"^\s*(?:"
+    r"\[[A-Za-z_][A-Za-z0-9_ ]*\]\s+(?:int|integer|smallint|tinyint|bigint|bit|char|varchar|nvarchar|text|numeric|decimal|money|smallmoney|float|real|date|datetime|smalldatetime|timestamp|binary|varbinary|image|uniqueidentifier)\b|"
+    r"[A-Za-z_][A-Za-z0-9_]*\s+(?:char|varchar|nvarchar|numeric|decimal|binary|varbinary)\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\)|"
+    r"[A-Za-z_][A-Za-z0-9_]*\s+(?:int|integer|smallint|tinyint|bigint|bit|char|varchar|nvarchar|text|numeric|decimal|money|smallmoney|float|real|date|datetime|smalldatetime|timestamp|binary|varbinary|image|uniqueidentifier|currency|logical|sin)\b"
+    r"(?:\s*\([^)]*\))?\s*(?:NOT\s+NULL|NULL|IDENTITY|PRIMARY\s+KEY|UNIQUE|DEFAULT|CHECK|REFERENCES|,)"
+    r")",
     re.IGNORECASE,
 )
 
 SQL_SYNTAX_TEMPLATE_PATTERN = re.compile(
     r"^\s*\[(?:CONSTRAINT|FOREIGN\s+KEY|ON|FOR|WHERE)\b|"
     r"^\s*(?:UNIQUE|DEFAULT|CHECK)\s+(?:\[|\{|NOT\s+FOR\s+REPLICATION)|"
-    r"^\s*DEFAULT\s+VALUES\s*\|",
+    r"^\s*DEFAULT\s+VALUES\s*\|"
+    r"|^\s*ColumnName,\s*Datatype\b",
     re.IGNORECASE,
 )
 
-SQL_VALUE_TUPLE_PATTERN = re.compile(r"^\s*\(\s*'[^']*'(?:\s*,\s*(?:'[^']*'|\d+(?:\.\d+)?|NULL))+\s*\)[,;]?\s*$")
+SQL_VALUE_TUPLE_PATTERN = re.compile(
+    r"^\s*\(\s*'[^']*'(?:\s*,\s*(?:'[^']*'|\d+(?:\.\d+)?|NULL))+\s*\)[,;]?\s*$"
+)
 
 MATH_OPERATORS = set(
     "=<>±×÷∑∏∫∂∇√∞≈≠≤≥∈∉⊂⊃∪∩∀∃→←↔⇒⇔αβγδεζηθικλμνξπρστυφχψωΔΘΛΞΠΣΦΨΩ^_²³⁴⁵⁶⁷⁸⁹⁰⁻¹⁺"
@@ -467,19 +487,16 @@ def normalize_unicode(text: str) -> str:
     text = fold_math_alphanumerics(text)
     text = unicodedata.normalize("NFC", text)
 
-    # Repair TeX double curly quotes, decomposed copyright, and \not overlays
     text = DOUBLE_CURLY_QUOTE_PATTERN.sub('"', text)
     text = DECOMPOSED_COPYRIGHT_PATTERN.sub("\u00a9", text)
     text = NOT_OVERLAY_PATTERN.sub(
         lambda m: NOT_OVERLAY_MAP.get(m.group(1), m.group(0)), text
     )
 
-    # Repair TeX Computer Modern ff ligatures (U+21B5) and strip wrap arrows
     text = TEX_FF_LIGATURE_PATTERN.sub("ff", text)
     text = TEX_WRAP_ARROW_PATTERN.sub("", text)
     text = text.replace("\u21b5", "")
 
-    # Recompose detached spacing accents before letters (e.g., ´e -> é, ¨o -> ö, ˚a -> å)
     if "\u00b4" in text:
         text = DETACHED_ACUTE_PATTERN.sub(
             lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0301"), text
@@ -493,17 +510,15 @@ def normalize_unicode(text: str) -> str:
             lambda m: unicodedata.normalize("NFC", m.group(1) + "\u030a"), text
         )
 
-    # Convert arrow runs like ———> to -> before normalizing em-dashes
-    text = EM_DASH_ARROW_PATTERN.sub("->", text)
+    # Collapse arrow runs like —>, ——>, ———-> cleanly to " -> " before normalizing em-dashes
+    text = EM_DASH_ARROW_PATTERN.sub(" -> ", text)
     text = text.replace("\u2014", " - ").replace("\u2015", " - ")
 
     for ligature, replacement in LIGATURE_MAP.items():
         if ligature in text:
             text = text.replace(ligature, replacement)
 
-    # Repair calculus dyldx / dyldt fraction artifacts
     text = CALCULUS_FRACTION_L_PATTERN.sub(r"d\1/d\2", text)
-
     text = CID_PATTERN.sub("", text)
     text = INVISIBLE_PATTERN.sub("", text)
 
@@ -596,7 +611,6 @@ def is_running_header(text: str) -> bool:
         return True
     if re.search(r"\s(?:chapter|section)\s+\d+(?:\.\d+)*$", low):
         return True
-    # Numbered ALL-CAPS running header (e.g., "2.2. REGULAR EXPRESSIONS")
     m = re.match(r"^\d+(?:\.\d+)+\.?\s+(.+)$", core)
     if m:
         rest = m.group(1)
@@ -608,7 +622,7 @@ def is_running_header(text: str) -> bool:
 
 
 def dehyphenate_join(previous: str, following: str) -> str:
-    """Joins two wrapped lines while repairing broken soft hyphens."""
+    """Joins two wrapped lines while repairing broken soft hyphens (preserving URL hyphens)."""
     left = previous.rstrip()
     right = following.lstrip()
     if not left:
@@ -618,6 +632,8 @@ def dehyphenate_join(previous: str, following: str) -> str:
 
     if left.endswith("-") and len(left) >= 2 and left[-2].isalpha():
         last_token = left.split()[-1]
+        if URL_TOKEN_PATTERN.match(last_token):
+            return left + right
         if last_token.count("-") >= 2 and (right[0].islower() or right[0].isupper()):
             return left + right
         match = re.search(r"([A-Za-z]+)-$", left)
@@ -651,59 +667,64 @@ def is_symbol_font(font_name: str) -> bool:
 
 def count_prose_words(text: str) -> int:
     """Counts common English function words outside string literals and C-style comments."""
-    # Strip inline // comments and string literals first
     stripped = re.sub(r"//.*$", "", text)
     stripped = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', " ", stripped)
     count = 0
     for m in re.finditer(r"(?<![A-Za-z0-9_])([A-Za-z]+)(?![A-Za-z0-9_])", stripped):
         word = m.group(1).lower()
         if word in PROSE_STOPWORDS:
-            if word == "this" and m.end() < len(stripped) and stripped[m.end() : m.end() + 2] in ("->", "."):
+            if (
+                word == "this"
+                and m.end() < len(stripped)
+                and stripped[m.end() : m.end() + 2] in ("->", ".")
+            ):
                 continue
             count += 1
     return count
 
 
 def is_sql_line(line: str, in_sql_context: bool = False) -> bool:
-    """Detects SQL DDL/DML statements and continuation lines without matching prose."""
+    """Detects SQL DDL/DML statements and continuation lines without matching prose/headings."""
     s = line.strip()
     if not s or len(s) > 220:
         return False
-    if GLOSSARY_DEFINITION_PATTERN.match(s) or WATERMARK_PATTERN.match(s):
-        return False
-    if CAPTION_PATTERN.match(s) or PRESSBOOKS_PIPE_CHROME_PATTERN.match(s):
-        return False
-    if LIST_ITEM_PATTERN.match(s):
+    if (
+        GLOSSARY_DEFINITION_PATTERN.match(s)
+        or WATERMARK_PATTERN.match(s)
+        or CAPTION_PATTERN.match(s)
+        or PRESSBOOKS_PIPE_CHROME_PATTERN.match(s)
+        or LIST_ITEM_PATTERN.match(s)
+        or SQL_PROSE_HEADING_REJECT.match(s)
+    ):
         return False
 
+    prose_hits = count_prose_words(s)
+
     if SQL_STARTER_PATTERN.match(s):
-        # Guard against prose sentences starting with "Select ..." or "Delete ..."
-        prose_hits = count_prose_words(s)
-        if s.endswith(".") and prose_hits >= 3 and not re.match(
-            r"^\s*(?:CREATE|ALTER|DROP|INSERT|UPDATE|CONSTRAINT|FOREIGN|PRIMARY)\b",
-            s,
-            re.IGNORECASE,
-        ):
+        if s.endswith(".") and prose_hits >= 3:
+            return False
+        if prose_hits >= 4:
             return False
         return True
 
-    if SQL_COLUMN_DEF_PATTERN.match(s) and count_prose_words(s) <= 2:
+    if SQL_COLUMN_DEF_PATTERN.match(s) and prose_hits <= 2 and not s.endswith("."):
         return True
 
     if SQL_SYNTAX_TEMPLATE_PATTERN.match(s):
         return True
 
     if SQL_CLAUSE_PATTERN.match(s):
-        # Require either active SQL context or non-prose SQL syntax
-        prose_hits = count_prose_words(s)
+        if prose_hits >= 4 or (s.endswith(".") and prose_hits >= 2):
+            return False
         if in_sql_context:
-            return not (s.endswith(".") and prose_hits >= 4)
-        # Standalone WHERE/FROM/GROUP BY/ORDER BY/JOIN/VALUES/SET without prose ending
-        if prose_hits <= 3 and not s.endswith((".", "?", "!")):
             return True
-        if re.match(r"^\s*(?:FROM|WHERE|GROUP\s+BY|ORDER[Y]?\s+BY|HAVING|VALUES|INNER\s+JOIN|LEFT\s+OUTER\s+JOIN|RIGHT\s+OUTER\s+JOIN|FULL\s+OUTER\s+JOIN)\b", s, re.IGNORECASE):
-            if prose_hits <= 2:
-                return True
+        # Standalone uppercase SQL clause outside active context (e.g., FROM/WHERE/GROUP BY)
+        if re.match(
+            r"^\s*(?:FROM|WHERE|GROUP\s+BY|ORDER[Y]?\s+BY|HAVING|VALUES|INNER\s+JOIN|"
+            r"LEFT(?:\s+OUTER)?\s+JOIN|RIGHT(?:\s+OUTER)?\s+JOIN|FULL(?:\s+OUTER)?\s+JOIN)\b",
+            s,
+        ):
+            return prose_hits <= 2 and not s.endswith((".", "?", "!", ":"))
         return False
 
     if in_sql_context:
@@ -711,12 +732,17 @@ def is_sql_line(line: str, in_sql_context: bool = False) -> bool:
             return True
         if SQL_VALUE_TUPLE_PATTERN.match(s):
             return True
-        # Continuation lines of WHERE / CHECK / SELECT column lists
-        if re.match(r"^\s*(?:AND|OR|NOT|ON|AS|BETWEEN|LIKE|IN)\b", s, re.IGNORECASE) and count_prose_words(s) <= 3:
+        # Only accept UPPERCASE SQL logical continuations or tight expression continuations,
+        # never prose sentences like "In this example..." or "And with DESC:".
+        if s.endswith((".", "?", "!", ":")):
+            return False
+        if re.match(r"^\s*(?:AND|OR|NOT|ON|BETWEEN|LIKE|IN)\b", s) and prose_hits <= 2:
             return True
-        if re.match(r"^\s*['\"(\[]", s) and count_prose_words(s) <= 2 and not s.endswith("."):
+        if re.match(r"^\s*['\"(\[]", s) and prose_hits <= 2:
             return True
-        if s.endswith((",", ");")) and count_prose_words(s) <= 2 and not s.endswith("."):
+        if s.endswith((",", ");")) and prose_hits <= 1:
+            return True
+        if re.match(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*$", s) and s in ("ADD", "SET", "VALUES"):
             return True
     return False
 
@@ -730,11 +756,9 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
     if is_sql_line(s, in_sql_context=in_code_context):
         return True
 
-    # Comments
     if s.startswith(("//", "/*", "*/")):
         return True
 
-    # Preprocessor directives
     if s.startswith("#"):
         return bool(
             re.match(
@@ -743,8 +767,21 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
             )
         )
 
-    # Exact structural tokens (require context for lone closing parens to avoid orphan fences)
-    if s in {"{", "}", "};", "});", "public:", "private:", "protected:", "default:", "else", "else {", "} else {", "do {", "try {"}:
+    if s in {
+        "{",
+        "}",
+        "};",
+        "});",
+        "public:",
+        "private:",
+        "protected:",
+        "default:",
+        "else",
+        "else {",
+        "} else {",
+        "do {",
+        "try {",
+    }:
         return True
     if in_code_context and s in {");", "(", ")", "),"}:
         return True
@@ -759,7 +796,6 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
     ):
         return False
 
-    # Strip trailing // comment for prose-word counting
     code_part = re.sub(r"\s*//.*$", "", s).rstrip()
     if not code_part:
         return True
@@ -770,8 +806,6 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
     if prose_words >= 2 and code_part[-1] in ".?!":
         return False
 
-    # Reject arrow-only conceptual diagrams / prose like "SIN -> EmpName, SpouseName"
-    # unless inside an existing code context or containing real C++ syntax
     if prose_words <= 2:
         strong_tokens = (
             "::", "<<", ">>", "++", "--", "!=", "==", "<=", ">=",
@@ -780,7 +814,6 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
             "template<", "template <", "std::", "printf(", "fprintf(",
             "va_start(", "va_arg(", "va_end(", "cout ", "cerr ", "cuda",
         )
-        # Note: exclude standalone "->" unless joined tightly like obj->member
         if any(tok in code_part for tok in strong_tokens):
             if not re.match(r"^[A-Z][A-Za-z\s,]+\s*->\s*", code_part):
                 return True
@@ -809,18 +842,12 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
                     continue
                 return True
 
-    # Semicolon-terminated statement (require real code syntax, not bare ");" outside code)
     if code_part.endswith(";") and prose_words <= 2 and len(code_part) >= 4 and has_syntax:
         return True
-
-    # Opening brace header
     if code_part.endswith("{") and prose_words <= 2 and has_syntax:
         return True
-
-    # Method signature or brace initializer
     if prose_words <= 1 and has_lparen and has_rparen and has_brace:
         return True
-
     if code_part.startswith("}") and prose_words <= 1:
         return True
 
@@ -840,7 +867,6 @@ def is_math_display(text: str) -> bool:
     ):
         return False
 
-    # Ignore angle-bracketed C++ headers/templates like <chrono>, <int>
     probe = ANGLE_TEMPLATE_PATTERN.sub("ident", stripped)
     math_hits = sum(1 for ch in probe if ch in MATH_OPERATORS)
     if math_hits < 2:
@@ -882,8 +908,6 @@ def should_merge_prose_blocks(prev_text: str, next_text: str) -> bool:
     if next_text.startswith(("Key Terms", "Exercises", "NOTE:")):
         return False
 
-    # Do not merge a standalone orphan figure caption into the preceding prose
-    # unless the previous block explicitly ends mid-phrase like "shown in" / "see"
     prev_r = prev_text.rstrip()
     if prev_r.endswith((".", "!", "?", ":", ";", '"', ")")):
         return False
@@ -891,8 +915,6 @@ def should_merge_prose_blocks(prev_text: str, next_text: str) -> bool:
     if next_text[0].islower():
         return True
 
-    # Merge mid-sentence wraps where next line begins with an uppercase noun/acronym
-    # (e.g., "shown in\n\nFigure 1.1.", "By using a\n\nDBMS", "Oracle, MS SQL Server,\n\nDB2")
     if prev_r.endswith(","):
         return True
     last_word = re.sub(r"[^A-Za-z]+$", "", prev_r.split()[-1]).lower()
@@ -902,7 +924,7 @@ def should_merge_prose_blocks(prev_text: str, next_text: str) -> bool:
 
 
 # =========================================================================
-# Layout Geometry & Markdown Tables
+# Layout Geometry & Clean Clipped Markdown Tables
 # =========================================================================
 
 
@@ -996,12 +1018,67 @@ def sort_column_band(items: List[PageItem], page_width: float) -> List[PageItem]
     return sort_column_band(left, page_width) + sort_column_band(right, page_width)
 
 
+def extract_table_rows_clean(
+    page: "pdf_engine.Page",
+    table: object,
+    dict_flags: int,
+    body_size: float,
+) -> List[List[str]]:
+    """
+    Extracts table cell text via clipped dict spans instead of PyMuPDF's table.extract(),
+    preventing word-space loss, decimal reordering ('1030 .'), and multi-line interleaving.
+    """
+    rows_obj = getattr(table, "rows", None)
+    if not rows_obj:
+        raw_rows = table.extract() or []
+        return [[(c or "") for c in row] for row in raw_rows]
+
+    extracted: List[List[str]] = []
+    for row in rows_obj:
+        cells = getattr(row, "cells", None)
+        if not cells:
+            continue
+        row_texts: List[str] = []
+        for cell_bbox in cells:
+            if cell_bbox is None:
+                row_texts.append("")
+                continue
+            try:
+                cx0, cy0, cx1, cy1 = (float(v) for v in cell_bbox)
+                if cx1 <= cx0 or cy1 <= cy0:
+                    row_texts.append("")
+                    continue
+                pad_x = min(0.5, (cx1 - cx0) * 0.05)
+                pad_y = min(0.5, (cy1 - cy0) * 0.05)
+                clip = pdf_engine.Rect(cx0 + pad_x, cy0 + pad_y, cx1 - pad_x, cy1 - pad_y)
+                cdict = page.get_text("dict", clip=clip, flags=dict_flags)
+                cell_lines: List[Tuple[float, float, str]] = []
+                for blk in cdict.get("blocks", []):
+                    if blk.get("type") != 0:
+                        continue
+                    for line in blk.get("lines", []):
+                        norm_l, _, _, _, _ = join_line_spans(line.get("spans", []), body_size)
+                        norm_l = " ".join(norm_l.split())
+                        if norm_l:
+                            lb = line["bbox"]
+                            cell_lines.append((float(lb[1]), float(lb[0]), norm_l))
+                cell_lines.sort(key=lambda item: (round(item[0], 1), item[1]))
+                merged = ""
+                for _, _, txt in cell_lines:
+                    merged = dehyphenate_join(merged, txt) if merged else txt
+                row_texts.append(merged)
+            except Exception:
+                row_texts.append("")
+        extracted.append(row_texts)
+    return extracted
+
+
 def is_valid_table(
     rows: Sequence[Sequence[Optional[str]]],
     bbox: Tuple[float, float, float, float],
     page_height: float,
 ) -> bool:
-    """Guards against find_tables() misclassifying 2-column prose or code boxes as tables."""
+    """Guards against find_tables() misclassifying prose, SQL code, or TOCs as tables."""
     non_empty_rows = [
         [cell.strip() for cell in row if cell and cell.strip()] for row in rows
     ]
@@ -1013,10 +1090,45 @@ def is_valid_table(
     all_cells = [cell for row in non_empty_rows for cell in row]
     if not all_cells:
         return False
-    # Reject single-column callouts / SQL code boxes wrapped in borders
+
     multi_cell_rows = sum(1 for row in non_empty_rows if len(row) >= 2)
     if multi_cell_rows < 2:
         return False
+
+    # Reject aligned SQL code blocks misread as tables (e.g., CREATE TABLE column lists)
+    sql_like_rows = sum(
+        1
+        for row in non_empty_rows
+        if is_sql_line(" ".join(row), in_sql_context=True)
+        or any(
+            re.search(r"\b(?:NOT\s+NULL|PRIMARY\s+KEY|CONSTRAINT|CREATE\s+TABLE|FOREIGN\s+KEY)\b", c, re.IGNORECASE)
+            for c in row
+        )
+    )
+    if (sql_like_rows / float(len(non_empty_rows))) >= 0.40:
+        return False
+
+    # Reject 2-column Table of Contents lists (title | page_number)
+    if all(len(row) <= 2 for row in non_empty_rows):
+        two_col = [row for row in non_empty_rows if len(row) == 2]
+        if len(two_col) >= 3:
+            page_num_right = sum(
+                1
+                for row in two_col
+                if PAGE_NUMBER_PATTERN.match(row[1]) or ROMAN_PAGE_PATTERN.match(row[1])
+            )
+            toc_title_left = sum(
+                1
+                for row in two_col
+                if re.match(
+                    r"^(?:chapter|appendix|part|section|preface|about|versioning|acknowledg|index|glossary)\b",
+                    row[0],
+                    re.IGNORECASE,
+                )
+            )
+            if (page_num_right / float(len(two_col))) >= 0.75 and toc_title_left >= 2:
+                return False
+
     average_length = sum(len(cell) for cell in all_cells) / float(len(all_cells))
     return average_length <= 250.0
 
@@ -1321,7 +1433,7 @@ def cluster_vector_drawings(
 
 
 # =========================================================================
-# Line Assembly, Prose Cleaning & Key Terms Formatting
+# Line Assembly, Prose Cleaning & Heading Guards
 # =========================================================================
 
 
@@ -1331,7 +1443,7 @@ def join_line_spans(
     """
     Joins PyMuPDF spans on a single line while preserving true word boundaries across
     font/style switches (fixing glued words like 'relationshipsbetween', 'authorsINNER',
-    and 'data model:a') and skipping LaTeX diagram fonts.
+    'concernedattribute', and 'data model:a') and skipping LaTeX diagram fonts.
 
     Returns: (normalized_line, avg_size, is_mono, is_bold, starts_with_bold_term)
     """
@@ -1362,7 +1474,9 @@ def join_line_spans(
         fl = int(span.get("flags", 0))
         is_mono = is_monospace_span(font_name, fl)
         is_bold = bool((fl & 16) or ("bold" in font_name.lower()))
-        is_italic = bool((fl & 2) or ("italic" in font_name.lower()) or ("oblique" in font_name.lower()))
+        is_italic = bool(
+            (fl & 2) or ("italic" in font_name.lower()) or ("oblique" in font_name.lower())
+        )
         cur_style = (is_bold, is_italic, is_mono)
         sbbox = tuple(float(v) for v in span.get("bbox", (0.0, 0.0, 0.0, 0.0)))
 
@@ -1371,7 +1485,6 @@ def join_line_spans(
             if is_bold and ":" in stext and not stext.strip().startswith(":"):
                 starts_with_bold_term = True
 
-        # Check whether a missing space should be inserted at the span boundary
         if prev_text and not prev_text[-1].isspace() and not stext[0].isspace():
             min_sz = max(min(prev_size, sz), 1.0)
             gap = (sbbox[0] - prev_bbox[2]) if prev_bbox is not None else 0.0
@@ -1380,23 +1493,19 @@ def join_line_spans(
 
             if gap >= 0.14 * min_sz:
                 need_space = True
-            elif prev_text[-1] in ":;," and stext[0].isalnum() and gap >= -0.05 * min_sz:
+            elif prev_text[-1] in ":;," and stext[0].isalnum() and gap >= -0.10 * min_sz:
                 need_space = True
-            elif style_changed and gap >= 0.04 * min_sz:
+            elif style_changed and gap >= -0.10 * min_sz:
                 if (prev_text[-1].isalnum() or prev_text[-1] in ")]") and stext[0].isalnum():
-                    # Avoid splitting a stylized single-letter drop-cap like 'A' + 'lgorithm'
+                    # Avoid splitting single-letter drop-caps (e.g. bold 'A' + regular 'lgorithm')
                     prev_word = re.findall(r"[A-Za-z0-9]+$", prev_text)
-                    if not (prev_word and len(prev_word[0]) == 1 and prev_word[0].isupper() and stext[0].islower()):
-                        need_space = True
-            elif style_changed and gap >= -0.02 * min_sz:
-                # Catch zero-gap keyword/glossary collisions like 'authorsINNER', 'databaseDBA', 'valuesASC'
-                if (prev_text[-1].islower() or prev_text[-1] in ")]") and stext[0].isupper():
-                    prev_word = re.findall(r"[A-Za-z]+$", prev_text)
-                    if prev_word and len(prev_word[0]) >= 2:
-                        need_space = True
-                # Catch bold glossary term colliding with previous regular sentence end ('concernedattribute:')
-                elif prev_style and not prev_style[0] and is_bold and prev_text[-1].islower() and stext[0].islower():
-                    if ":" in stext:
+                    is_drop_cap = (
+                        bool(prev_word)
+                        and len(prev_word[0]) == 1
+                        and prev_word[0].isupper()
+                        and stext[0].islower()
+                    )
+                    if not is_drop_cap:
                         need_space = True
 
             if need_space:
@@ -1428,13 +1537,10 @@ def join_line_spans(
 def clean_prose_line(line: str) -> str:
     """Strips boilerplate, Pressbooks pipe footers, TOC leaders, and corrupted noise tokens."""
     text = normalize_unicode(line)
-    # Preserve fill-in-the-blank exercises instead of deleting the whole line
     text = FILL_BLANK_UNDERSCORE_PATTERN.sub("[blank]", text)
     text = BULLET_LEADER_RUN_PATTERN.sub(" ", text)
     text = " ".join(text.split())
     if not text:
-        return ""
-    if PAGE_NUMBER_PATTERN.match(text):
         return ""
     if PRESSBOOKS_PIPE_CHROME_PATTERN.match(text):
         return ""
@@ -1445,46 +1551,24 @@ def clean_prose_line(line: str) -> str:
     if PURE_JUNK_RUN_PATTERN.match(text):
         return ""
 
-    # Strip isolated repeated-letter diagram artifacts (e.g. 'ooooo') without killing prose
     text = REPEATED_LETTER_NOISE_PATTERN.sub("", text)
     text = " ".join(text.split())
     if not text:
         return ""
 
+    # Repair missing space after colon between words (skips URLs, C++ ::, and ratios like 1:M)
     tokens = text.split()
-    kept_tokens = [tok for tok in tokens if len(tok) <= 45 or URL_TOKEN_PATTERN.match(tok)]
-    if not kept_tokens:
+    fixed_tokens: List[str] = []
+    for tok in tokens:
+        if len(tok) > 45 and not URL_TOKEN_PATTERN.match(tok):
+            continue
+        if URL_TOKEN_PATTERN.match(tok) or "::" in tok:
+            fixed_tokens.append(tok)
+        else:
+            fixed_tokens.append(PROSE_COLON_SPACE_PATTERN.sub(": ", tok))
+    if not fixed_tokens:
         return ""
-    return " ".join(kept_tokens)
-
-
-def format_key_terms_block(text: str) -> str:
-    """Formats a flattened 'Key Terms ...' wall into clean per-term bullet items."""
-    if not text.startswith("Key Terms"):
-        return text
-    rest = text[len("Key Terms") :].strip()
-    if not rest or ":" not in rest:
-        return text
-
-    # Split before glossary headwords preceded by a sentence/phrase boundary
-    # Matches patterns like "... processing data element: a single fact"
-    # Only reformat if there are at least 2 clear colon-separated definitions
-    colon_matches = list(re.finditer(r"([A-Za-z][A-Za-z0-9\s()\-/]{1,42}):\s+", rest))
-    if len(colon_matches) < 2:
-        return text
-
-    # Already line-separated?
-    if "\n" in rest:
-        items = [ln.strip() for ln in rest.splitlines() if ln.strip()]
-        formatted = []
-        for it in items:
-            m = re.match(r"^([^:]{2,55}):\s*(.+)$", it)
-            if m:
-                formatted.append(f"- **{m.group(1).strip()}:** {m.group(2).strip()}")
-            else:
-                formatted.append(it)
-        return "### Key Terms\n\n" + "\n".join(formatted)
-    return text
+    return " ".join(fixed_tokens)
 
 
 # =========================================================================
@@ -1502,7 +1586,7 @@ def extract_pdf_pymupdf(
     enable_dedup: bool,
     corpus_state: CorpusState,
 ) -> ExtractedDocument:
-    """Layout-aware PDF extraction using PyMuPDF dict blocks, tables, and vector figures."""
+    """Layout-aware PDF extraction using PyMuPDF dict blocks, clipped tables, and vector figures."""
     try:
         doc = pdf_engine.open(str(pdf_path))
     except Exception as exc:
@@ -1522,7 +1606,7 @@ def extract_pdf_pymupdf(
     scanned_pages = 0
 
     try:
-        # Pass 1: Stream pages to gather body font size, running headers/footers, and logo xrefs
+        # Pass 1: Stream pages for body font size, running headers/footers, and logo xrefs
         for page_idx in range(total_pages):
             try:
                 page = doc[page_idx]
@@ -1558,9 +1642,10 @@ def extract_pdf_pymupdf(
                             page_seen_chrome.add(("top", normalize_template(joined_block)))
                         elif by0 >= 0.90 * page_h or by1 >= 0.92 * page_h:
                             page_seen_chrome.add(("bottom", normalize_template(joined_block)))
-                        # Track repeated short ALL-CAPS author bylines (e.g. "ADRIENNE WATT")
-                        if 4 <= len(joined_block) <= 45 and joined_block.isupper() and any(
-                            ch.isalpha() for ch in joined_block
+                        if (
+                            4 <= len(joined_block) <= 45
+                            and joined_block.isupper()
+                            and any(ch.isalpha() for ch in joined_block)
                         ):
                             page_seen_bylines.add(joined_block)
 
@@ -1576,7 +1661,6 @@ def extract_pdf_pymupdf(
             except Exception:
                 continue
 
-        # Compute character-weighted median body font size
         body_size = 10.0
         if font_size_weights:
             weighted_total = sum(font_size_weights.values())
@@ -1606,7 +1690,7 @@ def extract_pdf_pymupdf(
         last_code_y1 = 0.0
         last_code_page = -1
 
-        # Pass 2: Structured page reconstruction with tables, columns, figures, and captions
+        # Pass 2: Structured page reconstruction
         for page_idx in range(total_pages):
             try:
                 page = doc[page_idx]
@@ -1672,12 +1756,12 @@ def extract_pdf_pymupdf(
                 text_caption_pool: List[Tuple[Tuple[float, float, float, float], str]] = []
                 prose_bboxes: List[Tuple[float, float, float, float]] = []
 
-                # 1. Extract Markdown tables first so overlapping text blocks are not duplicated
+                # 1. Extract Markdown tables using clipped dict spans (no scrambled table.extract)
                 try:
                     found_tables = page.find_tables()
                     for table in getattr(found_tables, "tables", []):
                         tb = tuple(float(v) for v in table.bbox)
-                        extracted_rows = table.extract()
+                        extracted_rows = extract_table_rows_clean(page, table, dict_flags, body_size)
                         if not is_valid_table(extracted_rows, tb, page_h):
                             continue
                         md_table = format_markdown_table(extracted_rows)
@@ -1715,15 +1799,18 @@ def extract_pdf_pymupdf(
                         continue
 
                     first_char_size = next(
-                        (float(s.get("size", body_size)) for s in raw_spans if s.get("text", "").strip()),
+                        (
+                            float(s.get("size", body_size))
+                            for s in raw_spans
+                            if s.get("text", "").strip()
+                        ),
                         body_size,
                     )
 
-                    # Strip Pressbooks pipe footers anywhere on the page
                     if PRESSBOOKS_PIPE_CHROME_PATTERN.match(normalize_unicode(raw_block_text)):
                         continue
 
-                    # Strip margin running chrome ONLY when body-sized (never drop big Chapter titles!)
+                    # Strip margin running chrome ONLY when body-sized (preserves large Chapter titles)
                     if (in_top or in_bottom) and first_char_size <= body_size * 1.20:
                         tmpl = normalize_template(raw_block_text)
                         repeat_limit = chrome_threshold
@@ -1736,11 +1823,9 @@ def extract_pdf_pymupdf(
                         if is_running_header(raw_block_text):
                             continue
 
-                    # Skip repeated ALL-CAPS chapter author bylines
                     if raw_block_text in repeated_bylines:
                         continue
 
-                    # Skip heavily corrupted blocks (> 15% unresolved CID/PUA chars)
                     blk_corrupt, blk_raw = count_corrupt_characters(raw_block_text)
                     if blk_raw > 0 and (blk_corrupt / blk_raw) > 0.15:
                         continue
@@ -1755,7 +1840,6 @@ def extract_pdf_pymupdf(
                         )
                         if not norm_line.strip():
                             continue
-                        # Drop spliced Pressbooks pipe footer lines inside a multi-line block
                         if PRESSBOOKS_PIPE_CHROME_PATTERN.match(norm_line):
                             continue
                         line_records.append(
@@ -1772,28 +1856,8 @@ def extract_pdf_pymupdf(
                     all_bold = all(rec[4] for rec in line_records)
                     mono_line_ratio = sum(1 for rec in line_records if rec[3]) / len(line_records)
 
-                    # Evaluate per-line code/SQL flags with rolling SQL context
-                    line_is_code: List[bool] = []
-                    local_sql_ctx = in_sql_stream
-                    for rec in line_records:
-                        l_trimmed = rec[1].strip()
-                        flagged = rec[3] or is_code_line(l_trimmed, in_code_context=local_sql_ctx)
-                        line_is_code.append(flagged)
-                        if is_sql_line(l_trimmed, in_sql_context=local_sql_ctx):
-                            local_sql_ctx = True
-                        elif not flagged and count_prose_words(l_trimmed) >= 3:
-                            local_sql_ctx = False
-
-                    code_line_count = sum(1 for flag in line_is_code if flag)
-
-                    # Whole-block code classification (monospace or structural code/SQL)
-                    is_mono_block = mono_line_ratio >= 0.75
-                    is_syntax_code = (
-                        code_line_count > 0
-                        and dominant_size <= body_size * 1.10
-                        and (code_line_count / len(line_records)) >= 0.60
-                    )
-                    if is_mono_block or is_syntax_code:
+                    # 2a. Monospace blocks are always code
+                    if mono_line_ratio >= 0.75:
                         code_lines = [rec[1].rstrip() for rec in line_records if rec[1].strip()]
                         if code_lines:
                             code_bboxes.append(bbox)
@@ -1810,22 +1874,36 @@ def extract_pdf_pymupdf(
                             )
                         continue
 
-                    # Heading classification (protect footnotes, URLs, arrow diagrams, and code)
+                    # 2b. Check headings BEFORE syntax-based code detection so SQL topic headings
+                    #     ("Create Database", "Update Anomaly", "Union", "SELECT Statement",
+                    #     "ALTER TABLE", "DROP TABLE") are never hijacked as code blocks.
                     heading_text = " ".join(clean_prose_line(rec[1]) for rec in line_records).strip()
+                    starts_valid_heading = bool(heading_text) and (
+                        heading_text[0].isupper() or heading_text[0].isdigit()
+                    )
+                    looks_like_c_code_heading = any(
+                        tok in heading_text for tok in (";", "{", "}", "::", "==", "!=", "()")
+                    ) or heading_text.startswith(("#include", "#define", "void ", "int ", "return "))
                     is_heading = (
-                        bool(heading_text)
+                        starts_valid_heading
                         and len(line_records) <= 2
                         and len(heading_text) <= 140
                         and not CAPTION_PATTERN.match(heading_text)
                         and not LIST_ITEM_PATTERN.match(heading_text)
                         and not CONTAINS_URL_PATTERN.search(heading_text)
+                        and "(accessed " not in heading_text.lower()
                         and "->" not in heading_text
                         and "\u2192" not in heading_text
                         and "=" not in heading_text
-                        and code_line_count == 0
-                        and not is_code_line(heading_text)
+                        and not looks_like_c_code_heading
                         and (
-                            dominant_size >= body_size * 1.15
+                            (
+                                dominant_size >= body_size * 1.15
+                                and not (
+                                    dominant_size < body_size * 1.35
+                                    and heading_text.endswith(".")
+                                )
+                            )
                             or (
                                 all_bold
                                 and dominant_size >= body_size * 0.95
@@ -1847,7 +1925,42 @@ def extract_pdf_pymupdf(
                         in_sql_stream = False
                         continue
 
-                    # Reconstruct paragraphs (and split any embedded SQL/code lines cleanly)
+                    # 2c. Per-line code/SQL classification with rolling SQL context
+                    line_is_code: List[bool] = []
+                    local_sql_ctx = in_sql_stream
+                    for rec in line_records:
+                        l_trimmed = rec[1].strip()
+                        flagged = rec[3] or is_code_line(l_trimmed, in_code_context=local_sql_ctx)
+                        line_is_code.append(flagged)
+                        if is_sql_line(l_trimmed, in_sql_context=local_sql_ctx):
+                            local_sql_ctx = True
+                        elif not flagged and count_prose_words(l_trimmed) >= 2:
+                            local_sql_ctx = False
+
+                    code_line_count = sum(1 for flag in line_is_code if flag)
+                    is_syntax_code = (
+                        code_line_count > 0
+                        and dominant_size <= body_size * 1.10
+                        and (code_line_count / len(line_records)) >= 0.60
+                    )
+                    if is_syntax_code:
+                        code_lines = [rec[1].rstrip() for rec in line_records if rec[1].strip()]
+                        if code_lines:
+                            code_bboxes.append(bbox)
+                            page_items.append(
+                                PageItem(
+                                    bbox=bbox,
+                                    kind="code",
+                                    content="```\n" + "\n".join(code_lines) + "\n```",
+                                    raw_lines=code_lines,
+                                )
+                            )
+                            in_sql_stream = any(
+                                is_sql_line(cl, in_sql_context=True) for cl in code_lines
+                            )
+                        continue
+
+                    # 2d. Reconstruct prose paragraphs (splitting any embedded SQL/code lines cleanly)
                     prose_bboxes.append(bbox)
                     paragraphs: List[Tuple[str, str, Tuple[float, float, float, float]]] = []
                     current_para = ""
@@ -1878,9 +1991,11 @@ def extract_pdf_pymupdf(
                     for idx_l, (lbbox, norm_line, avg_size, _, _, starts_bold_term) in enumerate(
                         line_records
                     ):
-                        # Route embedded SQL/code lines into a dedicated code item
                         if line_is_code[idx_l] and (
-                            is_sql_line(norm_line.strip(), in_sql_context=bool(current_code) or in_sql_stream)
+                            is_sql_line(
+                                norm_line.strip(),
+                                in_sql_context=bool(current_code) or in_sql_stream,
+                            )
                             or line_records[idx_l][3]
                         ):
                             flush_cur_para()
@@ -1935,18 +2050,9 @@ def extract_pdf_pymupdf(
                                 )
                             )
                             if is_para_break:
-                                if in_key_terms_block and starts_glossary:
-                                    current_para = f"{current_para}\n{cleaned}"
-                                    para_bbox = (
-                                        min(para_bbox[0], lbbox[0]),
-                                        min(para_bbox[1], lbbox[1]),
-                                        max(para_bbox[2], lbbox[2]),
-                                        max(para_bbox[3], lbbox[3]),
-                                    )
-                                else:
-                                    flush_cur_para()
-                                    current_para = cleaned
-                                    para_bbox = lbbox
+                                flush_cur_para()
+                                current_para = cleaned
+                                para_bbox = lbbox
                             else:
                                 current_para = dehyphenate_join(current_para, cleaned)
                                 para_bbox = (
@@ -1960,7 +2066,7 @@ def extract_pdf_pymupdf(
                             para_bbox = lbbox
                         prev_bbox = lbbox
                         prev_height = line_h
-                        if count_prose_words(cleaned) >= 3:
+                        if count_prose_words(cleaned) >= 2:
                             in_sql_stream = False
 
                     flush_cur_para()
@@ -1968,7 +2074,6 @@ def extract_pdf_pymupdf(
 
                     for kind, para_text, tight_bbox in paragraphs:
                         if kind == "prose":
-                            para_text = format_key_terms_block(para_text)
                             text_caption_pool.append((tight_bbox, para_text))
                         page_items.append(PageItem(bbox=tight_bbox, kind=kind, content=para_text))
 
@@ -2116,7 +2221,6 @@ def extract_pdf_pymupdf(
 
                 ordered_items = sort_reading_order(page_items, page_w)
                 for item in ordered_items:
-                    # Merge consecutive code blocks into one contiguous fenced block
                     if item.kind == "code" and all_blocks and all_blocks[-1][0] == "code":
                         blank_gap = (last_code_page == page_idx) and (
                             (item.bbox[1] - last_code_y1) > body_size * 1.35
@@ -2129,7 +2233,6 @@ def extract_pdf_pymupdf(
                         last_code_page = page_idx
                         continue
 
-                    # Merge mid-sentence breaks across block/column/page boundaries
                     if (
                         item.kind == "prose"
                         and all_blocks
@@ -2514,21 +2617,42 @@ def strip_boilerplate_blocks(
     blocks: List[Tuple[str, str]], extract_images: bool
 ) -> List[Tuple[str, str]]:
     """
-    Removes low-signal textbook boilerplate (frontmatter CC-license/colophon blocks,
-    per-chapter Attribution footers, trailing About the Authors / Versioning History,
-    and orphan Figure X.Y. captions when running with --no-images).
+    Removes low-signal textbook boilerplate (frontmatter copyright/CC-license/Preface/
+    About the Book/Acknowledgements blocks before Chapter 1, per-chapter Attribution
+    footers, trailing About the Authors / Versioning History, and orphan Figure/Table
+    attribution captions when running with --no-images).
     """
     total = len(blocks)
     if total == 0:
         return blocks
 
+    # Detect multi-chapter books (e.g., >= 2 Chapter headings, with Chapter 1 in first 20%)
+    chapter_indices = [
+        idx
+        for idx, (k, t) in enumerate(blocks)
+        if k == "heading" and CHAPTER_HEADING_PATTERN.match(t.strip())
+    ]
+    start_idx = 0
+    if len(chapter_indices) >= 2 and chapter_indices[0] <= max(40, int(total * 0.20)):
+        # Keep the single book title heading (if present) + jump straight to Chapter 1
+        title_block = next(
+            ((k, t) for k, t in blocks[: min(5, chapter_indices[0])] if k == "heading"),
+            None,
+        )
+        start_idx = chapter_indices[0]
+        prefix_blocks = [title_block] if title_block else []
+    else:
+        prefix_blocks = []
+
     front_cutoff = max(15, int(total * 0.12))
     back_cutoff = int(total * 0.85)
-    cleaned: List[Tuple[str, str]] = []
+    cleaned: List[Tuple[str, str]] = list(prefix_blocks)
     skip_attribution_remaining = 0
+    in_frontmatter_section = False
     in_backmatter = False
 
-    for idx, (kind, text) in enumerate(blocks):
+    for idx in range(start_idx, total):
+        kind, text = blocks[idx]
         stripped = text.strip()
         if not stripped:
             continue
@@ -2540,7 +2664,17 @@ def strip_boilerplate_blocks(
         if in_backmatter:
             continue
 
-        # 2. Strip chapter Attribution / Image Attributions short sections
+        # 2. Strip Preface / About the Book / Acknowledgements in the first 15% of non-chapter docs
+        if idx < int(total * 0.15) and kind == "heading" and FRONTMATTER_SECTION_HEADING_PATTERN.match(stripped):
+            in_frontmatter_section = True
+            continue
+        if in_frontmatter_section:
+            if kind == "heading" and stripped.startswith("# ") and not FRONTMATTER_SECTION_HEADING_PATTERN.match(stripped):
+                in_frontmatter_section = False
+            else:
+                continue
+
+        # 3. Strip chapter Attribution / Image Attributions short sections
         if kind == "heading" and ATTRIBUTION_HEADING_PATTERN.match(stripped):
             skip_attribution_remaining = 8
             continue
@@ -2551,17 +2685,18 @@ def strip_boilerplate_blocks(
                 skip_attribution_remaining -= 1
                 continue
 
-        # 3. Strip frontmatter CC-license / APA citation / Pressbooks colophon paragraphs
+        # 4. Strip frontmatter CC-license / APA citation / Pressbooks colophon paragraphs
         if idx < front_cutoff and kind == "prose" and FRONTMATTER_BOILERPLATE_PATTERN.search(stripped):
             continue
 
-        # 4. In text-only (--no-images) mode, drop standalone orphan Figure captions
+        # 5. In text-only (--no-images) mode, drop standalone orphan Figure captions
         if not extract_images and kind == "prose" and len(stripped) <= 180:
             if ORPHAN_FIGURE_CAPTION_PATTERN.match(stripped):
-                # Keep if it's a multi-sentence explanation rather than a bare caption
                 sentence_ends = len(re.findall(r"[.!?](?:\s|$)", stripped))
-                if sentence_ends <= 2 and " by " in stripped.lower() or len(stripped) <= 95:
+                if (sentence_ends <= 2 and " by " in stripped.lower()) or len(stripped) <= 115:
                     continue
+            if ORPHAN_TABLE_ATTRIB_CAPTION_PATTERN.match(stripped) and len(stripped) <= 115:
+                continue
 
         cleaned.append((kind, text))
 
@@ -3193,7 +3328,7 @@ def main() -> None:
         sys.exit(0)
 
     pdf_engine_label = (
-        "PyMuPDF (layout dict + tables + vectors)"
+        "PyMuPDF (layout dict + clipped tables + vectors)"
         if HAVE_PYMUPDF
         else ("pypdf (fallback)" if HAVE_PYPDF else "None")
     )
