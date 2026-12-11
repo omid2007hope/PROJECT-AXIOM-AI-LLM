@@ -597,7 +597,8 @@ public:
 	bool save_vocabulary(const std::filesystem::path& filepath, const Input& input);
 
 	bool save_vocabulary_JSON(const std::filesystem::path& filepath,
-	                          const std::filesystem::path& dir);
+	                          const std::filesystem::path& dir,
+	                          const Input& input);
 
 	bool load_vocabulary(const std::filesystem::path& filepath, Input& input);
 };

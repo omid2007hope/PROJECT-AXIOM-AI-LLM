@@ -2405,31 +2405,105 @@ bool Parser::save_vocabulary(const std::filesystem::path& filepath, const Input&
 
 // Saves vocabulary as JSON for human inspection and forensic diagnostics.
 bool Parser::save_vocabulary_JSON(const std::filesystem::path& filepath,
-                                  const std::filesystem::path& dir)
+                                  const std::filesystem::path& dir,
+                                  const Input& input)
 {
-	if (!filepath.empty() && !dir.empty())
+	if (filepath.empty() || dir.empty())
+		return false;
+
+	const std::filesystem::path target_dir = std::filesystem::path(config::core_path) / dir;
+
+	std::error_code ec;
+	if (!std::filesystem::exists(target_dir, ec))
 	{
-		const std::filesystem::path target_dir = std::filesystem::path(config::core_path) / dir;
-
-		if (!std::filesystem::exists(target_dir))
+		if (!std::filesystem::create_directories(target_dir, ec))
 		{
-			std::error_code ec;
-			if (!std::filesystem::create_directories(target_dir, ec))
-				return false;
-		}
-
-		// <core_path>/JSON/vocab.json
-		std::filesystem::path full_path = target_dir / filepath;
-
-		// Create vocab.json file at JSON/ path
-		std::ofstream out(full_path);
-		if (!out)
+			std::cerr << "[!] Failed to create JSON folder at: " << target_dir.string() << "\n";
 			return false;
-
-		return true;
+		}
 	}
 
-	return false;
+	// <core_path>/JSON/vocab.json
+	const std::filesystem::path full_path = target_dir / filepath;
+
+	// Temporary path <core_path>/JSON/vocab.json.tmp
+	const std::filesystem::path temp_path = full_path.string() + ".tmp";
+
+	std::ofstream out(temp_path);
+	if (!out)
+	{
+		std::cerr << "[!] Write failure during vocabulary JSON.\n";
+		std::error_code rm_ec;
+		std::filesystem::remove(temp_path, rm_ec);
+		return false;
+	}
+
+	out << "{\n";
+	bool first = true;
+	for (const auto& [eachWord, eachId] : input.main_dictionary)
+	{
+		if (!first)
+			out << ",\n";
+		first = false;
+
+		out << "  \"";
+		for (unsigned char ch : eachWord)
+		{
+			switch (ch)
+			{
+				case '"':  out << "\\\""; break;
+				case '\\': out << "\\\\"; break;
+				case '\b': out << "\\b";  break;
+				case '\f': out << "\\f";  break;
+				case '\n': out << "\\n";  break;
+				case '\r': out << "\\r";  break;
+				case '\t': out << "\\t";  break;
+				default:
+					if (ch < 0x20)
+					{
+						static constexpr char hex[] = "0123456789abcdef";
+						out << "\\u00" << hex[(ch >> 4) & 0x0F] << hex[ch & 0x0F];
+					}
+					else
+					{
+						out << static_cast<char>(ch);
+					}
+					break;
+			}
+		}
+		out << "\": " << eachId;
+	}
+	out << "\n}\n";
+
+	out.close();
+	if (!out)
+	{
+		std::cerr << "[!] Write failure while flushing vocabulary JSON.\n";
+		std::error_code rm_ec;
+		std::filesystem::remove(temp_path, rm_ec);
+		return false;
+	}
+
+	// 5. Atomic Rename (.tmp -> target)
+	std::filesystem::rename(temp_path, full_path, ec);
+	if (ec)
+	{
+		std::error_code copy_error;
+		std::filesystem::copy_file(
+		    temp_path, full_path, std::filesystem::copy_options::overwrite_existing, copy_error);
+
+		std::error_code remove_error;
+		std::filesystem::remove(temp_path, remove_error);
+
+		if (copy_error)
+		{
+			std::cerr << "[!] Failed to finalize vocabulary JSON file: " << full_path.string()
+			          << "\n";
+			return false;
+		}
+	}
+
+	return true;
 }
 
 bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input)
