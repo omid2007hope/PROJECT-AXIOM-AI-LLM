@@ -17,14 +17,14 @@ Project Axiom — Unified Layout-Aware Corpus & Vision Extractor (Tier 1 + Tier 
 
 Ingests multimodal documents (PDF, DOCX, TXT, MD, and raster images) and outputs
 STRICTLY normalized .md and .png files:
-  - <output_dir>/text/<stem>.md       (Context-preserving Markdown: headings, prose,
+- <output_dir>/text/<stem>.md       (Context-preserving Markdown: headings, prose,
                                        tables, code, math, interleaved ![caption](...) links)
-  - <output_dir>/images/*.png         (Filtered raster + vector figures, normalized PNG)
-  - <output_dir>/symbols/*_symbols.md (Optional secondary view via --symbols-view)
+- <output_dir>/images/*.png         (Filtered raster + vector figures, normalized PNG)
+- <output_dir>/symbols/*_symbols.md (Optional secondary view via --symbols-view)
 
 Or in --flat mode:
-  - <output_dir>/<stem>.md
-  - <output_dir>/images/*.png
+- <output_dir>/<stem>.md
+- <output_dir>/images/*.png
 
 Only .md and .png output formats are ever written.
 """
@@ -72,6 +72,10 @@ try:
 except ImportError:
     HAVE_PYPDF = False
 
+# =========================================================================
+# Unicode Normalization Maps & Regex Patterns
+# =========================================================================
+
 LIGATURE_MAP = {
     "\ufb00": "ff",
     "\ufb01": "fi",
@@ -88,40 +92,113 @@ LIGATURE_MAP = {
     "\u201d": '"',
     "\u201e": '"',
     "\u201f": '"',
-    "\u2013": "-",
-    "\u2014": "-",
-    "\u2015": "-",
+    "\u2010": "-",  # hyphen
+    "\u2011": "-",  # non-breaking hyphen
+    "\u2012": "-",  # figure dash
+    "\u2013": "-",  # en-dash
+    "\u2212": "-",  # minus sign
+    "\u2215": "/",  # division slash
+    "\u2044": "/",  # fraction slash
+    "\u2217": "*",  # asterisk operator
+    "\u223c": "~",  # tilde operator
+    "\u00b5": "\u03bc",  # micro sign -> Greek mu
+    "\u03f5": "\u03b5",  # lunate epsilon -> Greek epsilon
+    "\u01eb": "\u03b5",  # o-ogonek PDF epsilon -> Greek epsilon
+    "\u03d5": "\u03c6",  # phi symbol -> Greek phi
+    "\u2206": "\u0394",  # increment -> Greek Delta
+    "\u2126": "\u03a9",  # ohm sign -> Greek Omega
     "\u00a0": " ",
     "\u2026": "...",
 }
 
-INVISIBLE_PATTERN = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff\ufffd]")
+# Strip soft hyphens, zero-width/bidi controls, BOM, U+FFFD, U+FFFE/FFFF,
+# variation selectors (U+FE00..U+FE0F), giant math bracket parts (U+239B..U+23B3),
+# and stray box-cancel glyph (U+2327).
+INVISIBLE_PATTERN = re.compile(
+    r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060\ufeff\ufffd\ufffe\uffff"
+    r"\ufe00-\ufe0f\u239b-\u23b3\u2327]"
+)
+TEX_WRAP_ARROW_PATTERN = re.compile(r"\u21a9\u2192|\u21a9")
+TEX_FF_LIGATURE_PATTERN = re.compile(r"(?<=[A-Za-z])\u21b5|\u21b5(?=[A-Za-z])")
+DOUBLE_CURLY_QUOTE_PATTERN = re.compile(r"\u2018\u2018|\u2019\u2019")
+DECOMPOSED_COPYRIGHT_PATTERN = re.compile(r"[cC]\u20dd")
+CALCULUS_FRACTION_L_PATTERN = re.compile(r"\bd([xyzuvwf])ld([xyzts])\b")
+EM_DASH_ARROW_PATTERN = re.compile(r"[\u2014\u2015-]{2,}>")
+DETACHED_ACUTE_PATTERN = re.compile(r"\u00b4([A-Za-z])")
+DETACHED_DIAERESIS_PATTERN = re.compile(r"\u00a8([A-Za-z])")
+DETACHED_RING_PATTERN = re.compile(r"\u02da([A-Za-z])")
+NOT_OVERLAY_MAP = {
+    "=": "\u2260",
+    "\u2208": "\u2209",
+    "<": "\u226e",
+    ">": "\u226f",
+    "\u2261": "\u2262",
+    "\u2286": "\u2288",
+}
+NOT_OVERLAY_PATTERN = re.compile(r"\u0338\s*([=\u2208<>\u2261\u2286])")
+
 CID_PATTERN = re.compile(r"\(cid:\d+\)")
 PAGE_NUMBER_PATTERN = re.compile(
     r"^\s*(?:page\s*)?\d+(?:\s*(?:/|of)\s*\d+)?\s*$", re.IGNORECASE
 )
 ROMAN_PAGE_PATTERN = re.compile(r"^\s*[ivxlcdm]{1,6}\s*$", re.IGNORECASE)
-TOC_LEADER_PATTERN = re.compile(r"(?:\.{4,}|(?:\.\s){4,})\s*\d+\s*$")
+PRESSBOOKS_PIPE_CHROME_PATTERN = re.compile(
+    r"^\s*(?:(?:\d{1,4}|[ivxlcdm]{1,6})\s*\|\s*[^|]{2,110}|[^|]{2,110}\s*\|\s*(?:\d{1,4}|[ivxlcdm]{1,6}))\s*$",
+    re.IGNORECASE,
+)
+TOC_LEADER_PATTERN = re.compile(r"(?:\.{4,}|(?:\.\s){4,}|[•·]{3,})\s*\d*\s*$")
+BULLET_LEADER_RUN_PATTERN = re.compile(r"[•·]{2,}")
+FILL_BLANK_UNDERSCORE_PATTERN = re.compile(r"_{4,}")
 WATERMARK_PATTERN = re.compile(
     r"^\s*(?:confidential|draft|do not distribute|internal use only|"
+    r"this page intentionally left blank\.?|intentionally left blank\.?|"
     r"all rights reserved\.?|downloaded from\b.*|copyright\s*(?:©|\(c\))?\s*\d{4}.*|"
+    r"published through\s+.*|first published\s+.*\b(?:19|20)\d{2}\b.*|"
+    r"isbn[\s:-]+.*|©\s*.*\b(?:19|20)\d{2}\b.*|"
     r"accept all cookies.*|we use cookies.*|cookie policy.*|privacy policy.*)\s*$",
     re.IGNORECASE,
 )
-REPEATED_RUN_PATTERN = re.compile(r"([A-Za-z._=~*#])\1{7,}")
+PURE_JUNK_RUN_PATTERN = re.compile(r"^\s*([A-Za-z.=~*#•·\-])\1{5,}\s*$")
+REPEATED_LETTER_NOISE_PATTERN = re.compile(r"\b([A-Za-z])\1{4,}\b")
 LIST_ITEM_PATTERN = re.compile(r"^\s*(?:[-*•●▪◦]|\d+[.)]|\([a-zA-Z0-9]{1,3}\))\s+")
 CAPTION_PATTERN = re.compile(
     r"^(?:Figure|Fig\.?|Diagram|Chart|Scheme|Plate|Table|Listing)\s*\d+[\.:a-zA-Z0-9\-]*",
     re.IGNORECASE,
 )
+ORPHAN_FIGURE_CAPTION_PATTERN = re.compile(
+    r"^\s*(?:Figure|Fig\.?)\s*[A-Za-z]?\d+(?:\.\d+)*\b", re.IGNORECASE
+)
 REFERENCE_HEADING_PATTERN = re.compile(
     r"^#{1,3}\s*(?:references|bibliography|works cited)\s*$", re.IGNORECASE
+)
+ATTRIBUTION_HEADING_PATTERN = re.compile(
+    r"^#{1,3}\s*(?:attributions?|image attributions?)\s*$", re.IGNORECASE
+)
+BACKMATTER_HEADING_PATTERN = re.compile(
+    r"^#{1,3}\s*(?:about the authors?|versioning history|colophon)\s*$", re.IGNORECASE
+)
+FRONTMATTER_BOILERPLATE_PATTERN = re.compile(
+    r"(?:is licensed under a creative commons|cc by(?:-sa|-nc|-nd)?\s*\d\.\d|"
+    r"download for free from the|sample apa-style citation|"
+    r"cover image attribution|produced with pressbooks|rendered with prince|"
+    r"open educational resources\s*\(oer\)|bccampus open education|"
+    r"adoption of an open textbook form|if you redistribute all or part of this book|"
+    r"the cc licen[cs]e permits you to|for more information about this project|"
+    r"this textbook can be referenced|retrieved from https?://)",
+    re.IGNORECASE,
 )
 CITATION_LINE_PATTERN = re.compile(
     r"(?:^\s*\[\d+\]|\bet\s+al\.|\b(?:19|20)\d{2}[a-z]?\b|\bdoi:|\barXiv:)",
     re.IGNORECASE,
 )
-URL_TOKEN_PATTERN = re.compile(r"^(?:https?://|www\.|ftp://|[a-zA-Z0-9_./\\:-]+/[a-zA-Z0-9_./\\:-]+)")
+URL_TOKEN_PATTERN = re.compile(
+    r"^(?:https?://|www\.|ftp://|[a-zA-Z0-9_./\\:-]+/[a-zA-Z0-9_./\\:-]+)"
+)
+CONTAINS_URL_PATTERN = re.compile(r"https?://|www\.", re.IGNORECASE)
+ANGLE_TEMPLATE_PATTERN = re.compile(r"<[A-Za-z_][A-Za-z0-9_./:]*>")
+GLOSSARY_DEFINITION_PATTERN = re.compile(
+    r"^[A-Za-z][A-Za-z0-9\s()\-/]{1,55}:\s+[a-z]"
+)
 
 MONOSPACE_HINTS = (
     "courier",
@@ -137,6 +214,21 @@ MONOSPACE_HINTS = (
     "sfmono",
     "jetbrains",
     "hack",
+)
+
+DIAGRAM_FONT_HINTS = (
+    "line10",
+    "linew10",
+    "lcircle",
+    "lasy",
+    "xyatip",
+    "xybtip",
+    "xydash",
+    "xycirc",
+    "xycmat",
+    "xybsql",
+    "xyeuat",
+    "xyeubt",
 )
 
 KEEP_HYPHEN_PREFIXES = {
@@ -187,10 +279,90 @@ KEEP_HYPHEN_PREFIXES = {
     "zero",
 }
 
+PROSE_STOPWORDS = {
+    "a", "about", "all", "also", "an", "any", "are", "be", "because", "been",
+    "between", "but", "by", "can", "could", "did", "does", "each", "from",
+    "had", "has", "have", "however", "into", "it", "its", "just", "may",
+    "more", "most", "must", "of", "only", "other", "our", "should", "some",
+    "such", "than", "that", "the", "their", "there", "therefore", "these",
+    "they", "this", "those", "through", "to", "very", "was", "we", "were",
+    "when", "where", "which", "will", "with", "without", "would", "you",
+}
+
+CONTINUATION_END_WORDS = {
+    "a", "an", "the", "of", "in", "to", "for", "with", "on", "at", "by",
+    "from", "as", "into", "about", "like", "through", "after", "over",
+    "between", "under", "within", "without", "and", "or", "nor", "but",
+    "if", "than", "that", "which", "who", "whose", "where", "when", "while",
+    "is", "are", "was", "were", "be", "been", "being", "has", "have", "had",
+    "will", "would", "can", "could", "may", "might", "must", "shall", "should",
+    "called", "using", "see", "refer", "shown", "including", "contains",
+    "represents", "creates", "uses", "your", "their", "our", "its", "this",
+    "these", "those", "each", "every", "some", "any", "such",
+}
+
+SQL_STARTER_PATTERN = re.compile(
+    r"^\s*(?:"
+    r"CREATE\s+(?:TABLE|DATABASE|VIEW|INDEX|SCHEMA|PROCEDURE|TRIGGER)\b|"
+    r"ALTER\s+(?:TABLE|DATABASE|VIEW)\b|"
+    r"DROP\s+(?:TABLE|DATABASE|VIEW|INDEX)\b|"
+    r"USE\s+[A-Za-z_][A-Za-z0-9_]*\s*$|GO\s*$|"
+    r"SELECT\s+(?:DISTINCT\s+|\*|[A-Za-z_\[('\"])|"
+    r"SELECT\s*$|"
+    r"INSERT\s+(?:INTO\s+)?[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
+    r"UPDATE\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*\s*$|"
+    r"DELETE\s+FROM\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
+    r"DELETE\s*$|"
+    r"SET\s+IDENTITY_INSERT\b|"
+    r"sp_addtype\b|"
+    r"CONSTRAINT\s+[A-Za-z_][A-Za-z0-9_]*\b|"
+    r"(?:PRIMARY|FOREIGN)\s+KEY\s*\(|"
+    r"REFERENCES\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*|"
+    r"CHECK\s*\(|"
+    r"ADD\s+(?:CONSTRAINT|FOREIGN\s+KEY|[A-Za-z_][A-Za-z0-9_]*\s+(?:int|bit|char|varchar|money|numeric|decimal|date|datetime|smallint|tinyint|float|real))\b"
+    r")",
+    re.IGNORECASE,
+)
+
+SQL_CLAUSE_PATTERN = re.compile(
+    r"^\s*(?:"
+    r"FROM\s+[A-Za-z_\[][A-Za-z0-9_\.\[\],\s]*|"
+    r"WHERE\s+.+|"
+    r"GROUP\s+BY\s+.+|"
+    r"ORDER[Y]?\s+BY\s+.+|"
+    r"HAVING\s+.+|"
+    r"VALUES\s*\(|"
+    r"SET\s+[A-Za-z_][A-Za-z0-9_\.]*\s*=|"
+    r"(?:INNER|LEFT(?:\s+OUTER)?|RIGHT(?:\s+OUTER)?|FULL(?:\s+OUTER)?|CROSS)\s+JOIN\s+.+|"
+    r"JOIN\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*\s+ON\b|"
+    r"ON\s+[A-Za-z_\[][A-Za-z0-9_\.\[\]]*\s*=|"
+    r"(?:UNION(?:\s+ALL)?|INTERSECT|EXCEPT)\s*$|"
+    r"ADD\s+[A-Za-z_][A-Za-z0-9_]*\b"
+    r")",
+    re.IGNORECASE,
+)
+
+SQL_COLUMN_DEF_PATTERN = re.compile(
+    r"^\s*(?:\[[A-Za-z_][A-Za-z0-9_ ]*\]|[A-Za-z_][A-Za-z0-9_]*)\s+"
+    r"(?:int|integer|smallint|tinyint|bigint|bit|char|varchar|nvarchar|text|"
+    r"numeric|decimal|money|smallmoney|float|real|date|datetime|smalldatetime|"
+    r"timestamp|binary|varbinary|image|uniqueidentifier|currency|logical|sin)\b",
+    re.IGNORECASE,
+)
+
+SQL_SYNTAX_TEMPLATE_PATTERN = re.compile(
+    r"^\s*\[(?:CONSTRAINT|FOREIGN\s+KEY|ON|FOR|WHERE)\b|"
+    r"^\s*(?:UNIQUE|DEFAULT|CHECK)\s+(?:\[|\{|NOT\s+FOR\s+REPLICATION)|"
+    r"^\s*DEFAULT\s+VALUES\s*\|",
+    re.IGNORECASE,
+)
+
+SQL_VALUE_TUPLE_PATTERN = re.compile(r"^\s*\(\s*'[^']*'(?:\s*,\s*(?:'[^']*'|\d+(?:\.\d+)?|NULL))+\s*\)[,;]?\s*$")
+
 MATH_OPERATORS = set(
     "=<>±×÷∑∏∫∂∇√∞≈≠≤≥∈∉⊂⊃∪∩∀∃→←↔⇒⇔αβγδεζηθικλμνξπρστυφχψωΔΘΛΞΠΣΦΨΩ^_²³⁴⁵⁶⁷⁸⁹⁰⁻¹⁺"
 )
-SYMBOL_CHARS = set("=+-*/^_{}[]<>|~#$@%&`\\") | MATH_OPERATORS
+MATH_UNICODE_EXCLUSION = set("ελ←→⇒⇔∀∃∅∈∉∏∑∩∪∫≠≤≥⊂⊃⊆⊇")
 TEXT_EXTENSIONS = {".txt", ".text", ".md", ".markdown"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".gif"}
 
@@ -210,7 +382,10 @@ MINHASH_PRIME = (1 << 61) - 1
 NEAR_DUPLICATE_THRESHOLD = 0.80
 
 MINHASH_COEFFICIENTS: List[Tuple[int, int]] = [
-    ((i * 2654435761 + 1013904223) % (MINHASH_PRIME - 1) + 1, (i * 1597334677 + 3812015801) % MINHASH_PRIME)
+    (
+        (i * 2654435761 + 1013904223) % (MINHASH_PRIME - 1) + 1,
+        (i * 1597334677 + 3812015801) % MINHASH_PRIME,
+    )
     for i in range(1, MINHASH_SIZE + 1)
 ]
 
@@ -255,6 +430,11 @@ class CorpusState:
     corpus_dhashes: Set[int] = field(default_factory=set)
 
 
+# =========================================================================
+# Unicode, Text & Code/SQL Classification Helpers
+# =========================================================================
+
+
 def count_corrupt_characters(raw_text: str) -> Tuple[int, int]:
     """Counts unresolved CID tags, private-use codepoints, and U+FFFD chars."""
     if not raw_text:
@@ -266,20 +446,73 @@ def count_corrupt_characters(raw_text: str) -> Tuple[int, int]:
     return cid_chars + bad_codepoints, len(raw_text)
 
 
+def fold_math_alphanumerics(text: str) -> str:
+    """Folds Unicode Mathematical Alphanumeric Symbols (U+1D400..U+1D7FF) to ASCII/Greek."""
+    if not any(0x1D400 <= ord(ch) <= 0x1D7FF for ch in text):
+        return text
+    out: List[str] = []
+    for ch in text:
+        code = ord(ch)
+        if 0x1D400 <= code <= 0x1D7FF:
+            out.append(unicodedata.normalize("NFKC", ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def normalize_unicode(text: str) -> str:
-    """Applies NFC normalization, expands ligatures, and strips invisible noise."""
+    """Applies NFC + math-alphanumeric folding, repairs TeX ligatures, and strips PDF noise."""
     if not text:
         return ""
+    text = fold_math_alphanumerics(text)
     text = unicodedata.normalize("NFC", text)
+
+    # Repair TeX double curly quotes, decomposed copyright, and \not overlays
+    text = DOUBLE_CURLY_QUOTE_PATTERN.sub('"', text)
+    text = DECOMPOSED_COPYRIGHT_PATTERN.sub("\u00a9", text)
+    text = NOT_OVERLAY_PATTERN.sub(
+        lambda m: NOT_OVERLAY_MAP.get(m.group(1), m.group(0)), text
+    )
+
+    # Repair TeX Computer Modern ff ligatures (U+21B5) and strip wrap arrows
+    text = TEX_FF_LIGATURE_PATTERN.sub("ff", text)
+    text = TEX_WRAP_ARROW_PATTERN.sub("", text)
+    text = text.replace("\u21b5", "")
+
+    # Recompose detached spacing accents before letters (e.g., ´e -> é, ¨o -> ö, ˚a -> å)
+    if "\u00b4" in text:
+        text = DETACHED_ACUTE_PATTERN.sub(
+            lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0301"), text
+        )
+    if "\u00a8" in text:
+        text = DETACHED_DIAERESIS_PATTERN.sub(
+            lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0308"), text
+        )
+    if "\u02da" in text:
+        text = DETACHED_RING_PATTERN.sub(
+            lambda m: unicodedata.normalize("NFC", m.group(1) + "\u030a"), text
+        )
+
+    # Convert arrow runs like ———> to -> before normalizing em-dashes
+    text = EM_DASH_ARROW_PATTERN.sub("->", text)
+    text = text.replace("\u2014", " - ").replace("\u2015", " - ")
+
     for ligature, replacement in LIGATURE_MAP.items():
         if ligature in text:
             text = text.replace(ligature, replacement)
+
+    # Repair calculus dyldx / dyldt fraction artifacts
+    text = CALCULUS_FRACTION_L_PATTERN.sub(r"d\1/d\2", text)
+
     text = CID_PATTERN.sub("", text)
     text = INVISIBLE_PATTERN.sub("", text)
+
     cleaned: List[str] = []
     for ch in text:
         code = ord(ch)
-        if code in (9, 10) or (32 <= code < 127) or (code >= 160 and not (0xE000 <= code <= 0xF8FF)):
+        if code in (9, 10) or (32 <= code < 127) or (
+            code >= 160 and not (0xE000 <= code <= 0xF8FF)
+        ):
             cleaned.append(ch)
         elif code == 13:
             cleaned.append("\n")
@@ -292,6 +525,86 @@ def normalize_template(text: str) -> str:
     """Normalizes digits to '#' for running header/footer template detection."""
     compact = " ".join(normalize_unicode(text).lower().split())
     return re.sub(r"\d+", "#", compact)
+
+
+def strip_margin_numbers(text: str) -> str:
+    """Strips leading/trailing Arabic or Roman page numbers from a header/footer candidate."""
+    compact = " ".join(normalize_unicode(text).split())
+    tokens = compact.split()
+    while len(tokens) > 1 and (
+        PAGE_NUMBER_PATTERN.match(tokens[0]) or ROMAN_PAGE_PATTERN.match(tokens[0])
+    ):
+        tokens.pop(0)
+    while len(tokens) > 1 and (
+        PAGE_NUMBER_PATTERN.match(tokens[-1]) or ROMAN_PAGE_PATTERN.match(tokens[-1])
+    ):
+        tokens.pop()
+    return " ".join(tokens)
+
+
+def is_contents_header(text: str) -> bool:
+    core = strip_margin_numbers(text).lower()
+    return core in {
+        "contents",
+        "table of contents",
+        "list of figures",
+        "list of tables",
+        "list of algorithms",
+        "list of listings",
+    }
+
+
+def is_index_header(text: str) -> bool:
+    core = strip_margin_numbers(text).lower()
+    if not core or len(core) > 48:
+        return False
+    if core in {"index", "subject index", "author index", "name index", "general index"}:
+        return True
+    if core.startswith("index of "):
+        return True
+    return len(core) <= 24 and core.endswith(" index")
+
+
+def is_running_header(text: str) -> bool:
+    """Detects running page headers/footers (ONLY call on margin-band, body-sized text)."""
+    if not text:
+        return False
+    if (
+        PAGE_NUMBER_PATTERN.match(text)
+        or ROMAN_PAGE_PATTERN.match(text)
+        or PRESSBOOKS_PIPE_CHROME_PATTERN.match(text)
+        or is_contents_header(text)
+        or is_index_header(text)
+    ):
+        return True
+    core = strip_margin_numbers(text)
+    if not core or len(core) > 110:
+        return False
+    low = core.lower()
+    if low in {
+        "preface",
+        "bibliography",
+        "references",
+        "exercises",
+        "acknowledgments",
+        "acknowledgements",
+        "glossary",
+        "appendix",
+    } or low.startswith("preface to "):
+        return True
+    if re.match(r"^(?:chapter|section|appendix|part)\s+[A-Za-z0-9]+", low):
+        return True
+    if re.search(r"\s(?:chapter|section)\s+\d+(?:\.\d+)*$", low):
+        return True
+    # Numbered ALL-CAPS running header (e.g., "2.2. REGULAR EXPRESSIONS")
+    m = re.match(r"^\d+(?:\.\d+)+\.?\s+(.+)$", core)
+    if m:
+        rest = m.group(1)
+        uppers = sum(1 for c in rest if "A" <= c <= "Z")
+        lowers = sum(1 for c in rest if "a" <= c <= "z")
+        if uppers >= 3 and lowers == 0:
+            return True
+    return False
 
 
 def dehyphenate_join(previous: str, following: str) -> str:
@@ -324,22 +637,273 @@ def is_monospace_span(font_name: str, flags: int) -> bool:
     return any(hint in lower for hint in MONOSPACE_HINTS)
 
 
+def is_diagram_font(font_name: str) -> bool:
+    """Detects LaTeX picture/diagram glyph fonts that should not enter prose."""
+    lower = (font_name or "").lower()
+    return any(hint in lower for hint in DIAGRAM_FONT_HINTS)
+
+
+def is_symbol_font(font_name: str) -> bool:
+    """Detects Type-1 Symbol fonts (used for /0 -> ∅ empty-set normalization)."""
+    lower = (font_name or "").lower()
+    return "standardsyml" in lower or lower.endswith("symbol")
+
+
+def count_prose_words(text: str) -> int:
+    """Counts common English function words outside string literals and C-style comments."""
+    # Strip inline // comments and string literals first
+    stripped = re.sub(r"//.*$", "", text)
+    stripped = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', " ", stripped)
+    count = 0
+    for m in re.finditer(r"(?<![A-Za-z0-9_])([A-Za-z]+)(?![A-Za-z0-9_])", stripped):
+        word = m.group(1).lower()
+        if word in PROSE_STOPWORDS:
+            if word == "this" and m.end() < len(stripped) and stripped[m.end() : m.end() + 2] in ("->", "."):
+                continue
+            count += 1
+    return count
+
+
+def is_sql_line(line: str, in_sql_context: bool = False) -> bool:
+    """Detects SQL DDL/DML statements and continuation lines without matching prose."""
+    s = line.strip()
+    if not s or len(s) > 220:
+        return False
+    if GLOSSARY_DEFINITION_PATTERN.match(s) or WATERMARK_PATTERN.match(s):
+        return False
+    if CAPTION_PATTERN.match(s) or PRESSBOOKS_PIPE_CHROME_PATTERN.match(s):
+        return False
+    if LIST_ITEM_PATTERN.match(s):
+        return False
+
+    if SQL_STARTER_PATTERN.match(s):
+        # Guard against prose sentences starting with "Select ..." or "Delete ..."
+        prose_hits = count_prose_words(s)
+        if s.endswith(".") and prose_hits >= 3 and not re.match(
+            r"^\s*(?:CREATE|ALTER|DROP|INSERT|UPDATE|CONSTRAINT|FOREIGN|PRIMARY)\b",
+            s,
+            re.IGNORECASE,
+        ):
+            return False
+        return True
+
+    if SQL_COLUMN_DEF_PATTERN.match(s) and count_prose_words(s) <= 2:
+        return True
+
+    if SQL_SYNTAX_TEMPLATE_PATTERN.match(s):
+        return True
+
+    if SQL_CLAUSE_PATTERN.match(s):
+        # Require either active SQL context or non-prose SQL syntax
+        prose_hits = count_prose_words(s)
+        if in_sql_context:
+            return not (s.endswith(".") and prose_hits >= 4)
+        # Standalone WHERE/FROM/GROUP BY/ORDER BY/JOIN/VALUES/SET without prose ending
+        if prose_hits <= 3 and not s.endswith((".", "?", "!")):
+            return True
+        if re.match(r"^\s*(?:FROM|WHERE|GROUP\s+BY|ORDER[Y]?\s+BY|HAVING|VALUES|INNER\s+JOIN|LEFT\s+OUTER\s+JOIN|RIGHT\s+OUTER\s+JOIN|FULL\s+OUTER\s+JOIN)\b", s, re.IGNORECASE):
+            if prose_hits <= 2:
+                return True
+        return False
+
+    if in_sql_context:
+        if s in ("(", ")", ");", "),", "GO", "Go", "OR"):
+            return True
+        if SQL_VALUE_TUPLE_PATTERN.match(s):
+            return True
+        # Continuation lines of WHERE / CHECK / SELECT column lists
+        if re.match(r"^\s*(?:AND|OR|NOT|ON|AS|BETWEEN|LIKE|IN)\b", s, re.IGNORECASE) and count_prose_words(s) <= 3:
+            return True
+        if re.match(r"^\s*['\"(\[]", s) and count_prose_words(s) <= 2 and not s.endswith("."):
+            return True
+        if s.endswith((",", ");")) and count_prose_words(s) <= 2 and not s.endswith("."):
+            return True
+    return False
+
+
+def is_code_line(line: str, in_code_context: bool = False) -> bool:
+    """Detects C/C++/CUDA/Python/Rust/SQL source lines while rejecting prose & Key Terms."""
+    s = line.strip()
+    if not s or len(s) > 220:
+        return False
+
+    if is_sql_line(s, in_sql_context=in_code_context):
+        return True
+
+    # Comments
+    if s.startswith(("//", "/*", "*/")):
+        return True
+
+    # Preprocessor directives
+    if s.startswith("#"):
+        return bool(
+            re.match(
+                r"^#(?:include|define|ifdef|ifndef|endif|pragma|undef|elif|else|if)(?:[\s<\"(]|$)",
+                s,
+            )
+        )
+
+    # Exact structural tokens (require context for lone closing parens to avoid orphan fences)
+    if s in {"{", "}", "};", "});", "public:", "private:", "protected:", "default:", "else", "else {", "} else {", "do {", "try {"}:
+        return True
+    if in_code_context and s in {");", "(", ")", "),"}:
+        return True
+
+    if (
+        LIST_ITEM_PATTERN.match(s)
+        or WATERMARK_PATTERN.match(s)
+        or GLOSSARY_DEFINITION_PATTERN.match(s)
+        or CAPTION_PATTERN.match(s)
+        or PRESSBOOKS_PIPE_CHROME_PATTERN.match(s)
+        or any(ch in MATH_UNICODE_EXCLUSION for ch in s)
+    ):
+        return False
+
+    # Strip trailing // comment for prose-word counting
+    code_part = re.sub(r"\s*//.*$", "", s).rstrip()
+    if not code_part:
+        return True
+
+    prose_words = count_prose_words(code_part)
+    if prose_words >= 4:
+        return False
+    if prose_words >= 2 and code_part[-1] in ".?!":
+        return False
+
+    # Reject arrow-only conceptual diagrams / prose like "SIN -> EmpName, SpouseName"
+    # unless inside an existing code context or containing real C++ syntax
+    if prose_words <= 2:
+        strong_tokens = (
+            "::", "<<", ">>", "++", "--", "!=", "==", "<=", ">=",
+            "+=", "-=", "*=", "/=", "&&", "||", "nullptr", "sizeof(",
+            "static_cast<", "reinterpret_cast<", "const_cast<", "dynamic_cast<",
+            "template<", "template <", "std::", "printf(", "fprintf(",
+            "va_start(", "va_arg(", "va_end(", "cout ", "cerr ", "cuda",
+        )
+        # Note: exclude standalone "->" unless joined tightly like obj->member
+        if any(tok in code_part for tok in strong_tokens):
+            if not re.match(r"^[A-Z][A-Za-z\s,]+\s*->\s*", code_part):
+                return True
+        if re.search(r"[a-z_][a-zA-Z0-9_]*->[a-zA-Z_]", code_part):
+            return True
+
+    has_syntax = any(c in code_part for c in "(){};=[]<>*&_:")
+    has_lparen = "(" in code_part
+    has_rparen = ")" in code_part
+    has_brace = "{" in code_part or "}" in code_part
+
+    starters = (
+        "void ", "int ", "char ", "char*", "double ", "float ", "bool ",
+        "long ", "short ", "unsigned ", "signed ", "const ", "static ",
+        "extern ", "inline ", "virtual ", "constexpr ", "auto ", "struct ",
+        "class ", "enum ", "union ", "typedef ", "using ", "namespace ",
+        "return ", "return;", "if (", "if(", "else if", "for (", "for(",
+        "while (", "while(", "switch (", "switch(", "case ", "catch (",
+        "catch(", "throw ", "def ", "fn ", "func ", "function ", "vector<",
+        "string ",
+    )
+    if prose_words <= 2 and has_syntax:
+        for st in starters:
+            if code_part.startswith(st):
+                if st in ("func ", "function ") and not has_lparen:
+                    continue
+                return True
+
+    # Semicolon-terminated statement (require real code syntax, not bare ");" outside code)
+    if code_part.endswith(";") and prose_words <= 2 and len(code_part) >= 4 and has_syntax:
+        return True
+
+    # Opening brace header
+    if code_part.endswith("{") and prose_words <= 2 and has_syntax:
+        return True
+
+    # Method signature or brace initializer
+    if prose_words <= 1 and has_lparen and has_rparen and has_brace:
+        return True
+
+    if code_part.startswith("}") and prose_words <= 1:
+        return True
+
+    return False
+
+
 def is_math_display(text: str) -> bool:
     """Detects standalone display equations to wrap in $$...$$."""
     stripped = text.strip()
-    if not stripped or len(stripped) > 220 or stripped.startswith(("```", "|", "#", "![", "$$")):
+    if (
+        not stripped
+        or len(stripped) > 220
+        or stripped.startswith(("```", "|", "#", "![", "$$"))
+        or LIST_ITEM_PATTERN.match(stripped)
+        or URL_TOKEN_PATTERN.match(stripped)
+        or is_code_line(stripped)
+    ):
         return False
-    if URL_TOKEN_PATTERN.match(stripped):
-        return False
-    math_hits = sum(1 for ch in stripped if ch in MATH_OPERATORS)
+
+    # Ignore angle-bracketed C++ headers/templates like <chrono>, <int>
+    probe = ANGLE_TEMPLATE_PATTERN.sub("ident", stripped)
+    math_hits = sum(1 for ch in probe if ch in MATH_OPERATORS)
     if math_hits < 2:
         return False
-    words = [w for w in stripped.split() if any(ch.isalpha() for ch in w)]
+    words = [w for w in probe.split() if any(ch.isalpha() for ch in w)]
     long_prose_words = sum(1 for w in words if len(re.sub(r"[^a-zA-Z]", "", w)) >= 5)
     if long_prose_words >= 5:
         return False
-    alpha_count = sum(1 for ch in stripped if ch.isalpha())
+    alpha_count = sum(1 for ch in probe if ch.isalpha())
     return (math_hits / max(alpha_count, 1)) >= 0.18
+
+
+def merge_code_blocks(previous: str, following: str, blank_gap: bool = False) -> str:
+    """Merges two adjacent fenced code blocks into a single contiguous fence."""
+    prev_body = previous
+    if prev_body.startswith("```\n"):
+        prev_body = prev_body[4:]
+    if prev_body.endswith("\n```"):
+        prev_body = prev_body[:-4]
+
+    next_body = following
+    if next_body.startswith("```\n"):
+        next_body = next_body[4:]
+    if next_body.endswith("\n```"):
+        next_body = next_body[:-4]
+
+    sep = "\n\n" if blank_gap else "\n"
+    return f"```\n{prev_body}{sep}{next_body}\n```"
+
+
+def should_merge_prose_blocks(prev_text: str, next_text: str) -> bool:
+    """Determines whether two adjacent prose blocks are a broken mid-sentence wrap."""
+    if not prev_text or not next_text:
+        return False
+    if LIST_ITEM_PATTERN.match(next_text) or CAPTION_PATTERN.match(prev_text):
+        return False
+    if GLOSSARY_DEFINITION_PATTERN.match(next_text):
+        return False
+    if next_text.startswith(("Key Terms", "Exercises", "NOTE:")):
+        return False
+
+    # Do not merge a standalone orphan figure caption into the preceding prose
+    # unless the previous block explicitly ends mid-phrase like "shown in" / "see"
+    prev_r = prev_text.rstrip()
+    if prev_r.endswith((".", "!", "?", ":", ";", '"', ")")):
+        return False
+
+    if next_text[0].islower():
+        return True
+
+    # Merge mid-sentence wraps where next line begins with an uppercase noun/acronym
+    # (e.g., "shown in\n\nFigure 1.1.", "By using a\n\nDBMS", "Oracle, MS SQL Server,\n\nDB2")
+    if prev_r.endswith(","):
+        return True
+    last_word = re.sub(r"[^A-Za-z]+$", "", prev_r.split()[-1]).lower()
+    if last_word in CONTINUATION_END_WORDS:
+        return True
+    return False
+
+
+# =========================================================================
+# Layout Geometry & Markdown Tables
+# =========================================================================
 
 
 def rectangle_overlap_ratio(
@@ -422,7 +986,6 @@ def sort_column_band(items: List[PageItem], page_width: float) -> List[PageItem]
     if not left or not right:
         return sorted(items, key=lambda item: (item.bbox[1], item.bbox[0]))
 
-    # Only treat as side-by-side columns when left and right overlap vertically
     left_top = min(item.bbox[1] for item in left)
     left_bottom = max(item.bbox[3] for item in left)
     right_top = min(item.bbox[1] for item in right)
@@ -438,7 +1001,7 @@ def is_valid_table(
     bbox: Tuple[float, float, float, float],
     page_height: float,
 ) -> bool:
-    """Guards against find_tables() misclassifying 2-column prose as a table."""
+    """Guards against find_tables() misclassifying 2-column prose or code boxes as tables."""
     non_empty_rows = [
         [cell.strip() for cell in row if cell and cell.strip()] for row in rows
     ]
@@ -449,6 +1012,10 @@ def is_valid_table(
         return False
     all_cells = [cell for row in non_empty_rows for cell in row]
     if not all_cells:
+        return False
+    # Reject single-column callouts / SQL code boxes wrapped in borders
+    multi_cell_rows = sum(1 for row in non_empty_rows if len(row) >= 2)
+    if multi_cell_rows < 2:
         return False
     average_length = sum(len(cell) for cell in all_cells) / float(len(all_cells))
     return average_length <= 250.0
@@ -472,7 +1039,6 @@ def format_markdown_table(rows: Sequence[Sequence[Optional[str]]]) -> str:
         return ""
 
     padded = [row + [""] * (col_count - len(row)) for row in cleaned_rows]
-    # Drop completely empty spacer columns produced by PDF rule intersections
     active_cols = [col for col in range(col_count) if any(row[col] for row in padded)]
     if len(active_cols) < 2:
         return ""
@@ -482,6 +1048,11 @@ def format_markdown_table(rows: Sequence[Sequence[Optional[str]]]) -> str:
     divider = "| " + " | ".join("---" for _ in active_cols) + " |"
     body = ["| " + " | ".join(row) + " |" for row in compact_rows[1:]]
     return "\n".join([header, divider] + body)
+
+
+# =========================================================================
+# Vision Pipeline & PNG Filtering
+# =========================================================================
 
 
 def compute_shannon_entropy(gray_image: "Image.Image") -> float:
@@ -540,7 +1111,6 @@ def save_filtered_png(
                 if aspect > MAX_ASPECT_RATIO:
                     return "rejected"
 
-                # Composite transparent RGBA/LA onto white so dark ink diagrams stay visible
                 if opened.mode in ("RGBA", "LA") or (
                     opened.mode == "P" and "transparency" in opened.info
                 ):
@@ -600,7 +1170,10 @@ def save_filtered_png(
                 or (pixmap.width * pixmap.height < MIN_IMAGE_AREA)
             ):
                 return "rejected"
-            if max(pixmap.width / max(pixmap.height, 1), pixmap.height / max(pixmap.width, 1)) > MAX_ASPECT_RATIO:
+            if (
+                max(pixmap.width / max(pixmap.height, 1), pixmap.height / max(pixmap.width, 1))
+                > MAX_ASPECT_RATIO
+            ):
                 return "rejected"
             if pixmap.n - pixmap.alpha >= 4:
                 pixmap = pdf_engine.Pixmap(pdf_engine.csRGB, pixmap)
@@ -667,7 +1240,6 @@ def cluster_vector_drawings(
         width, height = x1 - x0, y1 - y0
         if width <= 0.5 and height <= 0.5:
             continue
-        # Skip page backgrounds and header/footer rules
         if (width * height) > 0.82 * page_area:
             continue
         if y1 < 0.08 * page_height or y0 > 0.92 * page_height:
@@ -680,7 +1252,6 @@ def cluster_vector_drawings(
     if len(raw_rects) < 6:
         return []
 
-    # O(N) spatial-grid union-find (half-margin 6pt guarantees touching cells within 12pt)
     half_margin = 6.0
     grid_step = 16.0
     parent = list(range(len(raw_rects)))
@@ -727,12 +1298,16 @@ def cluster_vector_drawings(
         area = cluster_width * cluster_height
         if cluster_width < 80.0 or cluster_height < 60.0 or area > 0.80 * page_area:
             continue
-        if max(cluster_width / max(cluster_height, 1.0), cluster_height / max(cluster_width, 1.0)) > 6.0:
+        if (
+            max(cluster_width / max(cluster_height, 1.0), cluster_height / max(cluster_width, 1.0))
+            > 6.0
+        ):
             continue
         cluster_rect = (cx0, cy0, cx1, cy1)
-        if any(rectangle_overlap_ratio(cluster_rect, excluded) >= 0.45 for excluded in excluded_bboxes):
+        if any(
+            rectangle_overlap_ratio(cluster_rect, excluded) >= 0.45 for excluded in excluded_bboxes
+        ):
             continue
-        # Reject boxed prose callouts where text covers > 55% of the rectangle
         text_area = 0.0
         for text_box in text_bboxes:
             overlap = rectangle_overlap_ratio(text_box, cluster_rect)
@@ -745,26 +1320,176 @@ def cluster_vector_drawings(
     return clusters
 
 
+# =========================================================================
+# Line Assembly, Prose Cleaning & Key Terms Formatting
+# =========================================================================
+
+
+def join_line_spans(
+    spans: Sequence[dict], body_size: float
+) -> Tuple[str, float, bool, bool, bool]:
+    """
+    Joins PyMuPDF spans on a single line while preserving true word boundaries across
+    font/style switches (fixing glued words like 'relationshipsbetween', 'authorsINNER',
+    and 'data model:a') and skipping LaTeX diagram fonts.
+
+    Returns: (normalized_line, avg_size, is_mono, is_bold, starts_with_bold_term)
+    """
+    parts: List[str] = []
+    prev_bbox: Optional[Tuple[float, float, float, float]] = None
+    prev_size = body_size
+    prev_style: Optional[Tuple[bool, bool, bool]] = None
+    prev_text = ""
+
+    total_chars = 0
+    mono_chars = 0
+    bold_chars = 0
+    size_acc = 0.0
+    starts_with_bold_term = False
+    first_nonempty_checked = False
+
+    for span in spans:
+        font_name = str(span.get("font", ""))
+        if is_diagram_font(font_name):
+            continue
+        stext = span.get("text", "")
+        if not stext:
+            continue
+        if is_symbol_font(font_name) and "/0" in stext:
+            stext = stext.replace("/0", "\u2205")
+
+        sz = float(span.get("size", body_size))
+        fl = int(span.get("flags", 0))
+        is_mono = is_monospace_span(font_name, fl)
+        is_bold = bool((fl & 16) or ("bold" in font_name.lower()))
+        is_italic = bool((fl & 2) or ("italic" in font_name.lower()) or ("oblique" in font_name.lower()))
+        cur_style = (is_bold, is_italic, is_mono)
+        sbbox = tuple(float(v) for v in span.get("bbox", (0.0, 0.0, 0.0, 0.0)))
+
+        if not first_nonempty_checked and stext.strip():
+            first_nonempty_checked = True
+            if is_bold and ":" in stext and not stext.strip().startswith(":"):
+                starts_with_bold_term = True
+
+        # Check whether a missing space should be inserted at the span boundary
+        if prev_text and not prev_text[-1].isspace() and not stext[0].isspace():
+            min_sz = max(min(prev_size, sz), 1.0)
+            gap = (sbbox[0] - prev_bbox[2]) if prev_bbox is not None else 0.0
+            style_changed = prev_style is not None and cur_style != prev_style
+            need_space = False
+
+            if gap >= 0.14 * min_sz:
+                need_space = True
+            elif prev_text[-1] in ":;," and stext[0].isalnum() and gap >= -0.05 * min_sz:
+                need_space = True
+            elif style_changed and gap >= 0.04 * min_sz:
+                if (prev_text[-1].isalnum() or prev_text[-1] in ")]") and stext[0].isalnum():
+                    # Avoid splitting a stylized single-letter drop-cap like 'A' + 'lgorithm'
+                    prev_word = re.findall(r"[A-Za-z0-9]+$", prev_text)
+                    if not (prev_word and len(prev_word[0]) == 1 and prev_word[0].isupper() and stext[0].islower()):
+                        need_space = True
+            elif style_changed and gap >= -0.02 * min_sz:
+                # Catch zero-gap keyword/glossary collisions like 'authorsINNER', 'databaseDBA', 'valuesASC'
+                if (prev_text[-1].islower() or prev_text[-1] in ")]") and stext[0].isupper():
+                    prev_word = re.findall(r"[A-Za-z]+$", prev_text)
+                    if prev_word and len(prev_word[0]) >= 2:
+                        need_space = True
+                # Catch bold glossary term colliding with previous regular sentence end ('concernedattribute:')
+                elif prev_style and not prev_style[0] and is_bold and prev_text[-1].islower() and stext[0].islower():
+                    if ":" in stext:
+                        need_space = True
+
+            if need_space:
+                parts.append(" ")
+
+        parts.append(stext)
+        prev_text = stext
+        prev_bbox = sbbox
+        prev_size = sz
+        prev_style = cur_style
+
+        stripped = stext.strip()
+        if stripped:
+            cnt = len(stripped)
+            total_chars += cnt
+            size_acc += sz * cnt
+            if is_mono:
+                mono_chars += cnt
+            if is_bold:
+                bold_chars += cnt
+
+    norm_line = normalize_unicode("".join(parts))
+    avg_size = (size_acc / total_chars) if total_chars > 0 else body_size
+    line_is_mono = (total_chars > 0) and (mono_chars / total_chars >= 0.70)
+    line_is_bold = (total_chars > 0) and (bold_chars / total_chars >= 0.75)
+    return norm_line, avg_size, line_is_mono, line_is_bold, starts_with_bold_term
+
+
 def clean_prose_line(line: str) -> str:
-    """Strips boilerplate, TOC leaders, and corrupted tokenless strings."""
-    text = " ".join(normalize_unicode(line).split())
+    """Strips boilerplate, Pressbooks pipe footers, TOC leaders, and corrupted noise tokens."""
+    text = normalize_unicode(line)
+    # Preserve fill-in-the-blank exercises instead of deleting the whole line
+    text = FILL_BLANK_UNDERSCORE_PATTERN.sub("[blank]", text)
+    text = BULLET_LEADER_RUN_PATTERN.sub(" ", text)
+    text = " ".join(text.split())
     if not text:
         return ""
     if PAGE_NUMBER_PATTERN.match(text):
+        return ""
+    if PRESSBOOKS_PIPE_CHROME_PATTERN.match(text):
         return ""
     if TOC_LEADER_PATTERN.search(text):
         return ""
     if WATERMARK_PATTERN.match(text):
         return ""
-    if REPEATED_RUN_PATTERN.search(text):
+    if PURE_JUNK_RUN_PATTERN.match(text):
         return ""
+
+    # Strip isolated repeated-letter diagram artifacts (e.g. 'ooooo') without killing prose
+    text = REPEATED_LETTER_NOISE_PATTERN.sub("", text)
+    text = " ".join(text.split())
+    if not text:
+        return ""
+
     tokens = text.split()
-    kept_tokens = [
-        tok for tok in tokens if len(tok) <= 45 or URL_TOKEN_PATTERN.match(tok)
-    ]
+    kept_tokens = [tok for tok in tokens if len(tok) <= 45 or URL_TOKEN_PATTERN.match(tok)]
     if not kept_tokens:
         return ""
     return " ".join(kept_tokens)
+
+
+def format_key_terms_block(text: str) -> str:
+    """Formats a flattened 'Key Terms ...' wall into clean per-term bullet items."""
+    if not text.startswith("Key Terms"):
+        return text
+    rest = text[len("Key Terms") :].strip()
+    if not rest or ":" not in rest:
+        return text
+
+    # Split before glossary headwords preceded by a sentence/phrase boundary
+    # Matches patterns like "... processing data element: a single fact"
+    # Only reformat if there are at least 2 clear colon-separated definitions
+    colon_matches = list(re.finditer(r"([A-Za-z][A-Za-z0-9\s()\-/]{1,42}):\s+", rest))
+    if len(colon_matches) < 2:
+        return text
+
+    # Already line-separated?
+    if "\n" in rest:
+        items = [ln.strip() for ln in rest.splitlines() if ln.strip()]
+        formatted = []
+        for it in items:
+            m = re.match(r"^([^:]{2,55}):\s*(.+)$", it)
+            if m:
+                formatted.append(f"- **{m.group(1).strip()}:** {m.group(2).strip()}")
+            else:
+                formatted.append(it)
+        return "### Key Terms\n\n" + "\n".join(formatted)
+    return text
+
+
+# =========================================================================
+# PDF Extraction (PyMuPDF & pypdf fallback)
+# =========================================================================
 
 
 def extract_pdf_pymupdf(
@@ -790,6 +1515,7 @@ def extract_pdf_pymupdf(
     )
     font_size_weights: Counter = Counter()
     chrome_counts: Counter = Counter()
+    byline_counts: Counter = Counter()
     xref_page_map: Dict[int, Set[int]] = defaultdict(set)
     total_corrupt = 0
     total_raw = 0
@@ -804,13 +1530,17 @@ def extract_pdf_pymupdf(
                 pdict = page.get_text("dict", flags=dict_flags)
 
                 page_seen_chrome: Set[Tuple[str, str]] = set()
+                page_seen_bylines: Set[str] = set()
                 for block in pdict.get("blocks", []):
                     if block.get("type") != 0:
                         continue
-                    bx0, by0, bx1, by1 = block["bbox"]
+                    _, by0, _, by1 = block["bbox"]
                     block_texts: List[str] = []
                     for line in block.get("lines", []):
                         for span in line.get("spans", []):
+                            font_name = str(span.get("font", ""))
+                            if is_diagram_font(font_name):
+                                continue
                             stext = span.get("text", "")
                             if not stext:
                                 continue
@@ -828,10 +1558,17 @@ def extract_pdf_pymupdf(
                             page_seen_chrome.add(("top", normalize_template(joined_block)))
                         elif by0 >= 0.90 * page_h or by1 >= 0.92 * page_h:
                             page_seen_chrome.add(("bottom", normalize_template(joined_block)))
+                        # Track repeated short ALL-CAPS author bylines (e.g. "ADRIENNE WATT")
+                        if 4 <= len(joined_block) <= 45 and joined_block.isupper() and any(
+                            ch.isalpha() for ch in joined_block
+                        ):
+                            page_seen_bylines.add(joined_block)
 
                 for key in page_seen_chrome:
                     if key[1]:
                         chrome_counts[key] += 1
+                for bl in page_seen_bylines:
+                    byline_counts[bl] += 1
 
                 if extract_images:
                     for img_info in page.get_images(full=True):
@@ -850,9 +1587,11 @@ def extract_pdf_pymupdf(
                     body_size = sz
                     break
 
-        chrome_threshold = max(2, math.ceil(0.40 * total_pages)) if total_pages >= 3 else total_pages + 1
-        repeated_chrome = {
-            key for key, count in chrome_counts.items() if count >= chrome_threshold
+        chrome_threshold = (
+            max(2, math.ceil(0.40 * total_pages)) if total_pages >= 3 else total_pages + 1
+        )
+        repeated_bylines = {
+            bl for bl, cnt in byline_counts.items() if total_pages >= 10 and cnt >= 4
         }
         repeated_xrefs = {
             xref for xref, pset in xref_page_map.items() if len(pset) >= DOCUMENT_LOGO_PAGES
@@ -864,6 +1603,8 @@ def extract_pdf_pymupdf(
         doc_dhashes: List[int] = []
         doc_image_hashes: Set[str] = set()
         seen_xrefs: Set[int] = set()
+        last_code_y1 = 0.0
+        last_code_page = -1
 
         # Pass 2: Structured page reconstruction with tables, columns, figures, and captions
         for page_idx in range(total_pages):
@@ -872,6 +1613,58 @@ def extract_pdf_pymupdf(
                 page_w = max(float(page.rect.width), 1.0)
                 page_h = max(float(page.rect.height), 1.0)
                 pdict = page.get_text("dict", flags=dict_flags)
+
+                # Pre-scan page for TOC/Index boilerplate pages
+                toc_leader_lines = 0
+                has_contents_margin = False
+                has_index_margin = False
+                has_contents_heading = False
+                for block in pdict.get("blocks", []):
+                    if block.get("type") != 0:
+                        continue
+                    _, by0, _, by1 = block["bbox"]
+                    in_margin = (
+                        by1 <= 0.10 * page_h
+                        or by0 <= 0.08 * page_h
+                        or by0 >= 0.90 * page_h
+                        or by1 >= 0.92 * page_h
+                    )
+                    blk_parts: List[str] = []
+                    for line in block.get("lines", []):
+                        ltxt = "".join(
+                            s.get("text", "")
+                            for s in line.get("spans", [])
+                            if not is_diagram_font(str(s.get("font", "")))
+                        )
+                        if ltxt.strip():
+                            if TOC_LEADER_PATTERN.search(ltxt):
+                                toc_leader_lines += 1
+                            blk_parts.append(ltxt)
+                    joined_pre = " ".join(blk_parts).strip()
+                    if joined_pre:
+                        if in_margin:
+                            if is_contents_header(joined_pre):
+                                has_contents_margin = True
+                            if is_index_header(joined_pre):
+                                has_index_margin = True
+                        elif by0 <= 0.30 * page_h and is_contents_header(joined_pre):
+                            has_contents_heading = True
+
+                if total_pages >= 10:
+                    if has_contents_margin:
+                        continue
+                    if page_idx >= int(0.75 * total_pages) and has_index_margin:
+                        continue
+                    if toc_leader_lines >= 8 or (
+                        toc_leader_lines >= 4
+                        and (
+                            has_contents_heading
+                            or page_idx < int(0.25 * total_pages)
+                            or page_idx >= int(0.75 * total_pages)
+                        )
+                    ):
+                        continue
+
                 page_items: List[PageItem] = []
                 table_bboxes: List[Tuple[float, float, float, float]] = []
                 image_bboxes: List[Tuple[float, float, float, float]] = []
@@ -896,71 +1689,78 @@ def extract_pdf_pymupdf(
 
                 # 2. Extract and classify text blocks
                 page_text_chars = 0
+                in_sql_stream = False
                 for block in pdict.get("blocks", []):
                     if block.get("type") != 0:
                         continue
                     bbox = tuple(float(v) for v in block["bbox"])
                     if any(rectangle_overlap_ratio(bbox, tb) >= 0.50 for tb in table_bboxes):
+                        in_sql_stream = False
                         continue
 
-                    # Check running headers/footers & edge Roman page numbers
                     in_top = bbox[3] <= 0.10 * page_h or bbox[1] <= 0.08 * page_h
                     in_bottom = bbox[1] >= 0.90 * page_h or bbox[3] >= 0.92 * page_h
-                    raw_block_text = " ".join(
-                        span.get("text", "")
+                    in_outer_band = bbox[3] <= 0.09 * page_h or bbox[1] >= 0.91 * page_h
+
+                    raw_spans = [
+                        span
                         for line in block.get("lines", [])
                         for span in line.get("spans", [])
+                        if not is_diagram_font(str(span.get("font", "")))
+                    ]
+                    raw_block_text = " ".join(
+                        s.get("text", "") for s in raw_spans if s.get("text", "").strip()
                     ).strip()
                     if not raw_block_text:
                         continue
-                    tmpl = normalize_template(raw_block_text)
-                    if in_top and ("top", tmpl) in repeated_chrome:
-                        continue
-                    if in_bottom and ("bottom", tmpl) in repeated_chrome:
-                        continue
-                    if (in_top or in_bottom) and (
-                        PAGE_NUMBER_PATTERN.match(raw_block_text)
-                        or ROMAN_PAGE_PATTERN.match(raw_block_text)
-                    ):
+
+                    first_char_size = next(
+                        (float(s.get("size", body_size)) for s in raw_spans if s.get("text", "").strip()),
+                        body_size,
+                    )
+
+                    # Strip Pressbooks pipe footers anywhere on the page
+                    if PRESSBOOKS_PIPE_CHROME_PATTERN.match(normalize_unicode(raw_block_text)):
                         continue
 
-                    # Check page-level block corruption (> 15% bad chars in block -> skip)
+                    # Strip margin running chrome ONLY when body-sized (never drop big Chapter titles!)
+                    if (in_top or in_bottom) and first_char_size <= body_size * 1.20:
+                        tmpl = normalize_template(raw_block_text)
+                        repeat_limit = chrome_threshold
+                        if in_outer_band and total_pages >= 8 and len(raw_block_text) <= 100:
+                            repeat_limit = min(repeat_limit, 3)
+                        if in_top and chrome_counts.get(("top", tmpl), 0) >= repeat_limit:
+                            continue
+                        if in_bottom and chrome_counts.get(("bottom", tmpl), 0) >= repeat_limit:
+                            continue
+                        if is_running_header(raw_block_text):
+                            continue
+
+                    # Skip repeated ALL-CAPS chapter author bylines
+                    if raw_block_text in repeated_bylines:
+                        continue
+
+                    # Skip heavily corrupted blocks (> 15% unresolved CID/PUA chars)
                     blk_corrupt, blk_raw = count_corrupt_characters(raw_block_text)
                     if blk_raw > 0 and (blk_corrupt / blk_raw) > 0.15:
                         continue
 
-                    line_records: List[Tuple[Tuple[float, float, float, float], str, float, bool, bool]] = []
+                    line_records: List[
+                        Tuple[Tuple[float, float, float, float], str, float, bool, bool, bool]
+                    ] = []
                     for line in block.get("lines", []):
                         lbbox = tuple(float(v) for v in line["bbox"])
-                        spans = line.get("spans", [])
-                        raw_line = "".join(s.get("text", "") for s in spans)
-                        norm_line = normalize_unicode(raw_line)
+                        norm_line, avg_size, is_mono, is_bold, starts_bold_term = join_line_spans(
+                            line.get("spans", []), body_size
+                        )
                         if not norm_line.strip():
                             continue
-
-                        total_chars = 0
-                        mono_chars = 0
-                        bold_chars = 0
-                        size_acc = 0.0
-                        for span in spans:
-                            st = span.get("text", "").strip()
-                            if not st:
-                                continue
-                            cnt = len(st)
-                            total_chars += cnt
-                            sz = float(span.get("size", body_size))
-                            fl = int(span.get("flags", 0))
-                            fn = str(span.get("font", ""))
-                            size_acc += sz * cnt
-                            if is_monospace_span(fn, fl):
-                                mono_chars += cnt
-                            if (fl & 16) or ("bold" in fn.lower()):
-                                bold_chars += cnt
-
-                        avg_size = (size_acc / total_chars) if total_chars > 0 else body_size
-                        is_mono = (total_chars > 0) and (mono_chars / total_chars >= 0.70)
-                        is_bold = (total_chars > 0) and (bold_chars / total_chars >= 0.75)
-                        line_records.append((lbbox, norm_line, avg_size, is_mono, is_bold))
+                        # Drop spliced Pressbooks pipe footer lines inside a multi-line block
+                        if PRESSBOOKS_PIPE_CHROME_PATTERN.match(norm_line):
+                            continue
+                        line_records.append(
+                            (lbbox, norm_line, avg_size, is_mono, is_bold, starts_bold_term)
+                        )
 
                     if not line_records:
                         continue
@@ -968,9 +1768,32 @@ def extract_pdf_pymupdf(
                     clean_joined = "\n".join(rec[1].strip() for rec in line_records)
                     page_text_chars += len(clean_joined)
 
-                    # Classify block: code, heading, display math, or paragraph prose
+                    dominant_size = statistics.median(rec[2] for rec in line_records)
+                    all_bold = all(rec[4] for rec in line_records)
                     mono_line_ratio = sum(1 for rec in line_records if rec[3]) / len(line_records)
-                    if mono_line_ratio >= 0.75:
+
+                    # Evaluate per-line code/SQL flags with rolling SQL context
+                    line_is_code: List[bool] = []
+                    local_sql_ctx = in_sql_stream
+                    for rec in line_records:
+                        l_trimmed = rec[1].strip()
+                        flagged = rec[3] or is_code_line(l_trimmed, in_code_context=local_sql_ctx)
+                        line_is_code.append(flagged)
+                        if is_sql_line(l_trimmed, in_sql_context=local_sql_ctx):
+                            local_sql_ctx = True
+                        elif not flagged and count_prose_words(l_trimmed) >= 3:
+                            local_sql_ctx = False
+
+                    code_line_count = sum(1 for flag in line_is_code if flag)
+
+                    # Whole-block code classification (monospace or structural code/SQL)
+                    is_mono_block = mono_line_ratio >= 0.75
+                    is_syntax_code = (
+                        code_line_count > 0
+                        and dominant_size <= body_size * 1.10
+                        and (code_line_count / len(line_records)) >= 0.60
+                    )
+                    if is_mono_block or is_syntax_code:
                         code_lines = [rec[1].rstrip() for rec in line_records if rec[1].strip()]
                         if code_lines:
                             code_bboxes.append(bbox)
@@ -982,56 +1805,119 @@ def extract_pdf_pymupdf(
                                     raw_lines=code_lines,
                                 )
                             )
+                            in_sql_stream = any(
+                                is_sql_line(cl, in_sql_context=True) for cl in code_lines
+                            )
                         continue
 
-                    dominant_size = statistics.median(rec[2] for rec in line_records)
-                    all_bold = all(rec[4] for rec in line_records)
+                    # Heading classification (protect footnotes, URLs, arrow diagrams, and code)
                     heading_text = " ".join(clean_prose_line(rec[1]) for rec in line_records).strip()
                     is_heading = (
                         bool(heading_text)
                         and len(line_records) <= 2
                         and len(heading_text) <= 140
                         and not CAPTION_PATTERN.match(heading_text)
+                        and not LIST_ITEM_PATTERN.match(heading_text)
+                        and not CONTAINS_URL_PATTERN.search(heading_text)
+                        and "->" not in heading_text
+                        and "\u2192" not in heading_text
+                        and "=" not in heading_text
+                        and code_line_count == 0
+                        and not is_code_line(heading_text)
                         and (
                             dominant_size >= body_size * 1.15
                             or (
                                 all_bold
+                                and dominant_size >= body_size * 0.95
                                 and len(heading_text) <= 80
                                 and not heading_text.endswith((".", ",", ";", ":"))
                             )
                         )
                     )
                     if is_heading:
-                        level = "##" if dominant_size >= body_size * 1.35 else "###"
+                        if dominant_size >= body_size * 1.65:
+                            level = "#"
+                        elif dominant_size >= body_size * 1.30:
+                            level = "##"
+                        else:
+                            level = "###"
                         page_items.append(
                             PageItem(bbox=bbox, kind="heading", content=f"{level} {heading_text}")
                         )
+                        in_sql_stream = False
                         continue
 
-                    # Reconstruct paragraphs with tight per-paragraph bboxes (splits side-by-side captions)
+                    # Reconstruct paragraphs (and split any embedded SQL/code lines cleanly)
                     prose_bboxes.append(bbox)
                     paragraphs: List[Tuple[str, str, Tuple[float, float, float, float]]] = []
                     current_para = ""
                     para_bbox: Optional[Tuple[float, float, float, float]] = None
+                    current_code: List[str] = []
+                    cur_code_bbox: Optional[Tuple[float, float, float, float]] = None
                     prev_bbox: Optional[Tuple[float, float, float, float]] = None
                     prev_height = max(body_size, 10.0)
+                    in_key_terms_block = line_records[0][1].strip().startswith("Key Terms")
 
-                    for lbbox, norm_line, avg_size, _, _ in line_records:
+                    def flush_cur_para() -> None:
+                        nonlocal current_para, para_bbox
+                        if current_para and para_bbox is not None:
+                            paragraphs.append(("prose", current_para, para_bbox))
+                        current_para = ""
+                        para_bbox = None
+
+                    def flush_cur_code() -> None:
+                        nonlocal current_code, cur_code_bbox
+                        if current_code and cur_code_bbox is not None:
+                            paragraphs.append(
+                                ("code", "```\n" + "\n".join(current_code) + "\n```", cur_code_bbox)
+                            )
+                            code_bboxes.append(cur_code_bbox)
+                        current_code = []
+                        cur_code_bbox = None
+
+                    for idx_l, (lbbox, norm_line, avg_size, _, _, starts_bold_term) in enumerate(
+                        line_records
+                    ):
+                        # Route embedded SQL/code lines into a dedicated code item
+                        if line_is_code[idx_l] and (
+                            is_sql_line(norm_line.strip(), in_sql_context=bool(current_code) or in_sql_stream)
+                            or line_records[idx_l][3]
+                        ):
+                            flush_cur_para()
+                            current_code.append(norm_line.rstrip())
+                            if cur_code_bbox is None:
+                                cur_code_bbox = lbbox
+                            else:
+                                cur_code_bbox = (
+                                    min(cur_code_bbox[0], lbbox[0]),
+                                    min(cur_code_bbox[1], lbbox[1]),
+                                    max(cur_code_bbox[2], lbbox[2]),
+                                    max(cur_code_bbox[3], lbbox[3]),
+                                )
+                            in_sql_stream = True
+                            prev_bbox = lbbox
+                            continue
+
+                        if current_code:
+                            flush_cur_code()
+
                         cleaned = clean_prose_line(norm_line)
                         if not cleaned:
                             continue
 
                         if is_math_display(cleaned) and len(line_records) <= 3:
-                            if current_para and para_bbox is not None:
-                                paragraphs.append(("prose", current_para, para_bbox))
-                                current_para = ""
-                                para_bbox = None
+                            flush_cur_para()
                             paragraphs.append(("math", f"$$\n{cleaned}\n$$", lbbox))
                             prev_bbox = lbbox
+                            in_sql_stream = False
                             continue
 
                         line_h = max(lbbox[3] - lbbox[1], avg_size, 8.0)
                         starts_list = bool(LIST_ITEM_PATTERN.match(cleaned))
+                        starts_glossary = in_key_terms_block and (
+                            starts_bold_term or bool(GLOSSARY_DEFINITION_PATTERN.match(cleaned))
+                        )
+
                         if prev_bbox is not None and current_para and para_bbox is not None:
                             v_gap = lbbox[1] - prev_bbox[3]
                             indent_shift = lbbox[0] - prev_bbox[0]
@@ -1040,6 +1926,7 @@ def extract_pdf_pymupdf(
                             )
                             is_para_break = (
                                 starts_list
+                                or starts_glossary
                                 or same_row_split
                                 or v_gap > 1.3 * prev_height
                                 or (
@@ -1048,9 +1935,18 @@ def extract_pdf_pymupdf(
                                 )
                             )
                             if is_para_break:
-                                paragraphs.append(("prose", current_para, para_bbox))
-                                current_para = cleaned
-                                para_bbox = lbbox
+                                if in_key_terms_block and starts_glossary:
+                                    current_para = f"{current_para}\n{cleaned}"
+                                    para_bbox = (
+                                        min(para_bbox[0], lbbox[0]),
+                                        min(para_bbox[1], lbbox[1]),
+                                        max(para_bbox[2], lbbox[2]),
+                                        max(para_bbox[3], lbbox[3]),
+                                    )
+                                else:
+                                    flush_cur_para()
+                                    current_para = cleaned
+                                    para_bbox = lbbox
                             else:
                                 current_para = dehyphenate_join(current_para, cleaned)
                                 para_bbox = (
@@ -1064,12 +1960,15 @@ def extract_pdf_pymupdf(
                             para_bbox = lbbox
                         prev_bbox = lbbox
                         prev_height = line_h
+                        if count_prose_words(cleaned) >= 3:
+                            in_sql_stream = False
 
-                    if current_para and para_bbox is not None:
-                        paragraphs.append(("prose", current_para, para_bbox))
+                    flush_cur_para()
+                    flush_cur_code()
 
                     for kind, para_text, tight_bbox in paragraphs:
                         if kind == "prose":
+                            para_text = format_key_terms_block(para_text)
                             text_caption_pool.append((tight_bbox, para_text))
                         page_items.append(PageItem(bbox=tight_bbox, kind=kind, content=para_text))
 
@@ -1086,17 +1985,20 @@ def extract_pdf_pymupdf(
                         if rects:
                             rect = rects[0]
                             ibbox = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
-                            if ((ibbox[2] - ibbox[0]) * (ibbox[3] - ibbox[1])) >= 0.60 * page_w * page_h:
+                            if (
+                                (ibbox[2] - ibbox[0]) * (ibbox[3] - ibbox[1])
+                            ) >= 0.60 * page_w * page_h:
                                 has_large_raster = True
                         else:
                             ibbox = (0.0, page_h * 0.5, page_w, page_h * 0.5)
 
                         seen_xrefs.add(xref)
                         fig_seq += 1
-                        png_dest = (images_dir / f"{stem}_p{page_idx + 1}_fig{fig_seq}").with_suffix(".png")
+                        png_dest = (
+                            images_dir / f"{stem}_p{page_idx + 1}_fig{fig_seq}"
+                        ).with_suffix(".png")
                         save_status = "decode_error"
 
-                        # Prefer Pixmap composition when PDF specifies an alpha SMask
                         if smask <= 0:
                             try:
                                 base_img = doc.extract_image(xref)
@@ -1121,7 +2023,11 @@ def extract_pdf_pymupdf(
                                 if smask > 0:
                                     try:
                                         mask_pix = pdf_engine.Pixmap(doc, smask)
-                                        if pix.alpha == 0 and mask_pix.width == pix.width and mask_pix.height == pix.height:
+                                        if (
+                                            pix.alpha == 0
+                                            and mask_pix.width == pix.width
+                                            and mask_pix.height == pix.height
+                                        ):
                                             pix = pdf_engine.Pixmap(pix, mask_pix)
                                         mask_pix = None
                                     except Exception:
@@ -1144,10 +2050,14 @@ def extract_pdf_pymupdf(
                             saved_images.append(png_dest)
                             image_bboxes.append(ibbox)
                             caption = find_nearest_caption(ibbox, text_caption_pool)
-                            alt_text = caption or f"Figure {fig_seq} from {stem} (page {page_idx + 1})"
+                            alt_text = (
+                                caption or f"Figure {fig_seq} from {stem} (page {page_idx + 1})"
+                            )
                             rel_link = os.path.relpath(png_dest, md_dir).replace("\\", "/")
                             page_items.append(
-                                PageItem(bbox=ibbox, kind="image", content=f"![{alt_text}]({rel_link})")
+                                PageItem(
+                                    bbox=ibbox, kind="image", content=f"![{alt_text}]({rel_link})"
+                                )
                             )
 
                     # 4. Tier 2: Capture vector diagrams/charts via page.get_drawings()
@@ -1177,7 +2087,10 @@ def extract_pdf_pymupdf(
                                     image_count += 1
                                     saved_images.append(png_dest)
                                     caption = find_nearest_caption(vbbox, text_caption_pool)
-                                    alt_text = caption or f"Diagram {vec_idx} from {stem} (page {page_idx + 1})"
+                                    alt_text = (
+                                        caption
+                                        or f"Diagram {vec_idx} from {stem} (page {page_idx + 1})"
+                                    )
                                     rel_link = os.path.relpath(png_dest, md_dir).replace("\\", "/")
                                     page_items.append(
                                         PageItem(
@@ -1194,7 +2107,7 @@ def extract_pdf_pymupdf(
                             rects = page.get_image_rects(img_info[0])
                             if rects:
                                 rect = rects[0]
-                                if ((rect.width * rect.height) >= 0.60 * page_w * page_h):
+                                if (rect.width * rect.height) >= 0.60 * page_w * page_h:
                                     has_large_raster = True
                                     break
 
@@ -1203,20 +2116,33 @@ def extract_pdf_pymupdf(
 
                 ordered_items = sort_reading_order(page_items, page_w)
                 for item in ordered_items:
-                    # Merge mid-sentence breaks across column/page boundaries
+                    # Merge consecutive code blocks into one contiguous fenced block
+                    if item.kind == "code" and all_blocks and all_blocks[-1][0] == "code":
+                        blank_gap = (last_code_page == page_idx) and (
+                            (item.bbox[1] - last_code_y1) > body_size * 1.35
+                        )
+                        all_blocks[-1] = (
+                            "code",
+                            merge_code_blocks(all_blocks[-1][1], item.content, blank_gap),
+                        )
+                        last_code_y1 = item.bbox[3]
+                        last_code_page = page_idx
+                        continue
+
+                    # Merge mid-sentence breaks across block/column/page boundaries
                     if (
                         item.kind == "prose"
                         and all_blocks
                         and all_blocks[-1][0] == "prose"
-                        and not LIST_ITEM_PATTERN.match(item.content)
-                        and not all_blocks[-1][1].endswith((".", "!", "?", ":", '"', ")", "]"))
-                        and item.content
-                        and item.content[0].islower()
+                        and should_merge_prose_blocks(all_blocks[-1][1], item.content)
                     ):
                         prev_kind, prev_text = all_blocks[-1]
                         all_blocks[-1] = (prev_kind, dehyphenate_join(prev_text, item.content))
                     else:
                         all_blocks.append((item.kind, item.content))
+                        if item.kind == "code":
+                            last_code_y1 = item.bbox[3]
+                            last_code_page = page_idx
             except Exception:
                 continue
     finally:
@@ -1270,7 +2196,9 @@ def extract_pdf_pypdf(
 
             if extract_images and hasattr(page, "images"):
                 for img_idx, img_file in enumerate(page.images, start=1):
-                    png_dest = (images_dir / f"{stem}_p{page_idx + 1}_fig{img_idx}").with_suffix(".png")
+                    png_dest = (
+                        images_dir / f"{stem}_p{page_idx + 1}_fig{img_idx}"
+                    ).with_suffix(".png")
                     if (
                         save_filtered_png(
                             img_file.data,
@@ -1285,7 +2213,12 @@ def extract_pdf_pypdf(
                         image_count += 1
                         saved_images.append(png_dest)
                         rel_link = os.path.relpath(png_dest, md_dir).replace("\\", "/")
-                        blocks.append(("image", f"![Figure {img_idx} from {stem} (page {page_idx + 1})]({rel_link})"))
+                        blocks.append(
+                            (
+                                "image",
+                                f"![Figure {img_idx} from {stem} (page {page_idx + 1})]({rel_link})",
+                            )
+                        )
         except Exception:
             continue
 
@@ -1300,6 +2233,11 @@ def extract_pdf_pypdf(
         image_dhashes=doc_dhashes,
         image_digests=doc_image_hashes,
     )
+
+
+# =========================================================================
+# DOCX & Plain Text Extraction
+# =========================================================================
 
 
 def extract_docx_document(
@@ -1320,9 +2258,9 @@ def extract_docx_document(
     total_corrupt = 0
     total_raw = 0
 
-    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
-    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    w_ns = "[http://schemas.openxmlformats.org/wordprocessingml/2006/main](http://schemas.openxmlformats.org/wordprocessingml/2006/main)"
+    a_ns = "[http://schemas.openxmlformats.org/drawingml/2006/main](http://schemas.openxmlformats.org/drawingml/2006/main)"
+    r_ns = "[http://schemas.openxmlformats.org/officeDocument/2006/relationships](http://schemas.openxmlformats.org/officeDocument/2006/relationships)"
     ns = {"w": w_ns, "a": a_ns, "r": r_ns}
 
     try:
@@ -1360,7 +2298,9 @@ def extract_docx_document(
                             for tr in child.findall("w:tr", ns):
                                 row_cells: List[str] = []
                                 for tc in tr.findall("w:tc", ns):
-                                    cell_parts = [t.text for t in tc.findall(".//w:t", ns) if t.text]
+                                    cell_parts = [
+                                        t.text for t in tc.findall(".//w:t", ns) if t.text
+                                    ]
                                     row_cells.append("".join(cell_parts))
                                 table_rows.append(row_cells)
                             md_table = format_markdown_table(table_rows)
@@ -1371,7 +2311,6 @@ def extract_docx_document(
                         if tag != "p":
                             continue
 
-                        # Interleave embedded images anchored in this paragraph
                         if extract_images:
                             for blip in child.findall(".//a:blip", ns):
                                 rid = blip.attrib.get(f"{{{r_ns}}}embed")
@@ -1421,7 +2360,6 @@ def extract_docx_document(
                         )
                         is_list = child.find("./w:pPr/w:numPr", ns) is not None
 
-                        # Check for monospace runs (code paragraphs)
                         named_fonts = [
                             (
                                 rf.attrib.get(f"{{{w_ns}}}ascii")
@@ -1548,6 +2486,11 @@ def reconstruct_plain_blocks(raw_text: str) -> List[Tuple[str, str]]:
     return blocks
 
 
+# =========================================================================
+# Boilerplate Filtering, Quality Gate & Deduplication
+# =========================================================================
+
+
 def strip_references(blocks: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
     """Strips trailing References/Bibliography wall in the final 35% of a document."""
     total = len(blocks)
@@ -1567,10 +2510,68 @@ def strip_references(blocks: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
     return blocks
 
 
+def strip_boilerplate_blocks(
+    blocks: List[Tuple[str, str]], extract_images: bool
+) -> List[Tuple[str, str]]:
+    """
+    Removes low-signal textbook boilerplate (frontmatter CC-license/colophon blocks,
+    per-chapter Attribution footers, trailing About the Authors / Versioning History,
+    and orphan Figure X.Y. captions when running with --no-images).
+    """
+    total = len(blocks)
+    if total == 0:
+        return blocks
+
+    front_cutoff = max(15, int(total * 0.12))
+    back_cutoff = int(total * 0.85)
+    cleaned: List[Tuple[str, str]] = []
+    skip_attribution_remaining = 0
+    in_backmatter = False
+
+    for idx, (kind, text) in enumerate(blocks):
+        stripped = text.strip()
+        if not stripped:
+            continue
+
+        # 1. Strip trailing About the Authors / Versioning History / Colophon sections
+        if idx >= back_cutoff and kind == "heading" and BACKMATTER_HEADING_PATTERN.match(stripped):
+            in_backmatter = True
+            continue
+        if in_backmatter:
+            continue
+
+        # 2. Strip chapter Attribution / Image Attributions short sections
+        if kind == "heading" and ATTRIBUTION_HEADING_PATTERN.match(stripped):
+            skip_attribution_remaining = 8
+            continue
+        if skip_attribution_remaining > 0:
+            if kind == "heading":
+                skip_attribution_remaining = 0
+            else:
+                skip_attribution_remaining -= 1
+                continue
+
+        # 3. Strip frontmatter CC-license / APA citation / Pressbooks colophon paragraphs
+        if idx < front_cutoff and kind == "prose" and FRONTMATTER_BOILERPLATE_PATTERN.search(stripped):
+            continue
+
+        # 4. In text-only (--no-images) mode, drop standalone orphan Figure captions
+        if not extract_images and kind == "prose" and len(stripped) <= 180:
+            if ORPHAN_FIGURE_CAPTION_PATTERN.match(stripped):
+                # Keep if it's a multi-sentence explanation rather than a bare caption
+                sentence_ends = len(re.findall(r"[.!?](?:\s|$)", stripped))
+                if sentence_ends <= 2 and " by " in stripped.lower() or len(stripped) <= 95:
+                    continue
+
+        cleaned.append((kind, text))
+
+    return cleaned
+
+
 def deduplicate_paragraphs(
     blocks: List[Tuple[str, str]], corpus_state: CorpusState, enable_dedup: bool
 ) -> Tuple[List[Tuple[str, str]], Set[str]]:
-    """Removes repeated boilerplate paragraphs without mutating corpus_state."""
+    """Removes repeated boilerplate prose paragraphs without mutating corpus_state."""
     if not enable_dedup:
         return blocks, set()
 
@@ -1595,7 +2596,9 @@ def deduplicate_paragraphs(
     return kept, doc_hashes
 
 
-def evaluate_quality(doc: ExtractedDocument, blocks: Sequence[Tuple[str, str]]) -> Tuple[float, str]:
+def evaluate_quality(
+    doc: ExtractedDocument, blocks: Sequence[Tuple[str, str]]
+) -> Tuple[float, str]:
     """Computes FineWeb/Gopher-style quality score in [0.0, 1.0] and rejection reason."""
     prose_texts = [text for kind, text in blocks if kind in ("prose", "heading")]
     all_texts = [text for kind, text in blocks if kind != "image"]
@@ -1624,7 +2627,6 @@ def evaluate_quality(doc: ExtractedDocument, blocks: Sequence[Tuple[str, str]]) 
             score -= 0.40
             reasons.append(f"alpha_ratio={alpha_ratio:.2f}")
 
-    # Gopher line repetition gate
     lines = [
         " ".join(ln.lower().split())
         for text in all_texts
@@ -1638,7 +2640,6 @@ def evaluate_quality(doc: ExtractedDocument, blocks: Sequence[Tuple[str, str]]) 
             score -= 0.45
             reasons.append(f"dup_lines={dup_line_ratio:.2%}")
 
-    # Top-10 character 10-gram repetition check (catches stuck OCR loops)
     compact = re.sub(r"\s+", " ", prose_joined.lower()).strip()
     if len(compact) >= 500:
         sample = compact[:20000]
@@ -1663,7 +2664,10 @@ def build_minhash(text: str) -> Optional[Tuple[int, ...]]:
     limit = min(len(words) - 4, 8000)
     for idx in range(limit):
         shingle = " ".join(words[idx : idx + 5]).encode("utf-8")
-        hval = int.from_bytes(hashlib.blake2b(shingle, digest_size=8).digest(), "little") % MINHASH_PRIME
+        hval = (
+            int.from_bytes(hashlib.blake2b(shingle, digest_size=8).digest(), "little")
+            % MINHASH_PRIME
+        )
         shingle_hashes.add(hval)
 
     if not shingle_hashes:
@@ -1697,7 +2701,12 @@ def check_duplicate_document(
             other = corpus_state.minhash_signatures[candidate_index]
             matches = sum(1 for a, b in zip(signature, other) if a == b)
             if (matches / float(MINHASH_SIZE)) >= NEAR_DUPLICATE_THRESHOLD:
-                return True, f"near_duplicate(jaccard={matches / MINHASH_SIZE:.2f})", exact_hash, None
+                return (
+                    True,
+                    f"near_duplicate(jaccard={matches / MINHASH_SIZE:.2f})",
+                    exact_hash,
+                    None,
+                )
 
     return False, "", exact_hash, signature
 
@@ -1735,6 +2744,11 @@ def cleanup_saved_images(saved_images: Sequence[Path]) -> None:
             image_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+# =========================================================================
+# Output Writing & CLI Orchestration
+# =========================================================================
 
 
 def build_frontmatter(
@@ -1779,9 +2793,7 @@ def write_markdown_outputs(
     if not body:
         return 0, 0
 
-    word_count = sum(
-        len(content.split()) for kind, content in blocks if kind != "image"
-    )
+    word_count = sum(len(content.split()) for kind, content in blocks if kind != "image")
     prefix = (
         build_frontmatter(
             doc_id=stem,
@@ -1814,7 +2826,11 @@ def write_markdown_outputs(
         if symbol_entries:
             symbols_dir.mkdir(parents=True, exist_ok=True)
             sym_path = (symbols_dir / f"{stem}_symbols").with_suffix(".md")
-            sym_content = f"# {stem} — Equations, Tables & Code\n\n" + "\n\n".join(symbol_entries) + "\n"
+            sym_content = (
+                f"# {stem} — Equations, Tables & Code\n\n"
+                + "\n\n".join(symbol_entries)
+                + "\n"
+            )
             sym_path.write_text(sym_content, encoding="utf-8")
 
     return word_count, symbol_words
@@ -1850,6 +2866,7 @@ def process_file(
     frontmatter: bool,
     symbols_view: bool,
     keep_references: bool,
+    keep_boilerplate: bool,
     min_quality: float,
     enable_dedup: bool,
     corpus_state: CorpusState,
@@ -1910,7 +2927,10 @@ def process_file(
                 corpus_state,
             )
         else:
-            print(f"  [WARN] No PDF engine (pymupdf/pypdf) installed for {source_path.name}", file=sys.stderr)
+            print(
+                f"  [WARN] No PDF engine (pymupdf/pypdf) installed for {source_path.name}",
+                file=sys.stderr,
+            )
             return "skipped", 0, 0, 0
     elif ext == ".docx":
         print(f"[..] Processing DOCX: {source_path.name}")
@@ -1945,6 +2965,8 @@ def process_file(
     blocks = doc.blocks
     if not keep_references:
         blocks = strip_references(blocks)
+    if not keep_boilerplate:
+        blocks = strip_boilerplate_blocks(blocks, extract_images=extract_images)
 
     if doc.scanned_pages > 0:
         print(f"  [WARN] Detected {doc.scanned_pages} scanned/image-only page(s) needing OCR")
@@ -1952,20 +2974,26 @@ def process_file(
     quality_score, reason = evaluate_quality(doc, blocks)
     if quality_score < min_quality:
         cleanup_saved_images(doc.saved_images)
-        print(f"  [REJECT] Low quality ({quality_score:.2f} < {min_quality:.2f}): {reason or 'noisy'}")
+        print(
+            f"  [REJECT] Low quality ({quality_score:.2f} < {min_quality:.2f}): {reason or 'noisy'}"
+        )
         return "rejected", 0, 0, 0
 
     exact_hash: Optional[str] = None
     signature: Optional[Tuple[int, ...]] = None
     if enable_dedup:
         dedup_text = "\n".join(text for kind, text in blocks if kind != "image")
-        is_dup, dup_reason, exact_hash, signature = check_duplicate_document(dedup_text, corpus_state)
+        is_dup, dup_reason, exact_hash, signature = check_duplicate_document(
+            dedup_text, corpus_state
+        )
         if is_dup:
             cleanup_saved_images(doc.saved_images)
             print(f"  [DEDUP] Skipped {source_path.name}: {dup_reason}")
             return "dedup", 0, 0, 0
 
-    blocks, paragraph_hashes = deduplicate_paragraphs(blocks, corpus_state, enable_dedup=enable_dedup)
+    blocks, paragraph_hashes = deduplicate_paragraphs(
+        blocks, corpus_state, enable_dedup=enable_dedup
+    )
     if not any(kind != "image" and text.strip() for kind, text in blocks):
         cleanup_saved_images(doc.saved_images)
         return "skipped", 0, 0, 0
@@ -2047,10 +3075,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Axiom Unified Layout-Aware Multimodal Corpus Extractor (.md & .png only)"
     )
-    parser.add_argument("pos_input_dir", nargs="?", default=None, help="Optional positional input directory")
-    parser.add_argument("pos_output_dir", nargs="?", default=None, help="Optional positional output directory")
-    parser.add_argument("--input-dir", type=str, default=None, help="Input directory (default: asset_sample)")
-    parser.add_argument("--output-dir", type=str, default=None, help="Output directory (default: asset_sample)")
+    parser.add_argument(
+        "pos_input_dir", nargs="?", default=None, help="Optional positional input directory"
+    )
+    parser.add_argument(
+        "pos_output_dir", nargs="?", default=None, help="Optional positional output directory"
+    )
+    parser.add_argument(
+        "--input-dir", type=str, default=None, help="Input directory (default: asset_sample)"
+    )
+    parser.add_argument(
+        "--output-dir", type=str, default=None, help="Output directory (default: asset_sample)"
+    )
     parser.add_argument(
         "--extract-images",
         dest="extract_images",
@@ -2102,6 +3138,12 @@ def main() -> None:
         help="Keep trailing References/Bibliography sections instead of stripping them",
     )
     parser.add_argument(
+        "--keep-boilerplate",
+        action="store_true",
+        default=False,
+        help="Keep frontmatter/backmatter copyright boilerplate, chapter attributions, and orphan figure captions",
+    )
+    parser.add_argument(
         "--no-dedup",
         dest="enable_dedup",
         action="store_false",
@@ -2150,7 +3192,7 @@ def main() -> None:
         print(f"[!] No supported files found in {input_path}")
         sys.exit(0)
 
-    pdf_engine = (
+    pdf_engine_label = (
         "PyMuPDF (layout dict + tables + vectors)"
         if HAVE_PYMUPDF
         else ("pypdf (fallback)" if HAVE_PYPDF else "None")
@@ -2162,10 +3204,17 @@ def main() -> None:
     )
 
     print(f"[+] Found {len(files)} file(s) in {input_path}")
-    print(f"  -> PDF Engine:          {pdf_engine}")
-    print(f"  -> PNG Vision Engine:   {img_engine} (images={args.extract_images}, vectors={args.capture_vectors})")
-    print(f"  -> Quality Gate:        min_quality={args.min_quality:.2f} | dedup={args.enable_dedup} | frontmatter={args.frontmatter}")
-    print(f"  -> Output Format:       Strictly .md and .png (context-preserving)")
+    print(f"  -> PDF Engine:          {pdf_engine_label}")
+    print(
+        f"  -> PNG Vision Engine:   {img_engine} "
+        f"(images={args.extract_images}, vectors={args.capture_vectors})"
+    )
+    print(
+        f"  -> Quality Gate:        min_quality={args.min_quality:.2f} | "
+        f"dedup={args.enable_dedup} | frontmatter={args.frontmatter} | "
+        f"strip_boilerplate={not args.keep_boilerplate}"
+    )
+    print("  -> Output Format:       Strictly .md and .png (context-preserving)")
     print(f"  -> Markdown dest:       {output_base if args.flat else text_dir}")
     if args.symbols_view:
         print(f"  -> Symbols view dest:   {symbols_dir}")
@@ -2197,6 +3246,7 @@ def main() -> None:
             frontmatter=args.frontmatter,
             symbols_view=args.symbols_view,
             keep_references=args.keep_references,
+            keep_boilerplate=args.keep_boilerplate,
             min_quality=args.min_quality,
             enable_dedup=args.enable_dedup,
             corpus_state=corpus_state,
