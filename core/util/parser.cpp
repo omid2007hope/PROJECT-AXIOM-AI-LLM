@@ -2438,9 +2438,17 @@ bool Parser::save_vocabulary_JSON(const std::filesystem::path& filepath,
 		return false;
 	}
 
+	std::vector<std::pair<uint32_t, std::string>> sorted_vocab;
+	sorted_vocab.reserve(input.main_dictionary.size());
+	for (const auto& [eachWord, eachId] : input.main_dictionary)
+		sorted_vocab.emplace_back(eachId, eachWord);
+
+	std::sort(sorted_vocab.begin(), sorted_vocab.end(),
+	          [](const auto& a, const auto& b) { return a.first < b.first; });
+
 	out << "{\n";
 	bool first = true;
-	for (const auto& [eachWord, eachId] : input.main_dictionary)
+	for (const auto& [eachId, eachWord] : sorted_vocab)
 	{
 		if (!first)
 			out << ",\n";
