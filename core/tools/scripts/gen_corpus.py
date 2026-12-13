@@ -53,9 +53,6 @@ try:
 except ImportError:
     HAVE_PIL = False
 
-# Disable PyMuPDF's ONNX layout inference (saturates all CPU threads); this script does its own layout analysis.
-os.environ.setdefault("PYMUPDF_USE_LAYOUT", "0")
-
 try:
     import pymupdf as pdf_engine
 
@@ -2400,7 +2397,7 @@ def extract_pdf_pymupdf(
 
                 # 1. Extract Markdown tables using clipped dict spans (no scrambled table.extract)
                 try:
-                    found_tables = page.find_tables()
+                    found_tables = page.find_tables(use_layout=False)
                     for table in getattr(found_tables, "tables", []):
                         tb = tuple(float(v) for v in table.bbox)
                         extracted_rows = extract_table_rows_clean(page, table, dict_flags, body_size)
