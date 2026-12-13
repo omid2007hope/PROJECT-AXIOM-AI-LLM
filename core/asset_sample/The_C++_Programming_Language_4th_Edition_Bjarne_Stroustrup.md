@@ -1,4 +1,4 @@
-# Language
+# The C++ Programming Language
 
 # Chapter 1: Notes to the Reader
 
@@ -236,7 +236,7 @@ My ideal is language facilities that can be used elegantly in combination to sup
 
 - Object-oriented programming: This is programming focused on the design, implementation, and use of class hierarchies. In addition to allowing the definition lattices of classes, C++ provides a variety of features for navigating class lattices and for simplifying the definition of a class out of existing ones. Class hierarchies provide run-time polymorphism (§20.3.2, §21.2) and encapsulation (§20.4, §20.5).
 
-- Generic programming: This is programming focused on the design, implementation, and use of general algorithms. Here, "general" means that an algorithm can be designed to accept a wide variety of types as long as they meet the algorithm's requirements on its arguments. The template is C++'s main support for generic programming. Templates provide (compiletime) parametric polymorphism.
+- Generic programming: This is programming focused on the design, implementation, and use of general algorithms. Here, "general" means that an algorithm can be designed to accept a wide variety of types as long as they meet the algorithm's requirements on its arguments. The template is C++'s main support for generic programming. Templates provide (compile-time) parametric polymorphism.
 
 Just about anything that increases the flexibility or efficiency of classes improves the support of all of those styles. Thus, C++ could be (and has been) called class oriented.
 
@@ -246,7 +246,7 @@ I wince when someone characterizes C++ exclusively through one of these styles (
 
 From its inception, the design of C++ aimed at a synthesis of programming and design styles. Even the earliest published account of C++ [Stroustrup,1982] presents examples that use these different styles in combination and presents language features aimed at supporting such combinations:
 
-- Classes support all of the mentioned styles; all rely on the user representing ideas as userdefined types or objects of user-defined types.
+- Classes support all of the mentioned styles; all rely on the user representing ideas as user-defined types or objects of user-defined types.
 
 - Public/private access control supports data abstraction and object-oriented programming by making a clear distinction between interface and implementation.
 
@@ -308,7 +308,7 @@ Knowing C is not a prerequisite for learning C++. Programming in C encourages ma
 
 ## 1.2.4 Language, Libraries, and Systems
 
-The C++ fundamental (built-in) types, operators, and statements are those that computer hardware deals with directly: numbers, characters, and addresses. C++ has no built-in high-level data types and no high-level primitive operations. For example, the C++ language does not provide a matrix type with an inversion operator or a string type with a concatenation operator. If a user wants such a type, it can be defined in the language itself. In fact, defining a new general-purpose or application-specific type is the most fundamental programming activity in C++. A well-designed userdefined type differs from a built-in type only in the way it is defined, not in the way it is used. The C++ standard library (Chapter 4, Chapter 5, Chapter 30, Chapter 31, etc.) provides many examples of such types and their uses. From a user's point of view, there is little difference between a built-in type and a type provided by the standard library. Except for a few unfortunate and unimportant historical accidents, the C++ standard library is written in C++. Writing the C++ standard library in C++ is a crucial test of the C++ type system and abstraction mechanisms: they must be (and are) sufficiently powerful (expressive) and efficient (affordable) for the most demanding systems programming tasks. This ensures that they can be used in large systems that typically consist of layer upon layer of abstraction.
+The C++ fundamental (built-in) types, operators, and statements are those that computer hardware deals with directly: numbers, characters, and addresses. C++ has no built-in high-level data types and no high-level primitive operations. For example, the C++ language does not provide a matrix type with an inversion operator or a string type with a concatenation operator. If a user wants such a type, it can be defined in the language itself. In fact, defining a new general-purpose or application-specific type is the most fundamental programming activity in C++. A well-designed user-defined type differs from a built-in type only in the way it is defined, not in the way it is used. The C++ standard library (Chapter 4, Chapter 5, Chapter 30, Chapter 31, etc.) provides many examples of such types and their uses. From a user's point of view, there is little difference between a built-in type and a type provided by the standard library. Except for a few unfortunate and unimportant historical accidents, the C++ standard library is written in C++. Writing the C++ standard library in C++ is a crucial test of the C++ type system and abstraction mechanisms: they must be (and are) sufficiently powerful (expressive) and efficient (affordable) for the most demanding systems programming tasks. This ensures that they can be used in large systems that typically consist of layer upon layer of abstraction.
 
 Features that would incur run-time or memory overhead even when not used were avoided. For example, constructs that would make it necessary to store "housekeeping information" in every object were rejected, so if a user declares a structure consisting of two 16-bit quantities, that structure will fit into a 32-bit register. Except for the new, delete, typeid, dynamic_cast, and throw operators, and the try-block, individual C++ expressions and statements need no run-time support. This can be essential for embedded and high-performance applications. In particular, this implies that the C++ abstraction mechanisms are usable for embedded, high-performance, high-reliability, and real-time applications. So, programmers of such applications don't have to work with a low-level (error-prone, impoverished, and unproductive) set of language features.
 
@@ -508,18 +508,9 @@ The work that led to C++ started in the fall of 1979 under the name "C with Clas
 
 2006 An ISO C++ Technical Report on Performance was issued to answer questions of cost, predictability, and techniques, mostly related to embedded systems programming.
 
-```
-    2009 C++0x was feature complete. It provided uniform initialization, move semantics, vari-
-            adic template arguments, lambda expressions, type aliases, a memory model suitable for
-            concurrency, and much more. The standard library added several components, including
-            threads, locks, and most of the components from the 2003 Technical Report.
-    2011 ISO C++11 standard was formally approved.
-    2012 The first complete C++11 implementations emerged.
-    2012 Work on future ISO C++ standards (referred to as C++14 and C++17) started.
-    2013 The C++ Programming Language, Fourth Edition introduced C++11.
-During development, C++11 was known as C++0x. As is not uncommon in large projects, we
-were overly optimistic about the completion date.
-```
+2009 C++0x was feature complete. It provided uniform initialization, move semantics, variadic template arguments, lambda expressions, type aliases, a memory model suitable for concurrency, and much more. The standard library added several components, including threads, locks, and most of the components from the 2003 Technical Report.
+
+2011 ISO C++11 standard was formally approved. 2012 The first complete C++11 implementations emerged. 2012 Work on future ISO C++ standards (referred to as C++14 and C++17) started. 2013 The C++ Programming Language, Fourth Edition introduced C++11. During development, C++11 was known as C++0x. As is not uncommon in large projects, we were overly optimistic about the completion date.
 
 ## 1.4.2 The Early Years
 
@@ -717,7 +708,7 @@ For starters, here are a few high-level recommendations derived from the section
 
 [13] Use a type-rich style of programming; §1.2.2.
 
-[14] Low-level code is not necessarily efficient; don't avoid classes, templates, and standardlibrary components out of fear of performance problems; §1.2.4, §1.3.3.
+[14] Low-level code is not necessarily efficient; don't avoid classes, templates, and standard-library components out of fear of performance problems; §1.2.4, §1.3.3.
 
 [15] If data has an invariant, encapsulate it; §1.3.2.
 
@@ -833,9 +824,9 @@ Alexander Stepanov and Meng Lee: The Standard Template Library. HP Labs Technica
 
 G. W. Stewart: Matrix Algorithms, Volume I. Basic Decompositions. SIAM. Philadelphia, Pennsylvania. 1998. [Stroustrup,1982] B. Stroustrup: Classes: An Abstract Data Type Facility for the C Language.
 
-Sigplan Notices. January 1982. The first public description of "C with Classes." [Stroustrup,1984] B. Stroustrup: Operator Overloading in C++. Proc. IFIP WG2.4 Conference on System Implementation Languages: Experience & Assessment. September 1984. [Stroustrup,1985] B. Stroustrup: An Extensible I/O Facility for C++. Proc. Summer 1985 USENIX Conference. [Stroustrup,1986] B. Stroustrup: The C++ Programming Language. Addison-Wesley. Reading, Massachusetts. 1986. ISBN 0-201-12078-X. [Stroustrup,1987] B. Stroustrup: Multiple Inheritance for C++. Proc. EUUG Spring Conference. May 1987. [Stroustrup,1987b] B. Stroustrup and J. Shopiro: A Set of C Classes for Co-Routine Style Programming. Proc. USENIX C++ Conference. Santa Fe, New Mexico. November 1987. [Stroustrup,1988] B. Stroustrup: Parameterized Types for C++. Proc. USENIX C++ Conference, Denver. 1988. [Stroustrup,1991] B. Stroustrup: The C++ Programming Language (Second Edition). Addison-Wesley. Reading, Massachusetts. 1991. ISBN 0-201-53992-6. [Stroustrup,1993] B. Stroustrup: A History of C++: 1979-1991. Proc. ACM History of Programming Languages conference (HOPL-2). ACM Sigplan Notices. Vol 28, No 3. 1993. [Stroustrup,1994] B. Stroustrup: The Design and Evolution of C++. Addison-Wesley. Reading, Mass. 1994. ISBN 0-201-54330-3. [Stroustrup,1997] B. Stroustrup: The C++ Programming Language, Third Edition. Addison-Wesley. Reading, Massachusetts. 1997. ISBN 0-201-88954-4. Hardcover ("Special") Edition. 2000. ISBN 0-201-70073-5. [Stroustrup,2002] B. Stroustrup: C and C++: Siblings, C and C++: A Case for Compatibility, and C and C++: Case Studies in Compatibility. The C/C++ Users Journal. July-September 2002. www.stroustrup.com/papers.html. [Stroustrup,2007] B. Stroustrup: Evolving a language in and for the real world: C++ 1991-2006. ACM HOPL-III. June 2007.
+Sigplan Notices. January 1982. The first public description of "C with Classes." [Stroustrup,1984] B. Stroustrup: Operator Overloading in C++. Proc. IFIP WG2.4 Conference on System Implementation Languages: Experience & Assessment. September 1984. [Stroustrup,1985] B. Stroustrup: An Extensible I/O Facility for C++. Proc. Summer 1985 USENIX Conference. [Stroustrup,1986] B. Stroustrup: The C++ Programming Language. Addison-Wesley. Reading, Massachusetts. 1986. ISBN 0-201-12078-X. [Stroustrup,1987] B. Stroustrup: Multiple Inheritance for C++. Proc. EUUG Spring Conference. May 1987. [Stroustrup,1987b] B. Stroustrup and J. Shopiro: A Set of C Classes for Co-Routine Style Programming. Proc. USENIX C++ Conference. Santa Fe, New Mexico. November 1987. [Stroustrup,1988] B. Stroustrup: Parameterized Types for C++. Proc. USENIX C++ Conference, Denver. 1988. [Stroustrup,1991] B. Stroustrup: The C++ Programming Language (Second Edition). Addi-son-Wesley. Reading, Massachusetts. 1991. ISBN 0-201-53992-6. [Stroustrup,1993] B. Stroustrup: A History of C++: 1979-1991. Proc. ACM History of Programming Languages conference (HOPL-2). ACM Sigplan Notices. Vol 28, No 3. 1993. [Stroustrup,1994] B. Stroustrup: The Design and Evolution of C++. Addison-Wesley. Reading, Mass. 1994. ISBN 0-201-54330-3. [Stroustrup,1997] B. Stroustrup: The C++ Programming Language, Third Edition. Addison-Wesley. Reading, Massachusetts. 1997. ISBN 0-201-88954-4. Hardcover ("Special") Edition. 2000. ISBN 0-201-70073-5. [Stroustrup,2002] B. Stroustrup: C and C++: Siblings, C and C++: A Case for Compatibility, and C and C++: Case Studies in Compatibility. The C/C++ Users Journal. July-September 2002. www.stroustrup.com/papers.html. [Stroustrup,2007] B. Stroustrup: Evolving a language in and for the real world: C++ 1991-2006. ACM HOPL-III. June 2007.
 
-[Stroustrup,2008] B. Stroustrup: Programming - Principles and Practice Using C++. Addison-Wesley. 2009. ISBN 0-321-54372-6.
+[Stroustrup,2008] B. Stroustrup: Programming - Principles and Practice Using C++. Addi-son-Wesley. 2009. ISBN 0-321-54372-6.
 
 [Stroustrup,2010a] B. Stroustrup: The C++11 FAQ. www.stroustrup.com/C++11FAQ.html. [Stroustrup,2010b] B. Stroustrup: The C++0x "Remove Concepts" Decision. Dr. Dobb's Journal. July 2009.
 
@@ -913,16 +904,17 @@ C++ is a statically typed language. That is, the type of every entity (e.g., obj
 
 ## 2.2.1 Hello, World!
 
-```
 The minimal C++ program is
-    int main() { } // the minimal C++ program
+
+```
+int main() { } // the minimal C++ program
 ```
 
 This defines a function called main, which takes no arguments and does nothing (§15.4).
 
 Curly braces, { }, express grouping in C++. Here, they indicate the start and end of the function body. The double slash, //, begins a comment that extends to the end of the line. A comment is for the human reader; the compiler ignores comments.
 
-Every C++ program must have exactly one global function named main(). The program starts by executing that function. The int value returned by main(), if any, is the program's return value to "the system." If no value is returned, the system will receive a value indicating successful completion. A nonzero value from main() indicates failure. Not every operating system and execution environment make use of that return value: Linux/Unix-based environments often do, but Windows-based environments rarely do.
+Every C++ program must have exactly one global function named main(). The program starts by executing that function. The int value returned by main(), if any, is the program's return value to "the system." If no value is returned, the system will receive a value indicating successful completion. A nonzero value from main() indicates failure. Not every operating system and execution environment make use of that return value: Linux/Unix-based environments often do, but Win-dows-based environments rarely do.
 
 Typically, a program produces some output. Here is a program that writes Hello, World!:
 
@@ -1051,7 +1043,7 @@ int i2 {7.2}; // error: floating-point to integer conversion
 int i3 = {7.2}; // error: floating-point to integer conversion (the = is redundant)
 ```
 
-A constant (§2.2.3) cannot be left uninitialized and a variable should only be left uninitialized in extremely rare circumstances. Don't introduce a name until you have a suitable value for it. Userdefined types (such as string, vector, Matrix, Motor_controller, and Orc_warrior) can be defined to be implicitly initialized (§3.2.1.1).
+A constant (§2.2.3) cannot be left uninitialized and a variable should only be left uninitialized in extremely rare circumstances. Don't introduce a name until you have a suitable value for it. User-defined types (such as string, vector, Matrix, Motor_controller, and Orc_warrior) can be defined to be implicitly initialized (§3.2.1.1).
 
 When defining a variable, you don't actually need to state its type explicitly when it can be deduced from the initializer:
 
@@ -1089,9 +1081,7 @@ These operators are concise, convenient, and very frequently used.
 
 ## 2.2.3 Constants
 
-```
 C++ supports two notions of immutability (§7.5):
-```
 
 - const: meaning roughly "I promise not to change this value" (§7.5). This is used primarily to specify interfaces, so that data can be passed to functions without fear of it being modified. The compiler enforces the promise made by const.
 
@@ -1637,7 +1627,7 @@ int main()
 
 By putting my code into the namespace My_code, I make sure that my names do not conflict with the standard-library names in namespace std (§4.1.2). The precaution is wise, because the standard library does provide support for complex arithmetic (§3.2.1.1, §40.4).
 
-The simplest way to access a name in another namespace is to qualify it with the namespace name (e.g., std::cout and My_code::main). The "real main()" is defined in the global namespace, that is, not local to a defined namespace, class, or function. To gain access to names in the standard-library namespace, we can use a using-directive (§14.2.3):
+The simplest way to access a name in another namespace is to qualify it with the namespace name (e.g., std::cout and My_code::main). The "real main()" is defined in the global namespace, that is, not local to a defined namespace, class, or function. To gain access to names in the stan-dard-library namespace, we can use a using-directive (§14.2.3):
 
 ```
 using namespace std;
@@ -1914,7 +1904,7 @@ User-defined operators ("overloaded operators") should be used cautiously and co
 
 ### 3.2.1.2 A Container
 
-A container is an object holding a collection of elements, so we call Vector a container because it is the type of objects that are containers. As defined in §2.3.2, Vector isn't an unreasonable container of doubles: it is simple to understand, establishes a useful invariant (§2.4.3.2), provides rangechecked access (§2.4.3.1), and provides size() to allow us to iterate over its elements. However, it does have a fatal flaw: it allocates elements using new but never deallocates them. That's not a good idea because although C++ defines an interface for a garbage collector (§34.5), it is not guaranteed that one is available to make unused memory available for new objects. In some environments you can't use a collector, and sometimes you prefer more precise control of destruction (§13.6.4) for logical or performance reasons. We need a mechanism to ensure that the memory allocated by the constructor is deallocated; that mechanism is a destructor:
+A container is an object holding a collection of elements, so we call Vector a container because it is the type of objects that are containers. As defined in §2.3.2, Vector isn't an unreasonable container of doubles: it is simple to understand, establishes a useful invariant (§2.4.3.2), provides range-checked access (§2.4.3.1), and provides size() to allow us to iterate over its elements. However, it does have a fatal flaw: it allocates elements using new but never deallocates them. That's not a good idea because although C++ defines an interface for a garbage collector (§34.5), it is not guaranteed that one is available to make unused memory available for new objects. In some environments you can't use a collector, and sometimes you prefer more precise control of destruction (§13.6.4) for logical or performance reasons. We need a mechanism to ensure that the memory allocated by the constructor is deallocated; that mechanism is a destructor:
 
 ```
 class Vector {
@@ -2343,7 +2333,7 @@ For the unique_ptr version of user() to work, we need versions of draw_all() and
 
 ## 3.3 Copy and Move
 
-By default, objects can be copied. This is true for objects of user-defined types as well as for builtin types. The default meaning of copy is memberwise copy: copy each member. For example, using complex from §3.2.1.1:
+By default, objects can be copied. This is true for objects of user-defined types as well as for built-in types. The default meaning of copy is memberwise copy: copy each member. For example, using complex from §3.2.1.1:
 
 ```
 void test(complex z1)
@@ -3002,7 +2992,7 @@ Why waste time learning when ignorance is instantaneous?
 
 No significant program is written in just a bare programming language. First, a set of libraries is developed. These then form the basis for further work. Most programs are tedious to write in the bare language, whereas just about any task can be rendered simple by the use of good libraries.
 
-Continuing from Chapters 2 and 3, this chapter and the next give a quick tour of key standardlibrary facilities. I assume that you have programmed before. If not, please consider reading a textbook, such as Programming: Principles and Practice Using C++ [Stroustrup,2009], before continuing. Even if you have programmed before, the libraries you used or the applications you wrote may be very different from the style of C++ presented here. If you find this "lightning tour" confusing, you might skip to the more systematic and bottom-up language presentation starting in Chapter 6. Similarly, a more systematic description of the standard library starts in Chapter 30.
+Continuing from Chapters 2 and 3, this chapter and the next give a quick tour of key standard-library facilities. I assume that you have programmed before. If not, please consider reading a textbook, such as Programming: Principles and Practice Using C++ [Stroustrup,2009], before continuing. Even if you have programmed before, the libraries you used or the applications you wrote may be very different from the style of C++ presented here. If you find this "lightning tour" confusing, you might skip to the more systematic and bottom-up language presentation starting in Chapter 6. Similarly, a more systematic description of the standard library starts in Chapter 30.
 
 I very briefly present useful standard-library types, such as string, ostream, vector, map (this chapter), unique_ptr, thread, regex, and complex (Chapter 5), as well as the most common ways of using them. Doing this allows me to give better examples in the following chapters. As in Chapter 2 and Chapter 3, you are strongly encouraged not to be distracted or discouraged by an incomplete understanding of details. The purpose of this chapter is to give you a taste of what is to come and to convey a basic understanding of the most useful library facilities.
 
@@ -3553,7 +3543,7 @@ catch (...) {
 
 This provides default exception handlers so that if we fail to catch some exception, an error message is printed on the standard error-diagnostic output stream cerr (§38.1).
 
-Some implementations save you the bother of defining Vec (or equivalent) by providing a rangechecked version of vector (e.g., as a compiler option).
+Some implementations save you the bother of defining Vec (or equivalent) by providing a range-checked version of vector (e.g., as a compiler option).
 
 ### 4.4.2 list
 
@@ -3719,7 +3709,7 @@ void f(vector<Entry>& vec, list<Entry>& lst)
 }
 ```
 
-The standard algorithms are described in Chapter 32. They are expressed in terms of sequences of elements. A sequence is represented by a pair of iterators specifying the first element and the onebeyond-the-last element:
+The standard algorithms are described in Chapter 32. They are expressed in terms of sequences of elements. A sequence is represented by a pair of iterators specifying the first element and the one-beyond-the-last element:
 
 end() iterators:
 
@@ -3741,7 +3731,7 @@ list<Entry> f(vector<Entry>& vec)
 }
 ```
 
-A back_inserter() adds elements at the end of a container, extending the container to make room for them (§33.2.2). Thus, the standard containers plus back_inserter() s eliminate the need to use errorprone, explicit C-style memory management using realloc() (§31.5.1). The standard-library list has a move constructor (§3.3.2, §17.5.2) that makes returning res by value efficient (even for lists of thousands of elements).
+A back_inserter() adds elements at the end of a container, extending the container to make room for them (§33.2.2). Thus, the standard containers plus back_inserter() s eliminate the need to use error-prone, explicit C-style memory management using realloc() (§31.5.1). The standard-library list has a move constructor (§3.3.2, §17.5.2) that makes returning res by value efficient (even for lists of thousands of elements).
 
 If you find the pair-of-iterators style of code, such as sort(vec.begin(),vec.end()), tedious, you can define container versions of the algorithms and write sort(vec) (§4.5.6).
 
@@ -4708,7 +4698,7 @@ template<typename Iter>
     using Iterator_category = typename std::iterator_traits<Iter>::iterator_category; // Iter's category
 ```
 
-If you don't want to know what kind of "compile-time type magic" is used to provide the standardlibrary features, you are free to ignore facilities such as iterator_traits. But then you can't use the techniques they support to improve your own code.
+If you don't want to know what kind of "compile-time type magic" is used to provide the standard-library features, you are free to ignore facilities such as iterator_traits. But then you can't use the techniques they support to improve your own code.
 
 ### 5.4.2.2 Type Predicates
 
@@ -4745,7 +4735,7 @@ Older programs use ::value directly instead of (), but I consider that quite ugl
 
 ### 5.4.3 pair and tuple
 
-Often, we need some data that is just data; that is, a collection of values, rather than an object of a class with a well-defined semantics and an invariant for its value (§2.4.3.2, §13.4). In such cases, we could define a simple struct with an appropriate set of appropriately named members. Alternatively, we could let the standard library write the definition for us. For example, the standardlibrary algorithm equal_range (§32.6.1) returns a pair of iterators specifying a sub-sequence meeting a predicate:
+Often, we need some data that is just data; that is, a collection of values, rather than an object of a class with a well-defined semantics and an invariant for its value (§2.4.3.2, §13.4). In such cases, we could define a simple struct with an appropriate set of appropriately named members. Alternatively, we could let the standard library write the definition for us. For example, the standard-library algorithm equal_range (§32.6.1) returns a pair of iterators specifying a sub-sequence meeting a predicate:
 
 ```
 template<typename Forward_iterator, typename T, typename Compare>
@@ -5018,11 +5008,7 @@ This part describes C++'s built-in types and the basic facilities for constructi
 
 ### Chapters
 
-6 Types and Declarations 7 Pointers, Arrays, and References 8 Structures, Unions, and Enumerations 9 Statements 10 Expressions 11 Select Operations 12 Functions 13 Exception Handling 14 Namespaces 15 Source Files and Programs
-
-### 134 Basic Facilities Part II
-
-"... I have long entertained a suspicion, with regard to the decisions of philosophers upon all subjects, and found in myself a greater inclination to dispute, than assent to their conclusions. There is one mistake, to which they seem liable, almost without exception; they confine too much their principles, and make no account of that vast variety, which nature has so much affected in all her operations. When a philosopher has once laid hold of a favourite principle, which perhaps accounts for many natural effects, he extends the same principle over the whole creation, and reduces to it every phænomenon, though by the most violent and absurd reasoning. ..."
+6 Types and Declarations 7 Pointers, Arrays, and References 8 Structures, Unions, and Enumerations 9 Statements 10 Expressions 11 Select Operations 12 Functions 13 Exception Handling 14 Namespaces 15 Source Files and Programs "... I have long entertained a suspicion, with regard to the decisions of philosophers upon all subjects, and found in myself a greater inclination to dispute, than assent to their conclusions. There is one mistake, to which they seem liable, almost without exception; they confine too much their principles, and make no account of that vast variety, which nature has so much affected in all her operations. When a philosopher has once laid hold of a favourite principle, which perhaps accounts for many natural effects, he extends the same principle over the whole creation, and reduces to it every phænomenon, though by the most violent and absurd reasoning. ..."
 
 - David Hume, Essays, Moral, Political, and Literary. PART I. (1752)
 
@@ -5301,7 +5287,7 @@ void intval()
 }
 ```
 
-The notation int{c} gives the integer value for a character c ("the int we can construct from c"). The possibility of converting a char to an integer raises the question: is a char signed or unsigned? The 256 values represented by an 8-bit byte can be interpreted as the values 0 to 255 or as the values -127 to 127. No, not -128 to 127 as one might expect: the C++ standard leaves open the possibility of one's-complement hardware and that eliminates one value; thus, a use of -128 is non-portable. Unfortunately, the choice of signed or unsigned for a plain char is implementationdefined. C++ provides two types for which the answer is definite: signed char, which can hold at least the values -127 to 127, and unsigned char, which can hold at least the values 0 to 255.
+The notation int{c} gives the integer value for a character c ("the int we can construct from c"). The possibility of converting a char to an integer raises the question: is a char signed or unsigned? The 256 values represented by an 8-bit byte can be interpreted as the values 0 to 255 or as the values -127 to 127. No, not -128 to 127 as one might expect: the C++ standard leaves open the possibility of one's-complement hardware and that eliminates one value; thus, a use of -128 is non-portable. Unfortunately, the choice of signed or unsigned for a plain char is implementation-defined. C++ provides two types for which the answer is definite: signed char, which can hold at least the values -127 to 127, and unsigned char, which can hold at least the values 0 to 255.
 
 Fortunately, the difference matters only for values outside the 0 to 127 range, and the most common characters are within that range.
 
@@ -5720,7 +5706,7 @@ When declaring a function, you must specify the type of the value returned. Logi
 
 ## 6.2.8 Sizes
 
-Some of the aspects of C++'s fundamental types, such as the size of an int, are implementationdefined (§6.1). I point out these dependencies and often recommend avoiding them or taking steps to minimize their impact. Why should you bother? People who program on a variety of systems or use a variety of compilers care a lot because if they don't, they are forced to waste time finding and fixing obscure bugs. People who claim they don't care about portability usually do so because they use only a single system and feel they can afford the attitude that "the language is what my compiler implements." This is a narrow and shortsighted view. If your program is a success, it will be ported, so someone will have to find and fix problems related to implementation-dependent features. In addition, programs often need to be compiled with other compilers for the same system, and even a future release of your favorite compiler may do some things differently from the current one. It is far easier to know and limit the impact of implementation dependencies when a program is written than to try to untangle the mess afterward.
+Some of the aspects of C++'s fundamental types, such as the size of an int, are implementation-defined (§6.1). I point out these dependencies and often recommend avoiding them or taking steps to minimize their impact. Why should you bother? People who program on a variety of systems or use a variety of compilers care a lot because if they don't, they are forced to waste time finding and fixing obscure bugs. People who claim they don't care about portability usually do so because they use only a single system and feel they can afford the attitude that "the language is what my compiler implements." This is a narrow and shortsighted view. If your program is a success, it will be ported, so someone will have to find and fix problems related to implementation-dependent features. In addition, programs often need to be compiled with other compilers for the same system, and even a future release of your favorite compiler may do some things differently from the current one. It is far easier to know and limit the impact of implementation dependencies when a program is written than to try to untangle the mess afterward.
 
 It is relatively easy to limit the impact of implementation-dependent language features. Limiting the impact of system-dependent library facilities is far harder. Using standard-library facilities wherever feasible is one approach.
 
@@ -6080,9 +6066,7 @@ Try to maintain a consistent naming style. For example, capitalize names of user
 
 ### 6.3.3.1 Keywords
 
-```
 The C++ keywords are:
-```
 
 alignas
 
@@ -7121,7 +7105,7 @@ const char* error_message(int i)
 
 The memory holding "range error" will not go away after a call of error_message().
 
-Whether two identical string literals are allocated as one array or as two is implementationdefined (§6.1). For example:
+Whether two identical string literals are allocated as one array or as two is implementation-defined (§6.1). For example:
 
 ```
 const char* p = "Heraclitus";
@@ -7162,7 +7146,7 @@ The compiler will concatenate adjacent strings, so alpha could equivalently have
 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 ```
 
-It is possible to have the null character in a string, but most programs will not suspect that there are characters after it. For example, the string "Jens\000Munk" will be treated as "Jens" by standardlibrary functions such as strcpy() and strlen(); see §43.4.
+It is possible to have the null character in a string, but most programs will not suspect that there are characters after it. For example, the string "Jens\000Munk" will be treated as "Jens" by standard-library functions such as strcpy() and strlen(); see §43.4.
 
 ### 7.3.2.1 Raw Character Strings
 
@@ -7535,9 +7519,7 @@ The standard vector (§31.4) doesn't suffer from these problems.
 
 ## 7.5 Pointers and const
 
-```
 C++ offers two related meanings of "constant":
-```
 
 - constexpr: Evaluate at compile time (§2.2.3, §10.4).
 
@@ -8307,7 +8289,7 @@ seq:
 
 Members are allocated in memory in declaration order, so the address of hour must be less than the address of value. See also §8.2.6.
 
-However, the size of an object of a struct is not necessarily the sum of the sizes of its members. This is because many machines require objects of certain types to be allocated on architecturedependent boundaries or handle such objects much more efficiently if they are. For example, integers are often allocated on word boundaries. On such machines, objects are said to have to be properly aligned (§6.2.9). This leads to "holes" in the structures. A more realistic layout of a Readout on a machine with 4-byte int would be:
+However, the size of an object of a struct is not necessarily the sum of the sizes of its members. This is because many machines require objects of certain types to be allocated on architecture-dependent boundaries or handle such objects much more efficiently if they are. For example, integers are often allocated on word boundaries. On such machines, objects are said to have to be properly aligned (§6.2.9). This leads to "holes" in the structures. A more realistic layout of a Readout on a machine with 4-byte int would be:
 
 hour:
 
@@ -8390,7 +8372,11 @@ However, many such declarations cannot be used unless the type S is defined:
 ```
 void k(S* p)
 {
-    S a; // error: S not defined; size needed to allocate
+```
+
+S a; // error: S not defined; size needed to allocate
+
+```
     f(); // error: S not defined; size needed to return value
     g(a); // error: S not defined; size needed to pass argument
     p->m = 7; // error: S not defined; member name not known
@@ -9236,7 +9222,7 @@ void f(Traffic_light x)
 }
 ```
 
-We were "lucky" that defining red in two plain enumerations in a single scope saved us from hardto-spot errors. Consider "cleaning up" the plain enums by disambiguating the enumerators (as is easily done in a small program but can be done only with great difficulty in a large one):
+We were "lucky" that defining red in two plain enumerations in a single scope saved us from hard-to-spot errors. Consider "cleaning up" the plain enums by disambiguating the enumerators (as is easily done in a small program but can be done only with great difficulty in a large one):
 
 ```
 enum Traffic_light { tl_red, tl_yellow, tl_green };
@@ -9347,9 +9333,7 @@ Logically, a=b+c is executed before the if, as everyone would expect. A compiler
 
 ## 9.2 Statement Summary
 
-```
 Here is a summary of C++ statements:
-```
 
 statement:
 
@@ -9416,7 +9400,7 @@ void f(vector<string>& v, int i, const char* p)
 }
 ```
 
-The ability to place declarations after executable code is essential for many constants and for single-assignment styles of programming where a value of an object is not changed after initialization. For user-defined types, postponing the definition of a variable until a suitable initializer is available can also lead to better performance. For example:
+The ability to place declarations after executable code is essential for many constants and for sin-gle-assignment styles of programming where a value of an object is not changed after initialization. For user-defined types, postponing the definition of a variable until a suitable initializer is available can also lead to better performance. For example:
 
 ```
 void use()
@@ -9750,7 +9734,7 @@ The scope of the variable naming the element (here, x) is the for-statement. The
 
 [2] Otherwise, the compiler looks for a begin/end member pair in the enclosing scope. If none is found or if what is found cannot be used (e.g., because the begin did not take an argument of the sequence's type), the range-for is an error.
 
-The compiler uses v and v+N as begin(v) and end(v) for a built-in array T v[N]. The <iterator> header provides begin(c) and end(c) for built-in arrays and for all standard-library containers. For sequences of our own design, we can define begin() and end() in the same way as it is done for standard-library containers (§4.4.5).
+The compiler uses v and v+N as begin(v) and end(v) for a built-in array T v[N]. The <iterator> header provides begin(c) and end(c) for built-in arrays and for all standard-library containers. For sequences of our own design, we can define begin() and end() in the same way as it is done for stan-dard-library containers (§4.4.5).
 
 The controlled variable, x in the example, that refers to the current element is equivalent to *p when using an equivalent for-statement:
 
@@ -9933,9 +9917,7 @@ void find_prime(vector<string>& v)
 
 ## 9.6 goto Statements
 
-```
 C++ possesses the infamous goto:
-```
 
 goto identifier ; identifier : statement
 
@@ -10088,7 +10070,7 @@ Programming is like sex: It may give some concrete results, but that is not why 
 
 ## 10.1 Introduction
 
-This chapter discusses expressions in some detail. In C++, an assignment is an expression, a function call is an expression, the construction of an object is an expression, and so are many other operations that go beyond conventional arithmetic expression evaluation. To give an impression of how expressions are used and to show them in context, I first present a small complete program, a simple "desk calculator." Next, the complete set of operators is listed and their meaning for builtin types is briefly outlined. The operators that require more extensive explanation are discussed in Chapter 11.
+This chapter discusses expressions in some detail. In C++, an assignment is an expression, a function call is an expression, the construction of an object is an expression, and so are many other operations that go beyond conventional arithmetic expression evaluation. To give an impression of how expressions are used and to show them in context, I first present a small complete program, a simple "desk calculator." Next, the complete set of operators is listed and their meaning for built-in types is briefly outlined. The operators that require more extensive explanation are discussed in Chapter 11.
 
 ## 10.2 A Desk Calculator
 
@@ -10200,9 +10182,10 @@ Note that an expression such as 2-3+4 is evaluated as (2-3)+4, as specified in t
 
 The operators += and -= are used to handle the addition and subtraction; left=left+term(true) and left=left-term(true) could have been used without changing the meaning of the program. However, left+=term(true) and left-=term(true) are not only shorter but also express the intended operation directly. Each assignment operator is a separate lexical token, so a + = 1; is a syntax error because of the space between the + and the =.
 
-```
 C++ provides assignment operators for the binary operators:
-    + - * / % & | ^ << >>
+
+```
++ - * / % & | ^ << >>
 ```
 
 so that the following assignment operators are possible:
@@ -11133,10 +11116,6 @@ Such temporaries are destroyed in exactly the same way as the implicitly generat
 
 ## 10.4 Constant Expressions
 
-```
-C++ offers two related meanings of "constant":
-```
-
 - constexpr: Evaluate at compile time (§2.2.3).
 
 - const: Do not modify in this scope (§2.2.3, §7.5).
@@ -11673,12 +11652,16 @@ Like adding an int to a pointer, or subtracting it, ++ and -- on a pointer opera
 The ++ and -- operators are particularly useful for incrementing and decrementing variables in loops. For example, one can copy a zero-terminated C-style string like this:
 
 ```
-    void cpy(char* p, const char* q)
-    {
-        while (*p++ = *q++) ;
-    }
-Like C, C++ is both loved and hated for enabling such terse, expression-oriented coding. Consider:
+void cpy(char* p, const char* q)
+{
     while (*p++ = *q++) ;
+}
+```
+
+Like C, C++ is both loved and hated for enabling such terse, expression-oriented coding. Consider:
+
+```
+while (*p++ = *q++) ;
 ```
 
 This is more than a little obscure to non-C programmers, but because the style of coding is not uncommon, it is worth examining more closely. Consider first a more traditional way of copying an array of characters:
@@ -11738,7 +11721,7 @@ The most efficient way of copying a zero-terminated character string is typicall
 char* strcpy(char*, const char*); // from <string.h>
 ```
 
-For more general copying, the standard copy algorithm (§4.5, §32.5) can be used. Whenever possible, use standard-library facilities in preference to fiddling with pointers and bytes. Standardlibrary functions may be inlined (§12.1.3) or even implemented using specialized machine instructions. Therefore, you should measure carefully before believing that some piece of handcrafted code outperforms library functions. Even if it does, the advantage may not exist on some other handware+compiler combination, and your alternative may give a maintainer a headache.
+For more general copying, the standard copy algorithm (§4.5, §32.5) can be used. Whenever possible, use standard-library facilities in preference to fiddling with pointers and bytes. Standard-library functions may be inlined (§12.1.3) or even implemented using specialized machine instructions. Therefore, you should measure carefully before believing that some piece of handcrafted code outperforms library functions. Even if it does, the advantage may not exist on some other handware+compiler combination, and your alternative may give a maintainer a headache.
 
 ## 11.2 Free Store
 
@@ -11771,7 +11754,7 @@ Enode* expr(bool get)
 
 In cases Kind::plus and Kind::minus, a new Enode is created on the free store and initialized by the value {ts.current().kind,left,term(true)}. The resulting pointer is assigned to left and eventually returned from expr().
 
-I used the {}-list notation for specifying arguments. Alternatively, I could have used the oldstyle ()-list notation to specify an initializer. However, trying the = notation for initializing an object created using new results in an error:
+I used the {}-list notation for specifying arguments. Alternatively, I could have used the old-style ()-list notation to specify an initializer. However, trying the = notation for initializing an object created using new results in an error:
 
 ```
 int* p = new int = 7; // error
@@ -12010,7 +11993,7 @@ The standard implementations of operator new() and operator new[]() do not initi
 
 The allocation and deallocation functions deal in untyped and uninitialized memory (often called "raw memory"), as opposed to typed objects. Consequently, they take arguments or return values of type void*. The operators new and delete handle the mapping between this untyped-memory layer and the typed-object layer.
 
-What happens when new can find no store to allocate? By default, the allocator throws a standard-library bad_alloc exception (for an alternative, see §11.2.4.1). For example:
+What happens when new can find no store to allocate? By default, the allocator throws a stan-dard-library bad_alloc exception (for an alternative, see §11.2.4.1). For example:
 
 ```
 void f()
@@ -12836,7 +12819,7 @@ void g(int i, double d)
 }
 ```
 
-I don't consider truncation of floating-point numbers (e.g., 7.9 to 7) "well behaved," so having to be explicit when you want it is a good thing. If rounding is desirable, we can use the standardlibrary function round(); it performs "conventional 4/5 rounding," such as 7.9 to 8 and 7.4 to 7.
+I don't consider truncation of floating-point numbers (e.g., 7.9 to 7) "well behaved," so having to be explicit when you want it is a good thing. If rounding is desirable, we can use the standard-library function round(); it performs "conventional 4/5 rounding," such as 7.9 to 8 and 7.4 to 7.
 
 It sometimes comes as a surprise that {}-construction doesn't allow int to double conversion, but if (as is not uncommon) the size of an int is the same as the size of a double, then some such conversions must lose information. Consider:
 
@@ -13004,15 +12987,9 @@ Death to all fanatics!
 
 - Paradox
 
-- Function Declarations
+- Function Declarations Why Functions?; Parts of a Function Declaration; Function Definitions; Returning Values; inline Functions; constexpr Functions; [[noreturn]] Functions; Local Variables
 
-```
-    Why Functions?; Parts of a Function Declaration; Function Definitions; Returning Values;
-    inline Functions; constexpr Functions; [[noreturn]] Functions; Local Variables
-• Argument Passing
-```
-
-Reference Arguments; Array Arguments; List Arguments; Unspecified Number of Arguments; Default Arguments
+- Argument Passing Reference Arguments; Array Arguments; List Arguments; Unspecified Number of Arguments; Default Arguments
 
 - Overloaded Functions Automatic Overload Resolution; Overloading and Return Type; Overloading and Scope; Resolution for Multiple Arguments; Manual Overload Resolution
 
@@ -14310,7 +14287,7 @@ void f(P1 pf)
 }
 ```
 
-We need the nastiest of casts, reinterpret_cast, to do conversion of pointer-to-function types. The reason is that the result of using a pointer to function of the wrong type is so unpredictable and system-dependent. For example, in the example above, the called function may write to the object pointed to by its argument, but the call pf2() didn't supply any argument!
+We need the nastiest of casts, reinterpret_cast, to do conversion of pointer-to-function types. The reason is that the result of using a pointer to function of the wrong type is so unpredictable and sys-tem-dependent. For example, in the example above, the called function may write to the object pointed to by its argument, but the call pf2() didn't supply any argument!
 
 Pointers to functions provide a way of parameterizing algorithms. Because C does not have function objects (§3.4.3) or lambda expressions (§11.4), pointers to functions are widely used as function arguments in C-style code. For example, we can provide the comparison operation needed by a sorting function as a pointer to function:
 
@@ -14850,7 +14827,7 @@ The taskmaster() asks do_task() to do a job. If do_task() can do that job and re
 
 A called function cannot just return with an indication that an error happened. If the program is to continue working (and not just print an error message and terminate), the returning function must leave the program in a good state and not leak any resources. The exception-handling mechanism is integrated with the constructor/destructor mechanisms and the concurrency mechanisms to help ensure that (§5.2). The exception-handling mechanism:
 
-- Is an alternative to the traditional techniques when they are insufficient, inelegant, or errorprone
+- Is an alternative to the traditional techniques when they are insufficient, inelegant, or error-prone
 
 - Is complete; it can be used to handle all errors detected by ordinary code
 
@@ -15116,7 +15093,7 @@ As ever, discussions about efficiency are meaningless in the absence of measurem
 
 ## 13.2 Exception Guarantees
 
-To recover from an error - that is, to catch an exception and continue executing a program - we need to know what can be assumed about the state of the program before and after the attempted recovery action. Only then can recovery be meaningful. Therefore, we call an operation exceptionsafe if that operation leaves the program in a valid state when the operation is terminated by throwing an exception. However, for that to be meaningful and useful, we have to be precise about what we mean by "valid state." For practical design using exceptions, we must also break down the overly general "exception-safe" notion into a few specific guarantees.
+To recover from an error - that is, to catch an exception and continue executing a program - we need to know what can be assumed about the state of the program before and after the attempted recovery action. Only then can recovery be meaningful. Therefore, we call an operation exception-safe if that operation leaves the program in a valid state when the operation is terminated by throwing an exception. However, for that to be meaningful and useful, we have to be precise about what we mean by "valid state." For practical design using exceptions, we must also break down the overly general "exception-safe" notion into a few specific guarantees.
 
 When reasoning about objects, we assume that a class has a class invariant (§2.4.3.2, §17.2.1). We assume that this invariant is established by its constructor and maintained by all functions with access to the object's representation until the object is destroyed. So, by valid state we mean that a constructor has completed and the destructor has not yet been entered. For data that isn't easily viewed as an object, we must reason similarly. That is, if two pieces of nonlocal data are assumed to have a specific relationship, we must consider that an invariant and our recovery action must preserve it. For example:
 
@@ -15262,7 +15239,7 @@ void use_file(const char* fn)
 }
 ```
 
-The destructor will be called independently of whether the function is exited normally or exited because an exception is thrown. That is, the exception-handling mechanisms enable us to remove the error-handling code from the main algorithm. The resulting code is simpler and less errorprone than its traditional counterpart.
+The destructor will be called independently of whether the function is exited normally or exited because an exception is thrown. That is, the exception-handling mechanisms enable us to remove the error-handling code from the main algorithm. The resulting code is simpler and less error-prone than its traditional counterpart.
 
 This technique for managing resources using local objects is usually referred to as "Resource Acquisition Is Initialization" (RAII; §5.2). This is a general technique that relies on the properties of constructors and destructors and their interaction with exception handling.
 
@@ -15297,7 +15274,7 @@ This implies that where this simple model for acquisition of resources is adhere
 
 The most common resource is memory, and string, vector, and the other standard containers use RAII to implicitly manage acquisition and release. Compared to ad hoc memory management using new (and possibly also delete), this saves lots of work and avoids lots of errors.
 
-When a pointer to an object, rather than a local object, is needed, consider using the standardlibrary types unique_ptr and shared_ptr (§5.2.1, §34.3) to avoid leaks.
+When a pointer to an object, rather than a local object, is needed, consider using the standard-library types unique_ptr and shared_ptr (§5.2.1, §34.3) to avoid leaks.
 
 ## 13.3.1 Finally
 
@@ -15380,7 +15357,7 @@ A variety of techniques are used to express checks of desired conditions and inv
 
 - For run-time asserts we need a choice of throw, terminate, or ignore.
 
-- No code should be generated unless some logical condition is true. For example, some runtime asserts should not be evaluated unless the logical condition is true. Usually, the logical condition is something like a debug flag, a level of checking, or a mask to select among asserts to enforce.
+- No code should be generated unless some logical condition is true. For example, some run-time asserts should not be evaluated unless the logical condition is true. Usually, the logical condition is something like a debug flag, a level of checking, or a mask to select among asserts to enforce.
 
 - Asserts should not be verbose or complicated to write (because they can be very common).
 
@@ -15692,10 +15669,11 @@ void swap(T (&a)[N], T (&b)[N]) noexcept(noexcept(swap(*a, *b)));
 
 ### 13.5.1.3 Exception Specifications
 
-```
 In older C++ code, you may find exception specifications. For example:
-    void f(int) throw(Bad,Worse); // may only throw Bad or Worse exceptions
-    void g(int) throw(); // may not throw
+
+```
+void f(int) throw(Bad,Worse); // may only throw Bad or Worse exceptions
+void g(int) throw(); // may not throw
 ```
 
 An empty exception specification throw() is defined to be equivalent to noexcept (§13.5.1.1). That is, if an exception is thrown, the program terminates.
@@ -15828,7 +15806,7 @@ void m()
 
 ### 13.5.2.3 Multiple Handlers
 
-A try-block may have multiple catch-clauses (handlers). Because a derived exception can be caught by handlers for more than one exception type, the order in which the handlers are written in a trystatement is significant. The handlers are tried in order. For example:
+A try-block may have multiple catch-clauses (handlers). Because a derived exception can be caught by handlers for more than one exception type, the order in which the handlers are written in a try-statement is significant. The handlers are tried in order. For example:
 
 ```
 void f()
@@ -18784,7 +18762,7 @@ To avoid such problems, we should (as usual):
 
 In addition, to avoid data races in initialization, try these techniques in order:
 
-[1] Initialize using constant expressions (note that built-in types without initializers are initialized to zero and that standard containers and strings are initialized to empty by linktime initialization).
+[1] Initialize using constant expressions (note that built-in types without initializers are initialized to zero and that standard containers and strings are initialized to empty by link-time initialization).
 
 [2] Initialize using expressions without side effects.
 
@@ -18867,11 +18845,7 @@ The exit(), abort(), quick_exit(), atexit(), and at_quick_exit() functions are d
 
 [11] Distinguish between average users' interfaces and expert users' interfaces; §15.3.2.
 
-[12] Avoid nonlocal objects that require run-time initialization in code intended for use as part of
-
-```
-non-C++ programs; §15.4.1.
-```
+[12] Avoid nonlocal objects that require run-time initialization in code intended for use as part of non-C++ programs; §15.4.1.
 
 ## Part III
 
@@ -18881,19 +18855,13 @@ This part describes C++'s facilities for defining and using new types. Technique
 
 ### Chapters
 
-16 Classes 17 Construction, Cleanup, Copy, and Move 18 Operator Overloading 19 Special Operators 20 Derived Classes 21 Class Hierarchies 22 Run-Time Type Information 23 Templates 24 Generic Programming 25 Specialization 26 Instantiation 27 Templates and Hierarchies 28 Metaprogramming 29 A Matrix Design
+16 Classes 17 Construction, Cleanup, Copy, and Move 18 Operator Overloading 19 Special Operators 20 Derived Classes 21 Class Hierarchies 22 Run-Time Type Information 23 Templates 24 Generic Programming 25 Specialization 26 Instantiation 27 Templates and Hierarchies 28 Metaprogramming 29 A Matrix Design "... there is nothing more difficult to carry out, nor more doubtful of success, nor more dangerous to handle, than to initiate a new order of things. For the reformer makes enemies of all those who profit by the old order, and only lukewarm defenders in all those who would profit by the new order..."
 
-### 448 Abstraction Mechanisms Part III
-
-"... there is nothing more difficult to carry out, nor more doubtful of success, nor more dangerous to handle, than to initiate a new order of things. For the reformer makes enemies of all those who profit by the old order, and only lukewarm defenders in all those who would profit by the new order..."
-
-- Niccol `o Machiavelli ("The Prince" §vi)
+- Niccolò Machiavelli ("The Prince" §vi)
 
 # Chapter 16: Classes
 
-```
 Those types are not "abstract";
-```
 
 they are as real as int and float.
 
@@ -19178,7 +19146,7 @@ Having more than one public section, as in Date4, tends to be messy, though, and
 
 ## 16.2.5 Constructors
 
-The use of functions such as init() to provide initialization for class objects is inelegant and errorprone. Because it is nowhere stated that an object must be initialized, a programmer can forget to do so - or do so twice (often with equally disastrous results). A better approach is to allow the programmer to declare a function with the explicit purpose of initializing objects. Because such a function constructs values of a given type, it is called a constructor. A constructor is recognized by having the same name as the class itself. For example:
+The use of functions such as init() to provide initialization for class objects is inelegant and error-prone. Because it is nowhere stated that an object must be initialized, a programmer can forget to do so - or do so twice (often with equally disastrous results). A better approach is to allow the programmer to declare a function with the explicit purpose of initializing objects. Because such a function constructs values of a given type, it is called a constructor. A constructor is recognized by having the same name as the class itself. For example:
 
 ```
 class Date {
@@ -19575,7 +19543,7 @@ void f(Date d, const Date cd)
 
 ### 16.2.9.4 Mutability through Indirection
 
-Declaring a member mutable is most appropriate when only a small part of a representation of a small object is allowed to change. More complicated cases are often better handled by placing the changing data in a separate object and accessing it indirectly. If that technique is used, the stringwith-cache example becomes:
+Declaring a member mutable is most appropriate when only a small part of a representation of a small object is allowed to change. More complicated cases are often better handled by placing the changing data in a separate object and accessing it indirectly. If that technique is used, the string-with-cache example becomes:
 
 ```
 struct cache {
@@ -19891,7 +19859,7 @@ A class is called concrete (or a concrete class) if its representation is part o
 
 This makes concrete classes simple to reason about and easy for the compiler to generate optimal code for. Thus, we prefer concrete classes for small, frequently used, and performance-critical types, such as complex numbers (§5.6.2), smart pointers (§5.2.1), and containers (§4.4).
 
-It was an early explicit aim of C++ to support the definition and efficient use of such userdefined types very well. They are a foundation of elegant programming. As usual, the simple and mundane is statistically far more significant than the complicated and sophisticated. In this light, let us build a better Date class:
+It was an early explicit aim of C++ to support the definition and efficient use of such user-defined types very well. They are a foundation of elegant programming. As usual, the simple and mundane is statistically far more significant than the complicated and sophisticated. In this light, let us build a better Date class:
 
 ```
 namespace Chrono {
@@ -21892,7 +21860,7 @@ void swap(T& a, T& b) // "perfect swap" (almost)
 
 The move() is a standard-library function returning an rvalue reference to its argument (§35.5.1): move(x) means "give me an rvalue reference to x." That is, std::move(x) does not move anything; instead, it allows a user to move x. It would have been better if move() had been called rval(), but the name move() has been used for this operation for years.
 
-Standard-library containers have move operations (§3.3.2, §35.5.1) and so have other standardlibrary types, such as pair (§5.4.3, §34.2.4.1) and unique_ptr (§5.2.1, §34.3.1). Furthermore, operations that insert new elements into standard-library containers, such as insert() and push_back(), have versions that take rvalue references (§7.7.2). The net result is that the standard containers and algorithms deliver better performance than they would have been able to if they had to copy.
+Standard-library containers have move operations (§3.3.2, §35.5.1) and so have other standard-library types, such as pair (§5.4.3, §34.2.4.1) and unique_ptr (§5.2.1, §34.3.1). Furthermore, operations that insert new elements into standard-library containers, such as insert() and push_back(), have versions that take rvalue references (§7.7.2). The net result is that the standard containers and algorithms deliver better performance than they would have been able to if they had to copy.
 
 What if we try to swap objects of a type that does not have a move constructor? We copy and pay the price. In general, a programmer is responsible for avoiding excessive copying. It is not the compiler's job to decide what is excessive and what is necessary. To get the copy-to-move optimization for your own data structures, you have to provide move operations (either explicitly or implicitly; see §17.6).
 
@@ -22497,11 +22465,9 @@ void operator+(X,double);
 
 void f(X a)
 {
-    a+1; // a.operator+(1)
-    1+a; // ::operator+(X(1),a)
-    a+1.0; // ::operator+(a,1.0)
-}
 ```
+
+a+1; // a.operator+(1) 1+a; // ::operator+(X(1),a) a+1.0; // ::operator+(a,1.0) }
 
 A unary operator, whether prefix or postfix, can be defined by either a non-static member function taking no arguments or a nonmember function taking one argument. For any prefix unary operator @, @aa can be interpreted as either aa.operator@() or operator@(aa). If both are defined, overload resolution (§12.3) determines which, if any, interpretation is used. For any postfix unary operator @, aa@ can be interpreted as either aa.operator@(int) or operator@(aa,int). This is explained further in §19.2.4. If both are defined, overload resolution (§12.3) determines which, if any, interpretation is used. An operator can be declared only for the syntax defined for it in the grammar (§iso.A). For example, a user cannot define a unary % or a ternary +. Consider:
 
@@ -22547,11 +22513,9 @@ public:
 
 void f(X a, X b)
 {
-    a = b; // error: no operator=()
-    &a; // error: no operator&()
-    a,b; // error: no operator,()
-}
 ```
+
+a = b; // error: no operator=() &a; // error: no operator&() a,b; // error: no operator,() }
 
 Alternatively, they can be given new meanings by suitable definitions.
 
@@ -22937,7 +22901,7 @@ complex operator+(double,complex);
 // ...
 ```
 
-This can get tedious, and what is tedious easily becomes error-prone. What if we had three alternatives for the type of each argument for each function? We would need three versions of each single-argument function, nine versions of each two-argument function, 27 versions of each threeargument function, etc. Often these variants are very similar. In fact, almost all variants involve a simple conversion of arguments to a common type followed by a standard algorithm.
+This can get tedious, and what is tedious easily becomes error-prone. What if we had three alternatives for the type of each argument for each function? We would need three versions of each sin-gle-argument function, nine versions of each two-argument function, 27 versions of each threeargument function, etc. Often these variants are very similar. In fact, almost all variants involve a simple conversion of arguments to a common type followed by a standard algorithm.
 
 The alternative to providing different versions of a function for each combination of arguments is to rely on conversions. For example, our complex class provides a constructor that converts a double to a complex. Consequently, we could simply declare only one version of the equality operator for complex:
 
@@ -23026,7 +22990,7 @@ complex f(double d)
 }
 ```
 
-I suspect that the choice of style of literal depends on your sense of aesthetics and the conventions of your field of work. The standard-library complex uses constexpr constructors rather than a userdefined literal.
+I suspect that the choice of style of literal depends on your sense of aesthetics and the conventions of your field of work. The standard-library complex uses constexpr constructors rather than a user-defined literal.
 
 ## 18.3.5 Accessor Functions
 
@@ -23539,7 +23503,7 @@ void g(Ptr p)
 }
 ```
 
-Overloading -> is primarily useful for creating "smart pointers," that is, objects that act like pointers and in addition perform some action whenever an object is accessed through them. The standard-library "smart pointers" unique_ptr and shared_ptr (§5.2.1) provide operator ->.
+Overloading -> is primarily useful for creating "smart pointers," that is, objects that act like pointers and in addition perform some action whenever an object is accessed through them. The stan-dard-library "smart pointers" unique_ptr and shared_ptr (§5.2.1) provide operator ->.
 
 As an example, we could define a class Disk_ptr for accessing objects stored on disk. Disk_ptr's constructor takes a name that can be used to find the object on disk, Disk_ptr::operator->() brings the object into main memory when accessed through its Disk_ptr, and Disk_ptr's destructor eventually writes the updated object back out to disk:
 
@@ -23763,9 +23727,7 @@ In principle, deallocation is then done by the destructor (which knows the size 
 
 ## 19.2.6 User-defined Literals
 
-```
 C++ provides literals for a variety of built-in types (§6.2.6):
-```
 
 123 // int 1.2 // double 1.2F // float 'a' // char 1ULL // unsigned long long 0xD0 // hexadecimal unsigned "as" // C-style string (const char[3])
 
@@ -28248,7 +28210,7 @@ Templates and the fundamental techniques for using them are the focus of this an
 
 §23.2 A Simple String Template: The basic mechanisms for defining and using class templates are introduced through the example of a string template. §23.3 Type Checking: The basic rules of type equivalence and type checking as they apply to templates. §23.4 Class Template Members: How members of a class template are defined and used. §23.5 Function Templates: How to define and use function templates. How overloading is resolved for function templates and ordinary functions. §23.6 Template Aliases: Template aliases provide a powerful mechanism for hiding implementation details and cleaning up the notation used for templates. §23.7 Source Code Organization: How to organize templates into source files. Chapter 24, Generic Programming, presents the basic technique of generic programming, and the fundamental idea of concepts (requirements on template arguments) is explored:
 
-§24.2 Algorithms and Lifting: An example of the basic technique for developing a generic algorithm from concrete examples. §24.3 Concepts: Introduces and discusses the fundamental notion of a concept, that is, a set of requirements that a template can impose on its template arguments. §24.4 Making Concepts Concrete: Presents techniques for using concepts expressed as compile-time predicates. Chapter 25, Specialization, discusses template argument passing and the notion of specialization:
+§24.2 Algorithms and Lifting: An example of the basic technique for developing a generic algorithm from concrete examples. §24.3 Concepts: Introduces and discusses the fundamental notion of a concept, that is, a set of requirements that a template can impose on its template arguments. §24.4 Making Concepts Concrete: Presents techniques for using concepts expressed as com-pile-time predicates. Chapter 25, Specialization, discusses template argument passing and the notion of specialization:
 
 §25.2 Template Parameters and Arguments: What can be a template argument: types, values, and templates. How to specify and use default template arguments. §25.3 Specialization: Special versions, called specializations, of a template for a specific set of template arguments can be generated from the templates by the compiler or be provided by the programmer.
 
@@ -28298,7 +28260,7 @@ struct Jchar { /* ... */ }; // Japanese character
 String<Jchar> js;
 ```
 
-Except for the special syntax of its name, String<char> works exactly as if it had been defined using the definition of class String in §19.3. Making String a template allows us to provide the facilities we had for String of char for Strings of any kind of character. For example, if we use the standardlibrary map and the String template, the word-counting example from §19.2.1 becomes:
+Except for the special syntax of its name, String<char> works exactly as if it had been defined using the definition of class String in §19.3. Making String a template allows us to provide the facilities we had for String of char for Strings of any kind of character. For example, if we use the standard-library map and the String template, the word-counting example from §19.2.1 becomes:
 
 ```
 int main() // count the occurrences of each word on input
@@ -30191,7 +30153,7 @@ template<typename Iter, typename Val>
 Iter find(Iter b, Iter e, Val x);
 ```
 
-The Iter template argument must be an input iterator, and we can (relatively) easily define a constraints-check template for that concept.
+The Iter template argument must be an input iterator, and we can (relatively) easily define a con-straints-check template for that concept.
 
 So far, so good, but find() depends critically on comparing x to elements of the sequence [b:e). We need to specify that comparison is required; that is, we need to state that Val and and the value type of the input iterator are equality comparable. That requires a two-argument version of Equality_comparable:
 
@@ -30321,7 +30283,7 @@ In addition, an X is addressable and destructible.
 
 - Common<X,Y>: An X and a Y can unambiguously be converted to a common type called Common_type<X,Y>. This is a formalization of the language rule for compatibility of operands to ?: (§11.1.3). For example, Common_type<Base*,Derived*> is Base* and Common_type<int,long> is long.
 
-- Range<X>: An X that can be used by a range-for (§9.5.1), that is, X must provide members, x.begin() and x.end(), or nonmember equivalents, begin(x) and end(x), with the required semantics. Obviously, these definitions are informal. In most cases, these concepts are based on standardlibrary type predicates (§35.4.1), and the ISO C++ standard provides formal definitions (e.g., §iso.17.6.3).
+- Range<X>: An X that can be used by a range-for (§9.5.1), that is, X must provide members, x.begin() and x.end(), or nonmember equivalents, begin(x) and end(x), with the required semantics. Obviously, these definitions are informal. In most cases, these concepts are based on standard-library type predicates (§35.4.1), and the ISO C++ standard provides formal definitions (e.g., §iso.17.6.3).
 
 ## 24.4.5 Template Definition Checking
 
@@ -30546,7 +30508,7 @@ X<complex<double>> x2; // T is complex<double>
 
 A type argument is unconstrained; that is, there is nothing in the interface of a class that constrains it to be a certain kind of type or part of a class hierarchy. The validity of an argument type depends exclusively on its use in the templates, providing a form of duck typing (§24.1). You can implement general constraints as concepts (§24.3).
 
-User-defined and built-in types are handled equivalently when used as template arguments. This is essential for allowing us to define templates that work identically for user-defined and builtin types. For example:
+User-defined and built-in types are handled equivalently when used as template arguments. This is essential for allowing us to define templates that work identically for user-defined and built-in types. For example:
 
 ```
 vector<double> x1; // vector of doubles
@@ -32078,7 +32040,7 @@ Here, the this-> qualification is required.
 
 [4] Avoid subtle context dependencies in a template definition; §26.3.
 
-[5] Names must be in scope when used in a template definition or findable through argumentdependent lookup (ADL); §26.3, §26.3.5.
+[5] Names must be in scope when used in a template definition or findable through argument-dependent lookup (ADL); §26.3, §26.3.5.
 
 [6] Keep the binding context unchanged between instantiation points; §26.3.4.
 
@@ -32891,7 +32853,7 @@ Where should we draw the line between generic programming and template metaprogr
 
 - It is all generic programming: after all, we are just defining and using generic types and algorithms.
 
-Both of these positions are useless because they basically define generic programming and template metaprogramming as synonyms. I think there is a useful distinction to be made. A distinction helps us decide between alternative approaches to problems and to focus on what is important for a given problem. When I write a generic type or algorithm, I don't feel that I am writing a compiletime program. I am not using my programming skills for the compile-time part of my program. Instead, I am focusing on defining requirements on arguments (§24.3). Generic programming is primarily a design philosophy - a programming paradigm, if you must (§1.2.1).
+Both of these positions are useless because they basically define generic programming and template metaprogramming as synonyms. I think there is a useful distinction to be made. A distinction helps us decide between alternative approaches to problems and to focus on what is important for a given problem. When I write a generic type or algorithm, I don't feel that I am writing a compile-time program. I am not using my programming skills for the compile-time part of my program. Instead, I am focusing on defining requirements on arguments (§24.3). Generic programming is primarily a design philosophy - a programming paradigm, if you must (§1.2.1).
 
 In contrast, metaprogramming is programming. The emphasis is on computation, often involving selection and some form of iteration. Metaprogramming is primarily a set of implementation techniques. I can think of four levels of implementation complexity:
 
@@ -32905,7 +32867,7 @@ In contrast, metaprogramming is programming. The emphasis is on computation, oft
 
 The ordering indicates the level of complexity, with implications for the difficulty of the task, the difficulty of debugging, and the likelihood of error.
 
-So, metaprogramming is a combination of "meta" and programming: a metaprogram is a compile-time computation yielding types or functions to be used at run time. Note that I don't say "template metaprogramming" because the computation may be done using constexpr functions. Note also that you can rely on other people's metaprogramming without actually doing metaprogramming yourself: calling a constexpr function hiding a metaprogram (§28.2.2) or extracting the type from a template type function (§28.2.4) is not in itself metaprogramming; it just uses a metaprogram.
+So, metaprogramming is a combination of "meta" and programming: a metaprogram is a com-pile-time computation yielding types or functions to be used at run time. Note that I don't say "template metaprogramming" because the computation may be done using constexpr functions. Note also that you can rely on other people's metaprogramming without actually doing metaprogramming yourself: calling a constexpr function hiding a metaprogram (§28.2.2) or extracting the type from a template type function (§28.2.4) is not in itself metaprogramming; it just uses a metaprogram.
 
 Generic programming usually falls into the first, "no computation" category, but it is quite possible to support generic programming using metaprogramming techniques. When doing so, we have to be careful that our interface specifications are precisely defined and correctly implemented. Once we use (meta)programming as part of an interface, the possibility of programming errors creeps in. Without programming, the meaning is directly defined by the language rules.
 
@@ -33289,7 +33251,7 @@ Iter search(Iter p, iter q, Val val)
 }
 ```
 
-Of course, decltype() is a type function, so all I did was to eliminate user-defined and standardlibrary type functions. Also, auto and decltype are new in C++11, so older code could not have been written this way.
+Of course, decltype() is a type function, so all I did was to eliminate user-defined and standard-library type functions. Also, auto and decltype are new in C++11, so older code could not have been written this way.
 
 We need a trait (or equivalent, such as decltype()) to associate a type with another type, such as a value_type with a T*. For that, a trait (or an equivalent) is indispensable for non-intrusively adding type names needed for generic programming or metaprogramming. When a trait is used simply to provide a name for something that already has a perfectly good name, such as pointer for value_type* and reference for value_type&, the utility is less clear and the potential for confusion greater. Don't blindly define traits for everything "just in case."
 
@@ -35028,7 +34990,7 @@ Never express yourself more clearly than you are able to think.
 
 A language feature in isolation is boring and useless. This chapter demonstrates how features can be used in combination to address a challenging design task: a general N-dimensional matrix.
 
-I have never seen a perfect matrix class. In fact, given the wide variety of uses of matrices, it is doubtful whether one could exist. Here, I present the programming and design techniques needed to write a simple N-dimensional dense matrix. If nothing else, this Matrix is far easier to use, and just as compact and fast, as anything a programmer would have time to write using vectors or builtin arrays directly. The design and programming techniques used for Matrix are widely applicable.
+I have never seen a perfect matrix class. In fact, given the wide variety of uses of matrices, it is doubtful whether one could exist. Here, I present the programming and design techniques needed to write a simple N-dimensional dense matrix. If nothing else, this Matrix is far easier to use, and just as compact and fast, as anything a programmer would have time to write using vectors or built-in arrays directly. The design and programming techniques used for Matrix are widely applicable.
 
 ### 29.1.1 Basic Matrix Uses
 
@@ -36494,11 +36456,7 @@ This part describes the C++ standard library. The aim is to provide an understan
 
 ### Chapters
 
-30 Standard-Library Overview 31 STL Containers 32 STL Algorithms 33 STL Iterators 34 Memory and Resources 35 Utilities 36 Strings 37 Regular Expressions 38 I/O Streams 39 Locales 40 Numerics 41 Concurrency 42 Threads and Tasks 43 The C Standard Library 44 Compatibility
-
-### 858 The Standard Library Part IV
-
-"... I am just now beginning to discover the difficulty of expressing one's ideas on paper. As long as it consists solely of description it is pretty easy; but where reasoning comes into play, to make a proper connection, a clearness & a moderate fluency, is to me, as I have said, a difficulty of which I had no idea ..."
+30 Standard-Library Overview 31 STL Containers 32 STL Algorithms 33 STL Iterators 34 Memory and Resources 35 Utilities 36 Strings 37 Regular Expressions 38 I/O Streams 39 Locales 40 Numerics 41 Concurrency 42 Threads and Tasks 43 The C Standard Library 44 Compatibility "... I am just now beginning to discover the difficulty of expressing one's ideas on paper. As long as it consists solely of description it is pretty easy; but where reasoning comes into play, to make a proper connection, a clearness & a moderate fluency, is to me, as I have said, a difficulty of which I had no idea ..."
 
 - Charles Darwin
 
@@ -36570,7 +36528,7 @@ The standard library aims to be the common foundation for other libraries. In pa
 
 - A foundation for portability
 
-- A set of compact and efficient components that can be used as the foundation for performance-sensitive libraries and applications
+- A set of compact and efficient components that can be used as the foundation for perfor-mance-sensitive libraries and applications
 
 - A set of components enabling intra-library communications
 
@@ -36606,7 +36564,7 @@ The roles of a standard library impose several constraints on its design. The fa
 
 - Supportive of commonly accepted programming styles.
 
-- Extensible to deal with user-defined types in ways similar to the way built-in types and standard-library types are handled.
+- Extensible to deal with user-defined types in ways similar to the way built-in types and stan-dard-library types are handled.
 
 For example, building the comparison criteria into a sort function is unacceptable because the same data can be sorted according to different criteria. This is why the C standard-library qsort() takes a comparison function as an argument rather than relying on something fixed, say, the < operator (§12.5). On the other hand, the overhead imposed by a function call for each comparison compromises qsort() as a building block for further library building. For almost every data type, it is easy to do a comparison without imposing the overhead of a function call.
 
@@ -36950,7 +36908,7 @@ A user or a library implementer is not allowed to add or subtract declarations f
 
 For a standard-library facility to be used, its header must be included. Writing out the relevant declarations yourself is not a standards-conforming alternative. The reason is that some implementations optimize compilation based on standard header inclusion, and others provide optimized implementations of standard-library facilities triggered by the headers. In general, implementers use standard headers in ways programmers cannot predict and shouldn't have to know about.
 
-A programmer can, however, specialize utility templates, such as swap() (§35.5.2), for non-standard-library, user-defined types.
+A programmer can, however, specialize utility templates, such as swap() (§35.5.2), for non-stan-dard-library, user-defined types.
 
 ## 30.3 Language Support
 
@@ -37038,7 +36996,7 @@ The standard library consists of components developed over a period of almost 40
 
 - Some standard-library components, such as vector, string, and bitset, throw exceptions to indicate errors.
 
-The standard library is designed so that all facilities obey "the basic guarantee" (§13.2); that is, even if an exception is thrown, no resource (such as memory) is leaked and no invariant for a standard-library class is broken.
+The standard library is designed so that all facilities obey "the basic guarantee" (§13.2); that is, even if an exception is thrown, no resource (such as memory) is leaked and no invariant for a stan-dard-library class is broken.
 
 ## 30.4.1 Exceptions
 
@@ -37329,7 +37287,7 @@ ostream& open_file(const string& path)
 }
 ```
 
-Assuming that "the system" doesn't know about C++ exceptions, we have no choice about whether to deal with error codes or not; the only questions are "where?" and "how?" In <system_error>, the standard library provides facilities for classifying error codes, for mapping systemspecific error codes into more portable ones, and for mapping error codes into exceptions:
+Assuming that "the system" doesn't know about C++ exceptions, we have no choice about whether to deal with error codes or not; the only questions are "where?" and "how?" In <system_error>, the standard library provides facilities for classifying error codes, for mapping system-specific error codes into more portable ones, and for mapping error codes into exceptions:
 
 ### System Error Types
 
@@ -37371,13 +37329,11 @@ An order ec.category()<ec2.category() || (ec.category()==ec2.category() && ec.va
 
 os<<ec
 
-Write ec.name() to the ostream os
-
-```
+$$
 ec=make_error_code(e)
-                        e is an errc;
-                        ec=error_code(static_cast<int>(e),&generic_category())
-```
+$$
+
+Write ec.name() to the ostream os e is an errc;
 
 For a type representing the simple idea of an error code, error_code provides a lot of members. It is basically as simple map from an integer to a pointer to an error_category:
 
@@ -37503,7 +37459,7 @@ Naturally, system_errors can be used by code that is not part of the standard li
 
 ### 30.4.3.4 Potentially Portable Error Conditions
 
-Potentially portable error codes (error_conditions) are represented almost identically to the systemspecific error_codes:
+Potentially portable error codes (error_conditions) are represented almost identically to the system-specific error_codes:
 
 ```
 class error_condition { // potentially portable (§iso.19.5.3)
@@ -39133,15 +39089,15 @@ unordered_map m {N}; the bucket count N is implementation-defined; explicit
 
 Here, n is an element count for an otherwise empty unordered_map.
 
-```
-unordered_map m {b,e,n,hf,eql,a}; Construct m with n buckets
-                        from the elems of [b: e),
-                        using hash function hf, the equality function eql,
-                        and the allocator a;
+unordered_map m {b,e,n,hf,eql,a}; Construct m with n buckets from the elems of [b: e), using hash function hf, the equality function eql, and the allocator a;
+
 unordered_map m {b,e,n,hf,eql};
-                        unordered_map m {b,e,n,hf,eql,allocator_type{}};
-unordered_map m {b,e,n,hf};
-                        unordered_map m {b,e,n,hf,key_equal{}};
+
+unordered_map m {b,e,n,hf,eql,allocator_type{}}; unordered_map m {b,e,n,hf};
+
+unordered_map m {b,e,n,hf,key_equal{}};
+
+```
 unordered_map m {b,e,n};
                         unordered_map m {b,e,n,hasher{}};
 unordered_map m {b,e};
@@ -39502,7 +39458,7 @@ class queue { //§iso.23.6.3.1
 };
 ```
 
-Queues seem to pop up somewhere in every system. One might define a server for a simple message-based system like this:
+Queues seem to pop up somewhere in every system. One might define a server for a simple mes-sage-based system like this:
 
 ```
 void server(queue<Message>& q, mutex& m)
@@ -40627,7 +40583,7 @@ This little test produces:
 
 ## 32.6.4 Heaps
 
-A heap is a compact data structure that keeps the element with the highest value first. Think of a heap as a representation of a binary tree. The heap algorithms allow a programmer to treat a random-access sequence as a heap:
+A heap is a compact data structure that keeps the element with the highest value first. Think of a heap as a representation of a binary tree. The heap algorithms allow a programmer to treat a ran-dom-access sequence as a heap:
 
 ### Heap Operations (§iso.25.4.6)
 
@@ -41573,7 +41529,7 @@ void draw_all(vector<Shape*>& v)
 
 A bind() can be used directly, and it can be used to initialize an auto variable. In that, bind() resembles a lambda.
 
-If we want to assign the result of bind() to a variable with a specific type, we can use the standard-library type function. A function is specified with a specific return type and a specific argument type.
+If we want to assign the result of bind() to a variable with a specific type, we can use the stan-dard-library type function. A function is specified with a specific return type and a specific argument type.
 
 function<R(Argtypes...)> (§iso.20.8.11.2) (continues)
 
@@ -41726,7 +41682,7 @@ Anyone can have an idea; itś what you do with the idea thatś the important thi
 
 ## 34.1 Introduction
 
-The STL (Chapter 31, Chapter 32, Chapter 33) is the most highly structured and general part standard-library facilities for the management and manipulation of data. This chapter presents facilities that are more specialized or deal with raw memory (as opposed to typed objects).
+The STL (Chapter 31, Chapter 32, Chapter 33) is the most highly structured and general part stan-dard-library facilities for the management and manipulation of data. This chapter presents facilities that are more specialized or deal with raw memory (as opposed to typed objects).
 
 ## 34.2 "Almost Containers"
 
@@ -41756,7 +41712,7 @@ Why does the standard library provide so many containers? They serve common but 
 
 - array, vector, and tuple elements are contiguously allocated; forward_list and map are linked structures.
 
-- bitset and vector<bool> hold bits and access them through proxy objects; all other standardlibrary containers can hold a variety of types and access elements directly.
+- bitset and vector<bool> hold bits and access them through proxy objects; all other standard-library containers can hold a variety of types and access elements directly.
 
 - basic_string requires its elements to be some form of character and to provide string manipulation, such as concatenation and locale-sensitive operations (Chapter 39) and valarray requires its elements to be numbers and to provide numerical operations.
 
@@ -43337,7 +43293,7 @@ In <chrono>, the standard library provides facilities for dealing with time dura
 using namespace std::chrono;
 ```
 
-We often want to time things or to do things that depend on timing. For example, the standardlibrary mutexes and locks provide the option for a thread to wait for a period of time (a duration) or to wait until a given point in time (a time_point).
+We often want to time things or to do things that depend on timing. For example, the standard-library mutexes and locks provide the option for a thread to wait for a period of time (a duration) or to wait until a given point in time (a time_point).
 
 If you want to know the current time_point, you can call now() for one of three clocks: system_clock, steady_clock, high_resolution_clock. For example:
 
@@ -44378,14 +44334,7 @@ In <utility>, the standard library provides a general swap() and a specializatio
 
 ### Other Transformations (§iso.20.2.2)
 
-```
-swap(x,y)
-                    Exchange the values of x and y;
-                    x and y are passed as non-const references;
-                    noexcept if x's and y's copy operations are noexcept
-swap(a1n,a2n) a1n and a2n are passed as references to arrays: T(&)[N];
-                    noexcept if *a1n and *a2n's copy operations are noexcept
-```
+Exchange the values of x and y; x and y are passed as non-const references; noexcept if x's and y's copy operations are noexcept swap(a1n,a2n) a1n and a2n are passed as references to arrays: T(&)[N]; noexcept if *a1n and *a2n's copy operations are noexcept swap(x,y)
 
 The relatively obvious implementation swap() is:
 
@@ -45304,17 +45253,11 @@ We can compare substrings:
 
 basic_string<C,Tr,A> Compare (§iso.21.4.7.9)
 
-```
-n=s.compare(s2)
-                        A lexicographical comparison of s and s2;
-                        using char_traits<C>::compare() for comparison;
-                        n=0 if s==s2; n<0 if s<s2; n>0 if s2>s; noexcept;
-n2=s.compare(pos,n,s2)
-                        n2=basic_string{s,pos,n}.compare(s2)
-n2=s.compare(pos,n,s2,pos2,n2) n2=basic_string{s,pos,n}.compare(basic_string{s2,pos2,n2})
-```
+A lexicographical comparison of s and s2; using char_traits<C>::compare() for comparison; n=0 if s==s2; n<0 if s<s2; n>0 if s2>s; noexcept; n2=s.compare(pos,n,s2)
 
-n=compare(basic_string{p}); p is a C-style string n2=s.compare(pos,n,p)
+n=s.compare(s2)
+
+n2=basic_string{s,pos,n}.compare(s2) n2=s.compare(pos,n,s2,pos2,n2) n=compare(basic_string{p}); p is a C-style string n2=s.compare(pos,n,p)
 
 n=s.compare(p)
 
@@ -47037,7 +46980,7 @@ This will work for every Named_val<X> where X has a << defined. For full general
 
 ### 38.4.2.1 Virtual Output Functions
 
-The ostream members are not virtual. The output operations that a programmer can add are not members, so they cannot be virtual either. One reason for this is to achieve close to optimal performance for simple operations such as putting a character into a buffer. This is a place where runtime efficiency is often crucial so that inlining is a must. Virtual functions are used to achieve flexibility for the operations dealing with buffer overflow and underflow only (§38.6).
+The ostream members are not virtual. The output operations that a programmer can add are not members, so they cannot be virtual either. One reason for this is to achieve close to optimal performance for simple operations such as putting a character into a buffer. This is a place where run-time efficiency is often crucial so that inlining is a must. Virtual functions are used to achieve flexibility for the operations dealing with buffer overflow and underflow only (§38.6).
 
 However, a programmer sometimes wants to output an object for which only a base class is known. Since the exact type isn't known, correct output cannot be achieved simply by defining a << for each new type. Instead, a virtual output function can be provided in an abstract base:
 
@@ -47432,7 +47375,7 @@ cout << 1234.56789 << ' ' << 1234.56789 << ' ' << 123456 << '\n';
 
 This produces:
 
-The width() function specifies the minimum number of characters to be used for the next standardlibrary << output operation of a numeric value, bool, C-style string, character, pointer, string, and bitset (§34.2.2). For example:
+The width() function specifies the minimum number of characters to be used for the next standard-library << output operation of a numeric value, bool, C-style string, character, pointer, string, and bitset (§34.2.2). For example:
 
 ```
 cout.width(4);
@@ -48322,7 +48265,7 @@ E.g., time_put, time_get; §39.4.4 messages messages; §39.4.7 all collate | cty
 
 There are no facilities for a programmer to specify a name string for a newly created locale. Name strings are either defined in the program's execution environment or created as combinations of such names by locale constructors.
 
-A programmer can replace facets from existing categories (§39.4, §39.4.2.1). However, there is no way for a programmer to define a new category. The notion of "category" applies to standardlibrary facets only, and it is not extensible. Thus, a facet need not belong to any category, and many user-defined facets do not.
+A programmer can replace facets from existing categories (§39.4, §39.4.2.1). However, there is no way for a programmer to define a new category. The notion of "category" applies to standard-library facets only, and it is not extensible. Thus, a facet need not belong to any category, and many user-defined facets do not.
 
 If a locale x does not have a name string, it is undefined whether locale::global(x) affects the C global locale. This implies that a C++ program cannot reliably and portably set the C locale to a locale that wasn't retrieved from the execution environment. There is no standard way for a C program to set the C++ global locale (except by calling a C++ function to do so). In a mixed C and C++ program, having the C global locale differ from global() is error prone.
 
@@ -51847,7 +51790,7 @@ This chapter is not a comprehensive guide to concurrent programming or even a co
 
 - A fairly detailed overview of the concurrency facilities provided by the standard
 
-- An introduction to the basic uses of the standard-library concurrency features at the threadsand-locks level and above
+- An introduction to the basic uses of the standard-library concurrency features at the threads-and-locks level and above
 
 It does not:
 
@@ -52042,7 +51985,7 @@ Write data-race-free code and don't mess with memory order (§41.3); then the me
 
 ## 41.3 Atomics
 
-Lock-free programming is a set of techniques for writing concurrent programs without using explicit locks. Instead, the programmer relies on primitive operations (directly supported by hardware) to avoid data races (§41.2.4) for small objects (typically a single word or a double word). Primitive operations that do not suffer data races, often called atomic operations, can then be used in the implementation of higher-level concurrency mechanisms, such as locks, threads, and lockfree data structures.
+Lock-free programming is a set of techniques for writing concurrent programs without using explicit locks. Instead, the programmer relies on primitive operations (directly supported by hardware) to avoid data races (§41.2.4) for small objects (typically a single word or a double word). Primitive operations that do not suffer data races, often called atomic operations, can then be used in the implementation of higher-level concurrency mechanisms, such as locks, threads, and lock-free data structures.
 
 With the notable exception of simple atomic counters, lock-free programming is for specialists. In addition to an understanding of language mechanisms, a detailed understanding of specific machine architectures and a knowledge of somewhat specialized implementation techniques are needed. Do not try lock-free programming with only the information provided here. The primary logical advantage of lock-free techniques over lock-based techniques is that classical locking problems, such as deadlock and starvation, cannot happen. For each atomic operation, it is guaranteed that every thread will eventually (and typically soon) make progress even if other threads compete for access to an atomic object. In addition, lock-free techniques can be significantly faster than lock-based alternatives.
 
@@ -52476,7 +52419,7 @@ We call an activity potentially executed concurrently with other activities a ta
 
 ## 42.2 Threads
 
-A thread is an abstraction of the computer hardware's notion of a computation. The C++ standardlibrary threads are intended to map one-to-one with the operating system's threads. We use threads when several tasks in a program need to progress concurrently. On a system with several processing units ("cores"), threads allows us to use those units. All threads work in the same address space. If you want hardware protection against data races, use some notion of a process. Stacks are not shared between threads, so local variables are not subject to data races, that is, unless you incautiously pass a pointer to a local variable to another thread. In particular, beware of by-reference context bindings in lambdas (§11.4.3). Deliberate and careful sharing of stack memory is useful and common, for example, we might pass sections of a local array to a parallel sort.
+A thread is an abstraction of the computer hardware's notion of a computation. The C++ standard-library threads are intended to map one-to-one with the operating system's threads. We use threads when several tasks in a program need to progress concurrently. On a system with several processing units ("cores"), threads allows us to use those units. All threads work in the same address space. If you want hardware protection against data races, use some notion of a process. Stacks are not shared between threads, so local variables are not subject to data races, that is, unless you incautiously pass a pointer to a local variable to another thread. In particular, beware of by-reference context bindings in lambdas (§11.4.3). Deliberate and careful sharing of stack memory is useful and common, for example, we might pass sections of a local array to a parallel sort.
 
 If a thread cannot proceed (e.g., because it has encountered a mutex owned by another thread), it is said to be blocked or asleep.
 
@@ -54136,7 +54079,7 @@ Unfortunately, we have to decide on a "grain" of parallelism. That is, we need t
 const int grain = 50000; // number of records for a linear search
 ```
 
-Picking a number like that is a very primitive way of choosing a grain size. It is hard to choose well unless a lot is known about the hardware, the library implementation, the data, and the algorithm. Experimentation is essential. Tools and frameworks that save us from having to pick a grain size or help us choose can be most useful. However, for a simple illustration of basic standardlibrary facilities and the most basic techniques for their use, grain is sufficient.
+Picking a number like that is a very primitive way of choosing a grain size. It is hard to choose well unless a lot is known about the hardware, the library implementation, the data, and the algorithm. Experimentation is essential. Tools and frameworks that save us from having to pick a grain size or help us choose can be most useful. However, for a simple illustration of basic standard-library facilities and the most basic techniques for their use, grain is sufficient.
 
 The pfind() ("parallel find") function simply does the number of async() calls required by the grain and the number of Records. Then, it get() s the results:
 
@@ -54441,7 +54384,7 @@ j specifying that a following d, i, o, u, x, or X corresponds to a intmax_t or u
 
 z specifying that a following d, i, o, u, x, or X corresponds to a size_t argument; t specifying that a following d, i, o, u, x, or X corresponds to a ptrdiff_t argument; % indicating that the character % is to be printed; no argument is used; c a character that indicates the type of conversion to be applied. The conversion characters and their meanings are: d The integer argument is converted to decimal notation; i The integer argument is converted to decimal notation; o The integer argument is converted to octal notation; x The integer argument is converted to hexadecimal notation; X The integer argument is converted to hexadecimal notation; f The float or double argument is converted to decimal notation in the style [-]ddd.ddd.
 
-The number of d's after the decimal point is equal to the precision for the argument. If necessary, the number is rounded. If the precision is missing, six digits are given; if the precision is explicitly 0 and # isn't specified, no decimal point is printed; F Like %f but uses capital letters for INF, INFINITY, and NAN. e The float or double argument is converted to decimal notation in the scientific style [-]d.ddde+dd or [-]d.ddde-dd, where there is one digit before the decimal point and the number of digits after the decimal point is equal to the precision specification for the argument. If necessary, the number is rounded. If the precision is missing, six digits are given; if the precision is explicitly 0 and # isn't specified, no digits and no decimal point are printed; E As e, but with an uppercase E used to identify the exponent; g The float or double argument is printed in style d, in style f, or in style e, whichever gives the greatest precision in minimum space; G As g, but with an uppercase E used to identify the exponent; a The double argument is printed in the hexadecimal format [-] 0xh.hhhhp+d or [-] 0xh.hhhhp+d; A Like %a but using X and P instead or x and p; c The character argument is printed. Null characters are ignored; s The argument is taken to be a string (character pointer), and characters from the string are printed until a null character or until the number of characters indicated by the precision specification is reached; however, if the precision is 0 or missing, all characters up to a null are printed; p The argument is taken to be a pointer. The representation printed is implementationdependent; u The unsigned integer argument is converted to decimal notation; n The number of characters written so far by the call of printf(), fprintf(), or sprintf() is written to the int pointed to by the pointer to int argument.
+The number of d's after the decimal point is equal to the precision for the argument. If necessary, the number is rounded. If the precision is missing, six digits are given; if the precision is explicitly 0 and # isn't specified, no decimal point is printed; F Like %f but uses capital letters for INF, INFINITY, and NAN. e The float or double argument is converted to decimal notation in the scientific style [-]d.ddde+dd or [-]d.ddde-dd, where there is one digit before the decimal point and the number of digits after the decimal point is equal to the precision specification for the argument. If necessary, the number is rounded. If the precision is missing, six digits are given; if the precision is explicitly 0 and # isn't specified, no digits and no decimal point are printed; E As e, but with an uppercase E used to identify the exponent; g The float or double argument is printed in style d, in style f, or in style e, whichever gives the greatest precision in minimum space; G As g, but with an uppercase E used to identify the exponent; a The double argument is printed in the hexadecimal format [-] 0xh.hhhhp+d or [-] 0xh.hhhhp+d; A Like %a but using X and P instead or x and p; c The character argument is printed. Null characters are ignored; s The argument is taken to be a string (character pointer), and characters from the string are printed until a null character or until the number of characters indicated by the precision specification is reached; however, if the precision is 0 or missing, all characters up to a null are printed; p The argument is taken to be a pointer. The representation printed is implementation-dependent; u The unsigned integer argument is converted to decimal notation; n The number of characters written so far by the call of printf(), fprintf(), or sprintf() is written to the int pointed to by the pointer to int argument.
 
 In no case does a nonexistent or small field width cause truncation of a field; padding takes place only if the specified field width exceeds the actual width. Here is a more elaborate example:
 
@@ -54750,9 +54693,7 @@ Some conversion specifiers can be modified by an E or O modifier, indicating alt
 
 The strftime() is used by the put_time facet (§39.4.4.1).
 
-```
 For C++-style time facilities, see §35.2.
-```
 
 43.7 Etc.
 
@@ -55059,7 +55000,7 @@ C-style casts should have been deprecated when the named casts (§11.5.2) were i
 
 C++ has been in constant use since 1983 (§1.4). Since then, several versions have been defined, and many separately developed implementations have emerged. The fundamental aim of the standards effort was to ensure that implementers and users would have a single definition of C++ to work from. From 1998, programmers could rely on the ISO C++98 standard, and now we have the ISO C++11 standard.
 
-Unfortunately, it is not uncommon for people to take their first serious look at C++ using a fiveyear-old implementation. The typical reason is that such implementations are widely available and free. Given a choice, no self-respecting professional would touch such an antique. Also, many modern quality implementations are available for free. For a novice, older implementations come with serious hidden costs. The lack of language features and library support means that the novice must struggle with problems that have been eliminated in newer implementations. Using a featurepoor older implementation, especially if guided by an antique tutorial, warps the novice's programming style and gives a biased view of what C++ is. The best subset of C++ to initially learn is not the set of low-level facilities (and not the common C and C++ subset; see §1.3). In particular, to ease learning and to get a good initial impression of what C++ programming can be, I recommend relying on the standard library, and to heavily use classes, templates, and exceptions.
+Unfortunately, it is not uncommon for people to take their first serious look at C++ using a five-year-old implementation. The typical reason is that such implementations are widely available and free. Given a choice, no self-respecting professional would touch such an antique. Also, many modern quality implementations are available for free. For a novice, older implementations come with serious hidden costs. The lack of language features and library support means that the novice must struggle with problems that have been eliminated in newer implementations. Using a featurepoor older implementation, especially if guided by an antique tutorial, warps the novice's programming style and gives a biased view of what C++ is. The best subset of C++ to initially learn is not the set of low-level facilities (and not the common C and C++ subset; see §1.3). In particular, to ease learning and to get a good initial impression of what C++ programming can be, I recommend relying on the standard library, and to heavily use classes, templates, and exceptions.
 
 There are still places, where for political reasons or lack of suitable tool chains, C is preferred over C++. If you must use C, write in the common subset of C and C++. That way, you gain some type safety, increase portability, and will be ready when C++ features become available to you. See also §1.3.3.
 
@@ -55169,9 +55110,9 @@ Complete and consistent use of function declarations (function prototypes) is ge
 void f(); /* argument types not mentioned */
 void g()
 {
-    f(2); /* poor style in C; not C++ */
-}
 ```
+
+f(2); /* poor style in C; not C++ */ }
 
 Such use is deemed obsolete in ISO C.
 
@@ -55390,8 +55331,11 @@ int x; // not C89
 
 ```
 const a = 7; /* in C89, type int assumed; not C++ or C99 */
-f() /* f()'s return type is int by default; not C++ or C99 */
-{
+```
+
+f() /* f()'s return type is int by default; not C++ or C99 */ {
+
+```
     /* .. */
 }
 ```
@@ -55546,9 +55490,3 @@ C also offers <stdbool.h>, offering _Bool and the alias bool to approximate C++'
 [16] For each standard C header <X.h> that places names in the global namespace, the header <cX> places the names in namespace std; §15.2.2.
 
 [17] Use extern "C" when declaring C functions; §15.2.5.
-
-## Token
-
-logical not operator 274 logical_not 966 not 258 valarray 1170 != bitset 980 container 902 duration 1012 error_category 877 error_code 875 iterator 959 match_results 1060 not-equal operator 41 not_eq 258 not_equal_to 966 pair 984 regex_iterator 1067 regex_token_iterator 1068 rel_ops 1029 shared_ptr 992 string 1040 sub_match 1058
-
-## I

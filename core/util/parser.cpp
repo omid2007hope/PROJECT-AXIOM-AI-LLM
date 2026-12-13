@@ -1273,10 +1273,36 @@ std::string Parser::decode_byte_tokens(const Input& input,
 	return decoded;
 }
 
+static std::string normalize_line_endings(const std::string& raw_text)
+{
+	std::string normalized;
+	normalized.reserve(raw_text.size());
+	for (size_t index = 0; index < raw_text.size(); ++index)
+	{
+		if (raw_text[index] == '\r')
+		{
+			if (index + 1 < raw_text.size() && raw_text[index + 1] == '\n')
+			{
+				++index;
+			}
+			normalized.push_back('\n');
+		}
+		else
+		{
+			normalized.push_back(raw_text[index]);
+		}
+	}
+	return normalized;
+}
+
 std::vector<uint32_t> Parser::tokenize_prompt(Input& input, const std::string& prompt)
 {
 	if (input.byte_pair_enabled)
 	{
+		if (prompt.find('\r') != std::string::npos)
+		{
+			return encode_byte_tokens(input, normalize_line_endings(prompt));
+		}
 		return encode_byte_tokens(input, prompt);
 	}
 	std::vector<uint32_t> tokens;
@@ -1328,6 +1354,10 @@ std::vector<uint32_t> Parser::tokenize_for_inference(const Input& input, const s
 {
 	if (input.byte_pair_enabled)
 	{
+		if (prompt.find('\r') != std::string::npos)
+		{
+			return encode_byte_tokens(input, normalize_line_endings(prompt));
+		}
 		return encode_byte_tokens(input, prompt);
 	}
 	std::vector<uint32_t> tokens;
@@ -2403,6 +2433,97 @@ bool Parser::save_vocabulary(const std::filesystem::path& filepath, const Input&
 	return true;
 }
 
+static size_t utf8_sequence_length(const std::string& bytes, size_t offset)
+{
+	const size_t remaining = bytes.size() - offset;
+	const unsigned char lead = static_cast<unsigned char>(bytes[offset]);
+	if (lead < 0x80)
+	{
+		return 1;
+	}
+	if (lead >= 0xC2 && lead <= 0xDF && remaining >= 2)
+	{
+		const unsigned char second = static_cast<unsigned char>(bytes[offset + 1]);
+		if ((second & 0xC0) == 0x80)
+		{
+			return 2;
+		}
+	}
+	else if (lead >= 0xE0 && lead <= 0xEF && remaining >= 3)
+	{
+		const unsigned char second = static_cast<unsigned char>(bytes[offset + 1]);
+		const unsigned char third = static_cast<unsigned char>(bytes[offset + 2]);
+		const bool valid_second = (lead == 0xE0)   ? (second >= 0xA0 && second <= 0xBF)
+		                          : (lead == 0xED) ? (second >= 0x80 && second <= 0x9F)
+		                                           : ((second & 0xC0) == 0x80);
+		if (valid_second && (third & 0xC0) == 0x80)
+		{
+			return 3;
+		}
+	}
+	else if (lead >= 0xF0 && lead <= 0xF4 && remaining >= 4)
+	{
+		const unsigned char second = static_cast<unsigned char>(bytes[offset + 1]);
+		const unsigned char third = static_cast<unsigned char>(bytes[offset + 2]);
+		const unsigned char fourth = static_cast<unsigned char>(bytes[offset + 3]);
+		const bool valid_second = (lead == 0xF0)   ? (second >= 0x90 && second <= 0xBF)
+		                          : (lead == 0xF4) ? (second >= 0x80 && second <= 0x8F)
+		                                           : ((second & 0xC0) == 0x80);
+		if (valid_second && (third & 0xC0) == 0x80 && (fourth & 0xC0) == 0x80)
+		{
+			return 4;
+		}
+	}
+	return 0;
+}
+
+static void write_json_token(std::ostream& output, const std::string& raw_token)
+{
+	static constexpr char hex_digits[] = "0123456789abcdef";
+	for (size_t offset = 0; offset < raw_token.size();)
+	{
+		const unsigned char byte = static_cast<unsigned char>(raw_token[offset]);
+		if (byte < 0x80)
+		{
+			switch (byte)
+			{
+				case '"':  output << "\\\""; break;
+				case '\\': output << "\\\\"; break;
+				case '\b': output << "\\b";  break;
+				case '\f': output << "\\f";  break;
+				case '\n': output << "\\n";  break;
+				case '\r': output << "\\r";  break;
+				case '\t': output << "\\t";  break;
+				default:
+					if (byte < 0x20 || byte == 0x7F)
+					{
+						output << "\\u00" << hex_digits[(byte >> 4) & 0x0F]
+						       << hex_digits[byte & 0x0F];
+					}
+					else
+					{
+						output << static_cast<char>(byte);
+					}
+					break;
+			}
+			++offset;
+			continue;
+		}
+
+		const size_t sequence_length = utf8_sequence_length(raw_token, offset);
+		if (sequence_length > 0)
+		{
+			output.write(raw_token.data() + offset, static_cast<std::streamsize>(sequence_length));
+			offset += sequence_length;
+		}
+		else
+		{
+			output << "<0x" << hex_digits[(byte >> 4) & 0x0F] << hex_digits[byte & 0x0F] << '>';
+			++offset;
+		}
+	}
+}
+
 // Saves vocabulary as JSON for human inspection and forensic diagnostics.
 bool Parser::save_vocabulary_JSON(const std::filesystem::path& filepath,
                                   const std::filesystem::path& dir,
@@ -2429,7 +2550,7 @@ bool Parser::save_vocabulary_JSON(const std::filesystem::path& filepath,
 	// Temporary path <core_path>/JSON/vocab.json.tmp
 	const std::filesystem::path temp_path = full_path.string() + ".tmp";
 
-	std::ofstream out(temp_path);
+	std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
 	if (!out)
 	{
 		std::cerr << "[!] Write failure during vocabulary JSON.\n";
@@ -2455,30 +2576,7 @@ bool Parser::save_vocabulary_JSON(const std::filesystem::path& filepath,
 		first = false;
 
 		out << "  \"";
-		for (unsigned char ch : eachWord)
-		{
-			switch (ch)
-			{
-				case '"':  out << "\\\""; break;
-				case '\\': out << "\\\\"; break;
-				case '\b': out << "\\b";  break;
-				case '\f': out << "\\f";  break;
-				case '\n': out << "\\n";  break;
-				case '\r': out << "\\r";  break;
-				case '\t': out << "\\t";  break;
-				default:
-					if (ch < 0x20)
-					{
-						static constexpr char hex[] = "0123456789abcdef";
-						out << "\\u00" << hex[(ch >> 4) & 0x0F] << hex[ch & 0x0F];
-					}
-					else
-					{
-						out << static_cast<char>(ch);
-					}
-					break;
-			}
-		}
+		write_json_token(out, eachWord);
 		out << "\": " << eachId;
 	}
 	out << "\n}\n";

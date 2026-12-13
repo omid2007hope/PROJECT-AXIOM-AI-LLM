@@ -649,6 +649,23 @@ std::string DecompressDocument::decompress_text(const std::filesystem::path& fil
 		content.erase(0, 3);
 	}
 
+	// Normalize Windows CRLF and legacy CR line endings to canonical LF
+	if (content.find('\r') != std::string::npos) {
+		std::string normalized;
+		normalized.reserve(content.size());
+		for (size_t index = 0; index < content.size(); ++index) {
+			if (content[index] == '\r') {
+				if (index + 1 < content.size() && content[index + 1] == '\n') {
+					++index;
+				}
+				normalized.push_back('\n');
+			} else {
+				normalized.push_back(content[index]);
+			}
+		}
+		content.swap(normalized);
+	}
+
 	return content;
 }
 

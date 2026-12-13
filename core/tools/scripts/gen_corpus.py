@@ -128,6 +128,7 @@ DECOMPOSED_COPYRIGHT_PATTERN = re.compile(r"[cC]\u20dd")
 CALCULUS_FRACTION_L_PATTERN = re.compile(r"\bd([xyzuvwf])ld([xyzts])\b")
 EM_DASH_ARROW_PATTERN = re.compile(r"\s*(?:[\u2014\u2015]-*|-{2,})\s*>")
 DETACHED_ACUTE_PATTERN = re.compile(r"\u00b4([A-Za-z])")
+DETACHED_GRAVE_PATTERN = re.compile(r"(?<=[A-Za-z])\s+\u0060([AEIOUaeiou])(?![A-Za-z0-9_]*\u0060)")
 DETACHED_DIAERESIS_PATTERN = re.compile(r"\u00a8([A-Za-z])")
 DETACHED_RING_PATTERN = re.compile(r"\u02da([A-Za-z])")
 DETACHED_MACRON_PATTERN = re.compile(r"[\u00af\u203e]([A-Za-z\u0131])")
@@ -343,14 +344,25 @@ SOFT_SUFFIX_STARTS = (
 )
 
 ALWAYS_JOINED_STEMS = (
+    "anytime",
+    "carefree",
+    "daytime",
+    "dislike",
+    "inbound",
     "interface",
     "internal",
     "interpret",
     "interrupt",
     "interval",
+    "lifelike",
+    "lifetime",
+    "likely",
+    "meantime",
     "minimal",
     "minimum",
     "minimiz",
+    "nighttime",
+    "outbound",
     "outcome",
     "outline",
     "output",
@@ -360,9 +372,13 @@ ALWAYS_JOINED_STEMS = (
     "overlap",
     "overload",
     "overrid",
+    "oversized",
+    "overtime",
     "overview",
+    "pastime",
     "postfix",
     "precis",
+    "predefined",
     "predict",
     "prefer",
     "prepar",
@@ -370,6 +386,14 @@ ALWAYS_JOINED_STEMS = (
     "preserv",
     "prevent",
     "previous",
+    "rebound",
+    "redefined",
+    "sometime",
+    "unchecked",
+    "undefined",
+    "undersized",
+    "unlike",
+    "warlike",
 )
 
 COMPOUND_CONNECTOR_WORDS = {
@@ -401,20 +425,53 @@ COMPOUND_CONNECTOR_WORDS = {
 COMPOUND_TRAILER_WORDS = {
     "aware",
     "based",
+    "bound",
+    "checked",
     "declaration",
+    "defined",
     "delimited",
     "dependent",
     "expression",
     "free",
     "independent",
+    "library",
     "like",
     "only",
     "oriented",
+    "prone",
     "safe",
+    "sized",
     "specific",
     "statement",
     "statements",
     "style",
+    "time",
+}
+
+BOUND_LATIN_PREFIXES = {
+    "ab",
+    "ad",
+    "be",
+    "com",
+    "con",
+    "de",
+    "dis",
+    "em",
+    "en",
+    "ex",
+    "for",
+    "il",
+    "im",
+    "in",
+    "ir",
+    "mis",
+    "ob",
+    "per",
+    "pre",
+    "pro",
+    "re",
+    "sub",
+    "un",
 }
 
 PSEUDOCODE_SIGNATURE = re.compile(
@@ -430,6 +487,7 @@ KEEP_HYPHEN_PREFIXES = {
     "anti",
     "auto",
     "bi",
+    "built",
     "co",
     "cross",
     "e",
@@ -688,6 +746,10 @@ def normalize_unicode(text: str) -> str:
         text = DETACHED_ACUTE_PATTERN.sub(
             lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0301"), text
         )
+    if "\u0060" in text:
+        text = DETACHED_GRAVE_PATTERN.sub(
+            lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0300"), text
+        )
     if "\u00a8" in text:
         text = DETACHED_DIAERESIS_PATTERN.sub(
             lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0308"), text
@@ -801,6 +863,11 @@ def is_running_header(text: str) -> bool:
         or is_index_header(text)
     ):
         return True
+    compact_lower = " ".join(normalize_unicode(text).lower().split())
+    if len(compact_lower) <= 110 and re.search(
+        r"\spart\s+(?:\d+|[ivxlcdm]{1,6})$", compact_lower
+    ):
+        return True
     core = strip_margin_numbers(text)
     if not core or len(core) > 110:
         return False
@@ -858,6 +925,9 @@ def dehyphenate_join(previous: str, following: str) -> str:
         is_soft_suffix = right_lower.startswith(SOFT_SUFFIX_STARTS) or joined_stem.startswith(
             ALWAYS_JOINED_STEMS
         )
+        right_token = right.split()[0]
+        if "-" in right_token and len(prefix) >= 2 and not is_soft_suffix:
+            return left + right
         if internal_hyphens == 1:
             keep_chain = (
                 prefix in COMPOUND_CONNECTOR_WORDS
@@ -868,7 +938,13 @@ def dehyphenate_join(previous: str, following: str) -> str:
                 return left + right
             if right[0].islower() and len(prefix) >= 2:
                 return left[:-1] + right
-        if right[0].islower() and len(prefix) >= 2 and (
+        keep_compound_trailer = (
+            right_lower in COMPOUND_TRAILER_WORDS
+            and len(prefix) >= 3
+            and prefix not in BOUND_LATIN_PREFIXES
+            and not is_soft_suffix
+        )
+        if right[0].islower() and len(prefix) >= 2 and not keep_compound_trailer and (
             prefix not in KEEP_HYPHEN_PREFIXES or is_soft_suffix
         ):
             return left[:-1] + right
@@ -1166,7 +1242,10 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
         return False
     if prose_words >= 2 and code_part[-1] in ".?!":
         return False
+    if "?;" in code_part or re.search(r"[A-Za-z]\s+[A-Z][a-z]+;\s+[A-Z][a-z]+", code_part):
+        return False
 
+    code_probe = re.sub(r"\bC\+\+(?:\d{2}|0x)?", "Cpp", code_part)
     if prose_words <= 2:
         strong_tokens = (
             "::", "<<", ">>", "++", "--", "!=", "==", "<=", ">=",
@@ -1175,10 +1254,10 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
             "template<", "template <", "std::", "printf(", "fprintf(",
             "va_start(", "va_arg(", "va_end(", "cout ", "cerr ", "cuda",
         )
-        if any(tok in code_part for tok in strong_tokens):
-            if not re.match(r"^[A-Z][A-Za-z\s,]+\s*->\s*", code_part):
+        if any(tok in code_probe for tok in strong_tokens):
+            if not re.match(r"^[A-Z][A-Za-z\s,]+\s*->\s*", code_probe):
                 return True
-        if re.search(r"[a-z_][a-zA-Z0-9_]*->[a-zA-Z_]", code_part):
+        if re.search(r"[a-z_][a-zA-Z0-9_]*->[a-zA-Z_]", code_probe):
             return True
 
     has_syntax = any(c in code_part for c in "(){};=[]<>*&_:")
@@ -1203,8 +1282,11 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
                     continue
                 return True
 
-    if code_part.endswith(";") and prose_words <= 2 and len(code_part) >= 4 and has_syntax:
-        return True
+    if code_part.endswith(";") and prose_words <= 2 and len(code_part) >= 4:
+        inner_code = code_part[:-1]
+        has_inner_syntax = any(c in inner_code for c in "(){}=[]<>*&_:")
+        if has_inner_syntax or (prose_words == 0 and len(code_part.split()) <= 3):
+            return True
     if code_part.endswith("{") and prose_words <= 2 and has_syntax:
         return True
     if prose_words <= 1 and has_lparen and has_rparen and has_brace:
@@ -2663,6 +2745,7 @@ def extract_pdf_pymupdf(
                 has_contents_margin = False
                 has_index_margin = False
                 has_contents_heading = False
+                has_index_heading = False
                 for block in text_blocks:
                     _, by0, _, by1 = block["bbox"]
                     in_margin = (
@@ -2691,12 +2774,16 @@ def extract_pdf_pymupdf(
                                 has_index_margin = True
                         elif by0 <= 0.30 * page_h and is_contents_header(joined_pre):
                             has_contents_heading = True
+                        elif by0 <= 0.35 * page_h and is_index_header(joined_pre):
+                            has_index_heading = True
 
                 if total_pages >= 10:
                     if has_contents_margin:
                         continue
-                    if page_idx >= int(0.75 * total_pages) and has_index_margin:
-                        continue
+                    if page_idx >= int(0.75 * total_pages) and (
+                        has_index_margin or has_index_heading
+                    ):
+                        break
                     if toc_leader_lines >= 8 or (
                         toc_leader_lines >= 4
                         and (
@@ -3014,9 +3101,10 @@ def extract_pdf_pymupdf(
                     looks_like_c_code_heading = any(
                         tok in heading_text for tok in (";", "{", "}", "::", "==", "!=", "()")
                     ) or heading_text.startswith(("#include", "#define", "void ", "int ", "return "))
+                    max_heading_lines = 4 if dominant_size >= body_size * 1.65 else 2
                     is_heading = (
                         starts_valid_heading
-                        and len(line_records) <= 2
+                        and len(line_records) <= max_heading_lines
                         and len(heading_text) <= 140
                         and not CAPTION_PATTERN.match(heading_text)
                         and not LIST_ITEM_PATTERN.match(heading_text)
@@ -3938,6 +4026,17 @@ def normalize_heading_blocks(blocks: List[Tuple[str, str]]) -> List[Tuple[str, s
                 merged.append(("heading", f"# Chapter {num_match.group(2)}: {title_match.group(2)}"))
                 idx += 2
                 continue
+            if (
+                idx < 4
+                and cur.startswith("# ")
+                and nxt.startswith("# ")
+                and not CHAPTER_HEADING_PATTERN.match(cur)
+                and not CHAPTER_HEADING_PATTERN.match(nxt)
+                and len(cur) + len(nxt) <= 120
+            ):
+                merged.append(("heading", f"{cur} {nxt[2:].strip()}"))
+                idx += 2
+                continue
         merged.append((kind, text))
         idx += 1
 
@@ -4390,7 +4489,7 @@ def write_markdown_outputs(
     )
 
     md_path = ((output_base / stem) if flat else (text_dir / stem)).with_suffix(".md")
-    md_path.write_text(prefix + body + "\n", encoding="utf-8")
+    md_path.write_text(prefix + body + "\n", encoding="utf-8", newline="\n")
 
     symbol_words = 0
     if symbols_view:
@@ -4413,7 +4512,7 @@ def write_markdown_outputs(
                 + "\n\n".join(symbol_entries)
                 + "\n"
             )
-            sym_path.write_text(sym_content, encoding="utf-8")
+            sym_path.write_text(sym_content, encoding="utf-8", newline="\n")
 
     return word_count, symbol_words
 
