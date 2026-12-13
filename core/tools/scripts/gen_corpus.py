@@ -29,6 +29,10 @@ Or in --flat mode:
 Only .md and .png output formats are ever written.
 """
 
+"""
+python core/tools/scripts/gen_corpus.py --input-dir core/pdfs --output-dir core/pdfs --no-images --strip-exercises
+"""
+
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
