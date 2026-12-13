@@ -105,6 +105,8 @@ LIGATURE_MAP = {
     "\u2044": "/",  # fraction slash
     "\u2217": "*",  # asterisk operator
     "\u223c": "~",  # tilde operator
+    "\u02dc": "~",  # small tilde
+    "\u02c6": "^",  # modifier circumflex
     "\u00b5": "\u03bc",  # micro sign -> Greek mu
     "\u03f5": "\u03b5",  # lunate epsilon -> Greek epsilon
     "\u01eb": "\u03b5",  # o-ogonek PDF epsilon -> Greek epsilon
@@ -187,7 +189,13 @@ WATERMARK_PATTERN = re.compile(
 )
 PURE_JUNK_RUN_PATTERN = re.compile(r"^\s*([A-Za-z.=~*#•·\-])\1{5,}\s*$")
 REPEATED_LETTER_NOISE_PATTERN = re.compile(r"\b([A-Za-z])\1{4,}\b")
-LIST_ITEM_PATTERN = re.compile(r"^\s*(?:[-*•●▪◦]|\d+[.)]|\([a-zA-Z0-9]{1,3}\))\s+")
+LIST_ITEM_PATTERN = re.compile(
+    r"^\s*(?:[-*•●▪◦]|\d{1,3}[.)]|\([a-zA-Z0-9]{1,3}\)|\[\d{1,3}\])\s+"
+)
+STANDALONE_MARKER_PATTERN = re.compile(
+    r"^\s*(?:[•●▪◦]|\d{1,3}[.)]|\([a-zA-Z0-9]{1,3}\)|\[\d{1,3}\])\s*$"
+)
+INLINE_BULLET_PATTERN = re.compile(r"\s+\u2022\s+")
 CAPTION_PATTERN = re.compile(
     r"^(?:Figure|Fig\.?|Diagram|Chart|Scheme|Plate|Table|Listing)\s*(?:[A-Za-z]\.)?\d+[\.:a-zA-Z0-9\-]*",
     re.IGNORECASE,
@@ -249,7 +257,7 @@ URL_TOKEN_PATTERN = re.compile(
 CONTAINS_URL_PATTERN = re.compile(r"https?://|www\.", re.IGNORECASE)
 ANGLE_TEMPLATE_PATTERN = re.compile(r"<[A-Za-z_][A-Za-z0-9_./:]*>")
 GLOSSARY_DEFINITION_PATTERN = re.compile(
-    r"^[A-Za-z][A-Za-z0-9\s()\-/']{1,55}:\s+[a-z]"
+    r"^[A-Za-z][A-Za-z0-9\s()\-/']{1,55}:\s+[a-z][^{};=<>]*$"
 )
 FIELD_SPEC_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]*\s+-\s+\S")
 PROSE_COLON_SPACE_PATTERN = re.compile(
@@ -317,6 +325,10 @@ SOFT_SUFFIX_STARTS = (
     "est",
     "er",
     "ed",
+    "ence",
+    "ency",
+    "ent",
+    "ented",
     "ing",
     "ies",
     "ied",
@@ -329,6 +341,81 @@ SOFT_SUFFIX_STARTS = (
     "ment",
     "ness",
 )
+
+ALWAYS_JOINED_STEMS = (
+    "interface",
+    "internal",
+    "interpret",
+    "interrupt",
+    "interval",
+    "minimal",
+    "minimum",
+    "minimiz",
+    "outcome",
+    "outline",
+    "output",
+    "outside",
+    "overflow",
+    "overhead",
+    "overlap",
+    "overload",
+    "overrid",
+    "overview",
+    "postfix",
+    "precis",
+    "predict",
+    "prefer",
+    "prepar",
+    "present",
+    "preserv",
+    "prevent",
+    "previous",
+)
+
+COMPOUND_CONNECTOR_WORDS = {
+    "a",
+    "an",
+    "and",
+    "as",
+    "at",
+    "beyond",
+    "by",
+    "const",
+    "for",
+    "from",
+    "in",
+    "init",
+    "of",
+    "on",
+    "or",
+    "past",
+    "per",
+    "such",
+    "the",
+    "to",
+    "via",
+    "vs",
+    "with",
+}
+
+COMPOUND_TRAILER_WORDS = {
+    "aware",
+    "based",
+    "declaration",
+    "delimited",
+    "dependent",
+    "expression",
+    "free",
+    "independent",
+    "like",
+    "only",
+    "oriented",
+    "safe",
+    "specific",
+    "statement",
+    "statements",
+    "style",
+}
 
 PSEUDOCODE_SIGNATURE = re.compile(
     r"^[A-Z][A-Za-z0-9_]*\s*\([^)]{0,120}\)\s*:\s*$"
@@ -367,7 +454,6 @@ KEEP_HYPHEN_PREFIXES = {
     "over",
     "post",
     "pre",
-    "pro",
     "pseudo",
     "quasi",
     "re",
@@ -517,6 +603,7 @@ class PageItem:
     content: str
     raw_lines: List[str] = field(default_factory=list)
     is_bold_block: bool = False
+    positioned_lines: List[Optional[Tuple[float, str]]] = field(default_factory=list)
 
 
 @dataclass
@@ -760,13 +847,27 @@ def dehyphenate_join(previous: str, following: str) -> str:
         last_token = left.split()[-1]
         if URL_TOKEN_PATTERN.match(last_token):
             return left + right
-        if last_token.count("-") >= 2 and (right[0].islower() or right[0].isupper()):
+        internal_hyphens = last_token[:-1].count("-")
+        if internal_hyphens >= 2 and (right[0].islower() or right[0].isupper()):
             return left + right
         match = re.search(r"([A-Za-z]+)-$", left)
         prefix = match.group(1).lower() if match else ""
         right_word = re.match(r"[A-Za-z]+", right)
         right_lower = right_word.group(0).lower() if right_word else ""
-        is_soft_suffix = right_lower.startswith(SOFT_SUFFIX_STARTS)
+        joined_stem = prefix + right_lower
+        is_soft_suffix = right_lower.startswith(SOFT_SUFFIX_STARTS) or joined_stem.startswith(
+            ALWAYS_JOINED_STEMS
+        )
+        if internal_hyphens == 1:
+            keep_chain = (
+                prefix in COMPOUND_CONNECTOR_WORDS
+                or right_lower in COMPOUND_TRAILER_WORDS
+                or (prefix in KEEP_HYPHEN_PREFIXES and not is_soft_suffix)
+            )
+            if keep_chain and (right[0].islower() or right[0].isupper()):
+                return left + right
+            if right[0].islower() and len(prefix) >= 2:
+                return left[:-1] + right
         if right[0].islower() and len(prefix) >= 2 and (
             prefix not in KEEP_HYPHEN_PREFIXES or is_soft_suffix
         ):
@@ -915,17 +1016,28 @@ def is_diagram_noise(text: str) -> bool:
 
 
 def count_prose_words(text: str) -> int:
-    """Counts common English function words outside string literals and C-style comments."""
+    """Counts common English function words outside string literals, comments, and member expressions."""
     stripped = re.sub(r"//.*$", "", text)
     stripped = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', " ", stripped)
     count = 0
-    for m in re.finditer(r"(?<![A-Za-z0-9_])([A-Za-z]+)(?![A-Za-z0-9_])", stripped):
-        word = m.group(1).lower()
+    length = len(stripped)
+    for match in re.finditer(r"(?<![A-Za-z0-9_])([A-Za-z]+)(?![A-Za-z0-9_])", stripped):
+        word = match.group(1).lower()
         if word in PROSE_STOPWORDS:
+            start_index = match.start()
+            end_index = match.end()
+            if start_index > 0 and stripped[start_index - 1] == ".":
+                continue
+            if start_index >= 2 and stripped[start_index - 2 : start_index] in ("->", "::"):
+                continue
+            if end_index < length and stripped[end_index] in ("(", "[", "{"):
+                continue
+            if end_index + 1 < length and stripped[end_index : end_index + 2] in ("->", "::"):
+                continue
             if (
-                word == "this"
-                and m.end() < len(stripped)
-                and stripped[m.end() : m.end() + 2] in ("->", ".")
+                end_index + 1 < length
+                and stripped[end_index] == "."
+                and (stripped[end_index + 1].isalpha() or stripped[end_index + 1] == "_")
             ):
                 continue
             count += 1
@@ -1099,6 +1211,51 @@ def is_code_line(line: str, in_code_context: bool = False) -> bool:
         return True
     if code_part.startswith("}") and prose_words <= 1:
         return True
+    if prose_words <= 1 and re.match(r"^:\s*[A-Za-z_][A-Za-z0-9_:<>]*\s*[({]", code_part):
+        return True
+    if (
+        prose_words == 0
+        and "{" in code_part
+        and "}" not in code_part
+        and code_part.endswith((",", "{"))
+        and re.match(r"^[A-Za-z_][A-Za-z0-9_:<>*&]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\{", code_part)
+    ):
+        return True
+    if (
+        prose_words == 0
+        and has_lparen
+        and has_rparen
+        and not code_part.endswith((".", "?", "!", ":"))
+    ):
+        header_match = re.match(
+            r"^(?:(?:inline|static|virtual|explicit|constexpr|const|unsigned|signed|typename)\s+)*"
+            r"([A-Za-z_][A-Za-z0-9_:<>]*[\s*&]+)"
+            r"([A-Za-z_~][A-Za-z0-9_:<>~+\-*/%=!&|^\[\]]*)"
+            r"\(([^;()]*)\)\s*(?:const|noexcept|override|final)?$",
+            code_part,
+        )
+        if header_match:
+            return_prefix = header_match.group(1)
+            parameter_list = header_match.group(3).strip()
+            has_type_cue = (
+                any(ch in return_prefix for ch in "*&<>:")
+                or not parameter_list
+                or any(ch in parameter_list for ch in "*&,<>:=")
+                or bool(
+                    re.search(
+                        r"\b(?:int|char|bool|double|float|long|short|void|const|auto|size_t|string|istream|ostream)\b",
+                        parameter_list,
+                    )
+                )
+                or bool(
+                    re.match(
+                        r"^[A-Za-z_][A-Za-z0-9_:<>]*[\s*&]+[A-Za-z_][A-Za-z0-9_]*$",
+                        parameter_list,
+                    )
+                )
+            )
+            if has_type_cue:
+                return True
 
     return False
 
@@ -1134,6 +1291,45 @@ def is_math_display(text: str) -> bool:
         return False
     alpha_count = sum(1 for ch in probe if ch.isalpha())
     return (math_hits / max(alpha_count, 1)) >= 0.18
+
+
+def format_positioned_code(
+    entries: Sequence[Optional[Tuple[float, str]]], body_size: float
+) -> str:
+    """Reconstructs clean 4-space block indentation from PDF line x-coordinates."""
+    valid_entries = [entry for entry in entries if entry is not None]
+    if not valid_entries:
+        return "```\n```"
+
+    non_comment = [x_value for x_value, text in valid_entries if not text.startswith("//")]
+    base_x = min(non_comment) if non_comment else min(x_value for x_value, _ in valid_entries)
+    positive_deltas = sorted(
+        x_value - base_x
+        for x_value, text in valid_entries
+        if not text.startswith("//") and 4.0 <= (x_value - base_x) <= 42.0
+    )
+    if positive_deltas:
+        smallest_delta = positive_deltas[0]
+        first_tier = [delta for delta in positive_deltas if delta <= smallest_delta * 1.45]
+        indent_step = statistics.median(first_tier)
+    else:
+        indent_step = max(body_size * 1.4, 12.0)
+
+    formatted_lines: List[str] = []
+    previous_level = 0
+    for entry in entries:
+        if entry is None:
+            formatted_lines.append("")
+            continue
+        x_value, text = entry
+        raw_level = int(round((x_value - base_x) / indent_step))
+        if text.startswith("//") and raw_level > previous_level + 1:
+            level = previous_level
+        else:
+            level = max(0, min(6, raw_level))
+            previous_level = level
+        formatted_lines.append(("    " * level) + text)
+    return "```\n" + "\n".join(formatted_lines) + "\n```"
 
 
 def merge_code_blocks(previous: str, following: str, blank_gap: bool = False) -> str:
@@ -1308,7 +1504,7 @@ def extract_table_rows_clean(
                 pad_x = min(0.5, (cx1 - cx0) * 0.05)
                 pad_y = min(0.5, (cy1 - cy0) * 0.05)
                 clip = pdf_engine.Rect(cx0 + pad_x, cy0 + pad_y, cx1 - pad_x, cy1 - pad_y)
-                cdict = page.get_text("dict", clip=clip, flags=dict_flags)
+                cdict = populate_rawdict_text(page.get_text("rawdict", clip=clip, flags=dict_flags))
                 cell_lines: List[Tuple[float, float, str]] = []
                 for blk in cdict.get("blocks", []):
                     if blk.get("type") != 0:
@@ -1491,7 +1687,9 @@ def extract_grid_tables(
                     continue
                 try:
                     clip = pdf_engine.Rect(cx0 + 0.5, ry0 + 0.5, cx1 - 0.5, ry1 - 0.5)
-                    cdict = page.get_text("dict", clip=clip, flags=dict_flags)
+                    cdict = populate_rawdict_text(
+                        page.get_text("rawdict", clip=clip, flags=dict_flags)
+                    )
                     parts: List[str] = []
                     for blk in cdict.get("blocks", []):
                         if blk.get("type") != 0:
@@ -1954,6 +2152,69 @@ def build_pseudocode_item(
     )
 
 
+def extract_span_text(span: dict, next_span: Optional[dict] = None) -> str:
+    """Extracts span text while dropping troff/PostScript backspaced micro-kerning spaces."""
+    characters = span.get("chars")
+    if not characters:
+        return str(span.get("text", ""))
+
+    font_size = max(float(span.get("size", 10.0)), 1.0)
+    total = len(characters)
+    kept: List[str] = []
+    for index, current in enumerate(characters):
+        glyph = str(current.get("c", ""))
+        if glyph == " " and index > 0:
+            previous = characters[index - 1]
+            previous_glyph = str(previous.get("c", ""))
+            if not previous_glyph.isspace():
+                following: Optional[dict] = None
+                if index + 1 < total:
+                    following = characters[index + 1]
+                elif next_span is not None:
+                    next_characters = next_span.get("chars")
+                    if next_characters:
+                        following = next_characters[0]
+                if following is not None:
+                    following_glyph = str(following.get("c", ""))
+                    if following_glyph and not following_glyph.isspace():
+                        previous_right = float(previous["bbox"][2])
+                        space_right = float(current["bbox"][2])
+                        following_left = float(following["bbox"][0])
+                        if (
+                            following_left < space_right - 0.16 * font_size
+                            and (following_left - previous_right) < 0.08 * font_size
+                        ):
+                            continue
+        kept.append(glyph)
+    return "".join(kept)
+
+
+def populate_rawdict_text(page_dictionary: dict) -> dict:
+    """Converts rawdict character arrays into de-kerned span text strings and releases char dicts."""
+    for block in page_dictionary.get("blocks", []):
+        if block.get("type") != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = line.get("spans", [])
+            span_count = len(spans)
+            resolved: List[str] = []
+            for index, span in enumerate(spans):
+                if "chars" not in span:
+                    resolved.append(str(span.get("text", "")))
+                    continue
+                next_span: Optional[dict] = None
+                for lookahead in range(index + 1, span_count):
+                    candidate = spans[lookahead]
+                    if not is_diagram_font(str(candidate.get("font", ""))):
+                        next_span = candidate
+                        break
+                resolved.append(extract_span_text(span, next_span))
+            for span, text_value in zip(spans, resolved):
+                span["text"] = text_value
+                span.pop("chars", None)
+    return page_dictionary
+
+
 def join_line_spans(
     spans: Sequence[dict], body_size: float
 ) -> Tuple[str, float, bool, bool, bool]:
@@ -2140,11 +2401,97 @@ def clean_prose_line(line: str) -> str:
     if not fixed_tokens:
         return ""
     result = " ".join(fixed_tokens)
-    if result.startswith("\u2022 "):
+    if result.startswith(("\u2022 ", "\u25cf ", "\u25aa ")):
         return "- " + result[2:]
     if result.startswith("\u25e6 "):
         return "  - " + result[2:]
     return result
+
+
+def split_inline_bullets(text: str) -> List[str]:
+    """Splits inline '•' bullet runs onto separate '- ' Markdown list items."""
+    if "\u2022" not in text:
+        return [text]
+    stripped = text.strip()
+    if stripped.startswith("\u2022 "):
+        stripped = "- " + stripped[2:].strip()
+    if "\u2022" not in stripped:
+        return [stripped]
+
+    parts = INLINE_BULLET_PATTERN.split(stripped)
+    if len(parts) <= 1:
+        return [stripped]
+
+    lead = parts[0].strip()
+    should_split = (
+        len(parts) >= 3
+        or lead.startswith("- ")
+        or lead.endswith((":", "?", "."))
+        or bool(parts[1].strip() and parts[1].strip()[0].isupper())
+    )
+    if not should_split:
+        return [stripped]
+
+    items: List[str] = []
+    if lead and lead != "\u2022":
+        items.append(lead)
+    for segment in parts[1:]:
+        cleaned_segment = segment.strip()
+        if cleaned_segment:
+            items.append(f"- {cleaned_segment}")
+    return items or [stripped]
+
+
+def merge_row_records(
+    records: Sequence[Tuple[Tuple[float, float, float, float], str, float, bool, bool, bool]],
+) -> List[Tuple[Tuple[float, float, float, float], str, float, bool, bool, bool]]:
+    """Merges horizontal fragments sharing the same visual baseline (markers, trailing comments)."""
+    merged: List[Tuple[Tuple[float, float, float, float], str, float, bool, bool, bool]] = []
+    for box, text_line, average_size, is_mono, is_bold, starts_bold_term in records:
+        if merged:
+            prev_box, prev_line, prev_size, prev_mono, prev_bold, prev_term = merged[-1]
+            vertical_delta = abs(box[1] - prev_box[1])
+            row_tolerance = max(2.5, 0.28 * min(prev_size, average_size))
+            horizontal_gap = box[0] - prev_box[2]
+            left_trimmed = prev_line.strip()
+            right_trimmed = text_line.strip()
+            is_trailing_comment = right_trimmed.startswith(("//", "/*"))
+            can_join_row = (
+                vertical_delta <= row_tolerance
+                and horizontal_gap >= -2.0
+                and (
+                    (STANDALONE_MARKER_PATTERN.match(left_trimmed) and horizontal_gap <= 36.0)
+                    or (is_trailing_comment and horizontal_gap <= 240.0)
+                    or horizontal_gap <= 18.0
+                )
+            )
+            if can_join_row:
+                combined_box = (
+                    min(prev_box[0], box[0]),
+                    min(prev_box[1], box[1]),
+                    max(prev_box[2], box[2]),
+                    max(prev_box[3], box[3]),
+                )
+                combined_line = f"{prev_line.rstrip()} {text_line.lstrip()}"
+                left_weight = max(len(left_trimmed), 1)
+                right_weight = max(len(right_trimmed), 1)
+                combined_size = (
+                    prev_size * left_weight + average_size * right_weight
+                ) / float(left_weight + right_weight)
+                combined_mono = (
+                    prev_mono if is_trailing_comment else (prev_mono and is_mono)
+                )
+                merged[-1] = (
+                    combined_box,
+                    combined_line,
+                    combined_size,
+                    combined_mono,
+                    prev_bold and is_bold,
+                    prev_term,
+                )
+                continue
+        merged.append((box, text_line, average_size, is_mono, is_bold, starts_bold_term))
+    return merged
 
 
 # =========================================================================
@@ -2178,6 +2525,8 @@ def extract_pdf_pymupdf(
     chrome_counts: Counter = Counter()
     byline_counts: Counter = Counter()
     xref_page_map: Dict[int, Set[int]] = defaultdict(set)
+    even_margins: List[float] = []
+    odd_margins: List[float] = []
     total_corrupt = 0
     total_raw = 0
     scanned_pages = 0
@@ -2187,15 +2536,23 @@ def extract_pdf_pymupdf(
         for page_idx in range(total_pages):
             try:
                 page = doc[page_idx]
+                page_w = max(float(page.rect.width), 1.0)
                 page_h = max(float(page.rect.height), 1.0)
                 pdict = page.get_text("dict", flags=dict_flags)
 
                 page_seen_chrome: Set[Tuple[str, str]] = set()
                 page_seen_bylines: Set[str] = set()
+                wide_lefts: List[float] = []
                 for block in pdict.get("blocks", []):
                     if block.get("type") != 0:
                         continue
-                    _, by0, _, by1 = block["bbox"]
+                    bx0, by0, bx1, by1 = block["bbox"]
+                    if (
+                        (bx1 - bx0) >= 0.50 * page_w
+                        and by0 > 0.10 * page_h
+                        and by1 < 0.90 * page_h
+                    ):
+                        wide_lefts.append(float(bx0))
                     block_texts: List[str] = []
                     for line in block.get("lines", []):
                         for span in line.get("spans", []):
@@ -2231,6 +2588,11 @@ def extract_pdf_pymupdf(
                         chrome_counts[key] += 1
                 for bl in page_seen_bylines:
                     byline_counts[bl] += 1
+                if wide_lefts:
+                    if page_idx % 2 == 0:
+                        even_margins.append(min(wide_lefts))
+                    else:
+                        odd_margins.append(min(wide_lefts))
 
                 if extract_images:
                     for img_info in page.get_images(full=True):
@@ -2259,6 +2621,11 @@ def extract_pdf_pymupdf(
         }
 
         all_blocks: List[Tuple[str, str]] = []
+        active_code_entries: List[Optional[Tuple[float, str]]] = []
+        all_margins = even_margins + odd_margins
+        default_margin_x = statistics.median(all_margins) if all_margins else 0.0
+        even_margin_x = statistics.median(even_margins) if even_margins else default_margin_x
+        odd_margin_x = statistics.median(odd_margins) if odd_margins else default_margin_x
         pending_footnotes: List[str] = []
         saved_images: List[Path] = []
         image_count = 0
@@ -2283,7 +2650,8 @@ def extract_pdf_pymupdf(
                 page = doc[page_idx]
                 page_w = max(float(page.rect.width), 1.0)
                 page_h = max(float(page.rect.height), 1.0)
-                pdict = page.get_text("dict", flags=dict_flags)
+                page_margin_x = even_margin_x if (page_idx % 2 == 0) else odd_margin_x
+                pdict = populate_rawdict_text(page.get_text("rawdict", flags=dict_flags))
                 text_blocks = [b for b in pdict.get("blocks", []) if b.get("type") == 0]
                 try:
                     drawings = page.get_drawings()
@@ -2553,6 +2921,7 @@ def extract_pdf_pymupdf(
 
                     if not line_records:
                         continue
+                    line_records = merge_row_records(line_records)
 
                     clean_joined = "\n".join(rec[1].strip() for rec in line_records)
                     page_text_chars += len(clean_joined)
@@ -2611,7 +2980,12 @@ def extract_pdf_pymupdf(
 
                     # 2a. Monospace blocks are always code (unless diagram label dump)
                     if mono_line_ratio >= 0.75:
-                        code_lines = [rec[1].rstrip() for rec in line_records if rec[1].strip()]
+                        positioned_entries: List[Optional[Tuple[float, str]]] = [
+                            (float(rec[0][0]) - page_margin_x, rec[1].strip())
+                            for rec in line_records
+                            if rec[1].strip()
+                        ]
+                        code_lines = [entry[1] for entry in positioned_entries if entry is not None]
                         joined_code = " ".join(code_lines)
                         if code_lines and not is_diagram_noise(joined_code):
                             code_bboxes.append(bbox)
@@ -2619,8 +2993,9 @@ def extract_pdf_pymupdf(
                                 PageItem(
                                     bbox=bbox,
                                     kind="code",
-                                    content="```\n" + "\n".join(code_lines) + "\n```",
+                                    content=format_positioned_code(positioned_entries, body_size),
                                     raw_lines=code_lines,
+                                    positioned_lines=positioned_entries,
                                 )
                             )
                             in_sql_stream = any(
@@ -2684,16 +3059,17 @@ def extract_pdf_pymupdf(
                     # 2c. Per-line code/SQL/pseudocode classification with rolling context
                     line_is_code: List[bool] = []
                     line_is_pseudo: List[bool] = []
+                    real_code_flags: List[bool] = []
                     local_sql_ctx = in_sql_stream
                     local_pseudo_ctx = in_pseudo_stream
                     for rec in line_records:
                         l_trimmed = rec[1].strip()
                         is_pseudo = is_pseudocode_line(l_trimmed, in_pseudo_context=local_pseudo_ctx)
-                        flagged = (
-                            rec[3]
-                            or is_code_line(l_trimmed, in_code_context=local_sql_ctx)
-                            or is_pseudo
+                        is_direct_code = rec[3] or is_code_line(
+                            l_trimmed, in_code_context=local_sql_ctx
                         )
+                        flagged = is_direct_code or is_pseudo
+                        real_code_flags.append(is_direct_code)
                         line_is_code.append(flagged)
                         line_is_pseudo.append(is_pseudo)
                         if is_sql_line(l_trimmed, in_sql_context=local_sql_ctx):
@@ -2711,6 +3087,7 @@ def extract_pdf_pymupdf(
                     if (
                         len(line_records) == 1
                         and pseudo_line_count == 1
+                        and not real_code_flags[0]
                         and not in_pseudo_stream
                         and not PSEUDOCODE_SIGNATURE.match(line_records[0][1].strip())
                         and "\u2190" not in line_records[0][1]
@@ -2729,29 +3106,41 @@ def extract_pdf_pymupdf(
                         min_lx = min(rec[0][0] for rec in line_records)
                         indent_unit = max(body_size * 0.85, 8.0)
                         code_lines: List[str] = []
+                        positioned_entries = []
+                        is_pure_pseudo = pseudo_line_count > 0 and not any(real_code_flags)
                         for rec in line_records:
                             txt_c = rec[1].rstrip()
                             if not txt_c.strip():
                                 continue
-                            if pseudo_line_count > 0:
+                            if is_pure_pseudo:
                                 lvl = max(0, min(8, int(round((rec[0][0] - min_lx) / indent_unit))))
                                 code_lines.append(("  " * lvl) + txt_c.strip())
                             else:
-                                code_lines.append(txt_c)
+                                stripped_code = txt_c.strip()
+                                code_lines.append(stripped_code)
+                                positioned_entries.append(
+                                    (float(rec[0][0]) - page_margin_x, stripped_code)
+                                )
                         if code_lines:
                             code_bboxes.append(bbox)
+                            rendered_code = (
+                                ("```\n" + "\n".join(code_lines) + "\n```")
+                                if is_pure_pseudo
+                                else format_positioned_code(positioned_entries, body_size)
+                            )
                             page_items.append(
                                 PageItem(
                                     bbox=bbox,
                                     kind="code",
-                                    content="```\n" + "\n".join(code_lines) + "\n```",
+                                    content=rendered_code,
                                     raw_lines=code_lines,
+                                    positioned_lines=positioned_entries,
                                 )
                             )
                             in_sql_stream = any(
                                 is_sql_line(cl, in_sql_context=True) for cl in code_lines
                             )
-                            in_pseudo_stream = pseudo_line_count > 0
+                            in_pseudo_stream = is_pure_pseudo
                         continue
 
                     # 2d. Reconstruct prose paragraphs (splitting any embedded SQL/code lines cleanly)
@@ -2759,6 +3148,7 @@ def extract_pdf_pymupdf(
                     paragraphs: List[Tuple[str, str, Tuple[float, float, float, float]]] = []
                     current_para = ""
                     para_bbox: Optional[Tuple[float, float, float, float]] = None
+                    paragraph_start_x = 0.0
                     current_code: List[str] = []
                     cur_code_bbox: Optional[Tuple[float, float, float, float]] = None
                     prev_bbox: Optional[Tuple[float, float, float, float]] = None
@@ -2766,11 +3156,14 @@ def extract_pdf_pymupdf(
                     in_key_terms_block = line_records[0][1].strip().startswith("Key Terms")
 
                     def flush_cur_para() -> None:
-                        nonlocal current_para, para_bbox
+                        nonlocal current_para, para_bbox, paragraph_start_x
                         if current_para and para_bbox is not None and not is_diagram_noise(current_para):
-                            paragraphs.append(("prose", current_para, para_bbox))
+                            for piece in split_inline_bullets(current_para):
+                                if piece and not is_diagram_noise(piece):
+                                    paragraphs.append(("prose", piece, para_bbox))
                         current_para = ""
                         para_bbox = None
+                        paragraph_start_x = 0.0
 
                     def flush_cur_code() -> None:
                         nonlocal current_code, cur_code_bbox
@@ -2842,12 +3235,26 @@ def extract_pdf_pymupdf(
                         if prev_bbox is not None and current_para and para_bbox is not None:
                             v_gap = lbbox[1] - prev_bbox[3]
                             indent_shift = lbbox[0] - prev_bbox[0]
+                            current_is_list = bool(LIST_ITEM_PATTERN.match(current_para))
+                            list_outdent = (
+                                current_is_list
+                                and lbbox[0] < paragraph_start_x - 6.0
+                                and cleaned[0].isupper()
+                            )
+                            hanging_reset = (
+                                not current_is_list
+                                and prev_bbox[0] > paragraph_start_x + 10.0
+                                and indent_shift < -10.0
+                                and abs(lbbox[0] - paragraph_start_x) <= 4.0
+                            )
                             same_row_split = abs(lbbox[1] - prev_bbox[1]) < 0.5 * prev_height and (
                                 lbbox[0] - prev_bbox[2] > 18.0
                             )
                             is_para_break = (
                                 starts_list
                                 or starts_glossary
+                                or list_outdent
+                                or hanging_reset
                                 or same_row_split
                                 or v_gap > 1.3 * prev_height
                                 or (
@@ -2859,6 +3266,7 @@ def extract_pdf_pymupdf(
                                 flush_cur_para()
                                 current_para = cleaned
                                 para_bbox = lbbox
+                                paragraph_start_x = lbbox[0]
                             else:
                                 current_para = dehyphenate_join(current_para, cleaned)
                                 para_bbox = (
@@ -2870,6 +3278,7 @@ def extract_pdf_pymupdf(
                         else:
                             current_para = cleaned
                             para_bbox = lbbox
+                            paragraph_start_x = lbbox[0]
                         prev_bbox = lbbox
                         prev_height = line_h
                         if count_prose_words(cleaned) >= 2:
@@ -3036,8 +3445,6 @@ def extract_pdf_pymupdf(
                 ordered_items = sort_reading_order(page_items, page_w)
                 for idx_item, item in enumerate(ordered_items):
                     if item.kind == "code" and all_blocks and all_blocks[-1][0] == "code":
-                        if idx_item == 0:
-                            flush_pending_footnotes()
                         # Keep side-by-side framed pseudocode boxes as distinct fenced blocks
                         same_box_merge = not any(
                             rectangle_overlap_ratio(item.bbox, pb) >= 0.55 for pb in pseudo_bboxes
@@ -3046,10 +3453,20 @@ def extract_pdf_pymupdf(
                             blank_gap = (last_code_page == page_idx) and (
                                 (item.bbox[1] - last_code_y1) > body_size * 1.35
                             )
-                            all_blocks[-1] = (
-                                "code",
-                                merge_code_blocks(all_blocks[-1][1], item.content, blank_gap),
-                            )
+                            if active_code_entries and item.positioned_lines:
+                                if blank_gap:
+                                    active_code_entries.append(None)
+                                active_code_entries.extend(item.positioned_lines)
+                                all_blocks[-1] = (
+                                    "code",
+                                    format_positioned_code(active_code_entries, body_size),
+                                )
+                            else:
+                                active_code_entries = []
+                                all_blocks[-1] = (
+                                    "code",
+                                    merge_code_blocks(all_blocks[-1][1], item.content, blank_gap),
+                                )
                             last_code_y1 = item.bbox[3]
                             last_code_page = page_idx
                             continue
@@ -3068,11 +3485,22 @@ def extract_pdf_pymupdf(
                             if (last_prose_page == page_idx and last_prose_bbox is not None)
                             else None
                         )
+                        prev_is_list = bool(LIST_ITEM_PATTERN.match(all_blocks[-1][1]))
+                        cross_block_outdent = (
+                            prev_is_list
+                            and last_prose_bbox is not None
+                            and item.bbox[0] < last_prose_bbox[0] - 6.0
+                            and bool(item.content)
+                            and item.content[0].isupper()
+                        )
                         is_para_gap = same_page_gap is not None and same_page_gap > body_size * 0.75
-                        if should_merge_prose_blocks(all_blocks[-1][1], item.content):
+                        if not cross_block_outdent and should_merge_prose_blocks(
+                            all_blocks[-1][1], item.content
+                        ):
                             can_merge_prose = True
                         elif (
-                            not is_para_gap
+                            not cross_block_outdent
+                            and not is_para_gap
                             and same_page_gap is not None
                             and -2.0 <= same_page_gap <= body_size * 0.65
                             and last_prose_bbox is not None
@@ -3091,22 +3519,26 @@ def extract_pdf_pymupdf(
                         last_prose_bbox = item.bbox
                         last_prose_page = page_idx
                         last_prose_bold = False
-                        if idx_item == 0:
+                        if pending_footnotes:
                             flush_pending_footnotes()
+                            active_code_entries = []
                     else:
-                        if idx_item == 0:
+                        if pending_footnotes:
                             flush_pending_footnotes()
                         all_blocks.append((item.kind, item.content))
                         if item.kind == "code":
+                            active_code_entries = list(item.positioned_lines)
                             last_code_y1 = item.bbox[3]
                             last_code_page = page_idx
                             last_prose_bbox = None
                             last_prose_bold = False
                         elif item.kind == "prose":
+                            active_code_entries = []
                             last_prose_bbox = item.bbox
                             last_prose_page = page_idx
                             last_prose_bold = item.is_bold_block
                         else:
+                            active_code_entries = []
                             last_prose_bbox = None
                             last_prose_bold = False
                 if not ordered_items:
@@ -3401,7 +3833,9 @@ def reconstruct_plain_blocks(raw_text: str) -> List[Tuple[str, str]]:
         if is_math_display(merged):
             blocks.append(("math", f"$$\n{merged}\n$$"))
         else:
-            blocks.append(("prose", merged))
+            for piece in split_inline_bullets(merged):
+                if piece:
+                    blocks.append(("prose", piece))
 
     for raw_line in normalized.splitlines():
         stripped = raw_line.strip()
