@@ -53,6 +53,9 @@ try:
 except ImportError:
     HAVE_PIL = False
 
+# Disable PyMuPDF's ONNX layout inference (saturates all CPU threads); this script does its own layout analysis.
+os.environ.setdefault("PYMUPDF_USE_LAYOUT", "0")
+
 try:
     import pymupdf as pdf_engine
 
