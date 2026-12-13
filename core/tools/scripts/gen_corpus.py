@@ -124,6 +124,32 @@ EM_DASH_ARROW_PATTERN = re.compile(r"\s*(?:[\u2014\u2015]-*|-{2,})\s*>")
 DETACHED_ACUTE_PATTERN = re.compile(r"\u00b4([A-Za-z])")
 DETACHED_DIAERESIS_PATTERN = re.compile(r"\u00a8([A-Za-z])")
 DETACHED_RING_PATTERN = re.compile(r"\u02da([A-Za-z])")
+DETACHED_MACRON_PATTERN = re.compile(r"[\u00af\u203e]([A-Za-z\u0131])")
+DETACHED_DOT_PATTERN = re.compile(r"\u02d9([A-Za-z])")
+TRAILING_OVERLINE_PATTERN = re.compile(r"([A-Za-z])\u203e")
+GUILLEMET_COMMENT_PATTERN = re.compile(r"[\u2329\u3008]{2}\s*(.*?)\s*[\u232a\u3009]{2}")
+ELL_WORD_PATTERN = re.compile(r"\b\u2113\s*(ess|ength)\b")
+LIGATURE_GLUE_PATTERN = re.compile(
+    r"([oO]|[tT][uU])\ufb00(?=(?:the|to|into|back|error|from|with|and|for|in|on|at|of|by|up|out)\b)"
+)
+GARBLED_SYMBOL_PATTERN = re.compile(
+    r"[\u21e0-\u21ff\u2300-\u2307\u230c-\u2328\u232b-\u23ff\u2700-\u27bf]"
+)
+TEX_EXTENSION_MAP = {
+    "p": "\u221a",
+    "X": "\u2211",
+    "P": "\u2211",
+    "Q": "\u220f",
+    "Y": "\u220f",
+    "W": "\u22c1",
+    "_": "\u22c1",
+    "S": "\u22c3",
+    "T": "\u22c2",
+    "R": "\u222b",
+    "Z": "\u222b",
+}
+TEX_EXTENSION_STRIP = set("\u00a8\u00a9\u00ab{}|()z")
+STMARY_MAP = {"\x00": "\u2190", "\x01": "\u2192"}
 NOT_OVERLAY_MAP = {
     "=": "\u2260",
     "\u2208": "\u2209",
@@ -165,6 +191,9 @@ CAPTION_PATTERN = re.compile(
 ORPHAN_FIGURE_CAPTION_PATTERN = re.compile(
     r"^\s*(?:Figure|Fig\.?)\s*(?:[A-Za-z]\.)?\d+(?:\.\d+)*\b", re.IGNORECASE
 )
+STRICT_FIGURE_CAPTION = re.compile(
+    r"^\s*(?:Figure|Fig\.?)\s*(?:[A-Za-z]\.)?\d+(?:\.\d+)*[.:]\s+", re.IGNORECASE
+)
 ORPHAN_TABLE_ATTRIB_CAPTION_PATTERN = re.compile(
     r"^\s*Table\s*(?:[A-Za-z]\.)?\d+(?:\.\d+)*\.?\s+.*\bby\s+[A-Z]\.", re.IGNORECASE
 )
@@ -182,11 +211,21 @@ CHAPTER_HEADING_PATTERN = re.compile(
     r"^#{1,3}\s*(?:chapter\s+\d+|part\s+\d+|unit\s+\d+)\b", re.IGNORECASE
 )
 BACKMATTER_HEADING_PATTERN = re.compile(
-    r"^#{1,3}\s*(?:about the authors?|versioning history|colophon)\s*$", re.IGNORECASE
+    r"^#{1,3}\s*(?:about the authors?|versioning history|colophon|"
+    r"index(?:\s+of\s+[a-z][a-z\s]{1,30})?|"
+    r"(?:subject|author|name|general|pseudocode|symbol)\s+index|"
+    r"(?:image|figure|photo|illustration)\s+credits|credits)\s*$",
+    re.IGNORECASE,
+)
+EXERCISE_HEADING_PATTERN = re.compile(
+    r"^#{1,3}\s*(?:exercises?|problems?|review\s+questions?)\s*$", re.IGNORECASE
 )
 FRONTMATTER_BOILERPLATE_PATTERN = re.compile(
-    r"(?:is licensed under a creative commons|cc by(?:-sa|-nc|-nd)?\s*\d\.\d|"
-    r"download for free from the|sample apa-style citation|"
+    r"(?:is licensed under a creative commons|available under a creative commons|"
+    r"cc by(?:-sa|-nc|-nd)?\s*\d\.\d|download (?:for free from the|this book at)|"
+    r"please report errors at|sample apa-style citation|"
+    r"paperback edition\s*-|pre-publication draft|"
+    r"^\s*(?:1\s+2\s+3\s+4|10\s+9\s+8\s+7)\b|"
     r"cover image attribution|generic licen[cs]e\.?|^licen[cs]e\.?$|"
     r"^where otherwise noted\.?$|produced with pressbooks|rendered with prince|"
     r"open educational resources\s*\(oer\)|bccampus(?:\s+victoria|\s+open education)?|"
@@ -239,6 +278,40 @@ DIAGRAM_FONT_HINTS = (
     "xybsql",
     "xyeuat",
     "xyeubt",
+    "dingbats",
+    "zapfdingbats",
+    "ccicons",
+    "applesymbols",
+    "wingdings",
+    "webdings",
+    "marvosym",
+    "fontawesome",
+)
+
+SOFT_SUFFIX_STARTS = (
+    "est",
+    "er",
+    "ed",
+    "ing",
+    "ies",
+    "ied",
+    "ily",
+    "plies",
+    "ply",
+    "ple",
+    "tion",
+    "sion",
+    "ment",
+    "ness",
+)
+
+PSEUDOCODE_SIGNATURE = re.compile(
+    r"^[A-Z][A-Za-z0-9_]*\s*\([^)]{0,120}\)\s*:\s*$"
+)
+PSEUDOCODE_KEYWORD = re.compile(
+    r"^(?:for|while|if|else|elif|elsif|return|swap|repeat|until|choose|"
+    r"output|halt|let|call|print|sing|do|end)\b",
+    re.IGNORECASE,
 )
 
 KEEP_HYPHEN_PREFIXES = {
@@ -276,9 +349,7 @@ KEEP_HYPHEN_PREFIXES = {
     "real",
     "self",
     "semi",
-    "short",
     "single",
-    "sub",
     "super",
     "time",
     "two",
@@ -456,14 +527,15 @@ class CorpusState:
 
 
 def count_corrupt_characters(raw_text: str) -> Tuple[int, int]:
-    """Counts unresolved CID tags, private-use codepoints, and U+FFFD chars."""
+    """Counts unresolved CID tags, private-use codepoints, U+FFFD, and garbled icon glyphs."""
     if not raw_text:
         return 0, 0
     cid_chars = sum(len(match.group(0)) for match in CID_PATTERN.finditer(raw_text))
+    garbled_chars = len(GARBLED_SYMBOL_PATTERN.findall(raw_text))
     bad_codepoints = sum(
         1 for ch in raw_text if ch == "\ufffd" or (0xE000 <= ord(ch) <= 0xF8FF)
     )
-    return cid_chars + bad_codepoints, len(raw_text)
+    return cid_chars + garbled_chars + bad_codepoints, len(raw_text)
 
 
 def fold_math_alphanumerics(text: str) -> str:
@@ -509,6 +581,24 @@ def normalize_unicode(text: str) -> str:
         text = DETACHED_RING_PATTERN.sub(
             lambda m: unicodedata.normalize("NFC", m.group(1) + "\u030a"), text
         )
+    if "\u00af" in text or "\u203e" in text:
+        text = DETACHED_MACRON_PATTERN.sub(
+            lambda m: unicodedata.normalize(
+                "NFC", ("i" if m.group(1) == "\u0131" else m.group(1)) + "\u0304"
+            ),
+            text,
+        )
+        text = TRAILING_OVERLINE_PATTERN.sub(
+            lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0304"), text
+        )
+    if "\u02d9" in text:
+        text = DETACHED_DOT_PATTERN.sub(
+            lambda m: unicodedata.normalize("NFC", m.group(1) + "\u0307"), text
+        )
+    if "\u2329" in text or "\u3008" in text:
+        text = GUILLEMET_COMMENT_PATTERN.sub(r"// \1", text)
+    if "\ufb00" in text:
+        text = LIGATURE_GLUE_PATTERN.sub(r"\1ff ", text)
 
     # Collapse arrow runs like —>, ——>, ———-> cleanly to " -> " before normalizing em-dashes
     text = EM_DASH_ARROW_PATTERN.sub(" -> ", text)
@@ -518,6 +608,8 @@ def normalize_unicode(text: str) -> str:
         if ligature in text:
             text = text.replace(ligature, replacement)
 
+    if "\u2113" in text:
+        text = ELL_WORD_PATTERN.sub(r"l\1", text)
     text = CALCULUS_FRACTION_L_PATTERN.sub(r"d\1/d\2", text)
     text = CID_PATTERN.sub("", text)
     text = INVISIBLE_PATTERN.sub("", text)
@@ -611,6 +703,10 @@ def is_running_header(text: str) -> bool:
         return True
     if re.search(r"\s(?:chapter|section)\s+\d+(?:\.\d+)*$", low):
         return True
+    if re.match(r"^\d+\.\s+[A-Z][A-Z0-9\s\-&,:]+$", core):
+        return True
+    if re.match(r"^\d+(?:\.\d+)+\.\s+[A-Z]", core):
+        return True
     m = re.match(r"^\d+(?:\.\d+)+\.?\s+(.+)$", core)
     if m:
         rest = m.group(1)
@@ -638,7 +734,12 @@ def dehyphenate_join(previous: str, following: str) -> str:
             return left + right
         match = re.search(r"([A-Za-z]+)-$", left)
         prefix = match.group(1).lower() if match else ""
-        if right[0].islower() and prefix not in KEEP_HYPHEN_PREFIXES and len(prefix) >= 2:
+        right_word = re.match(r"[A-Za-z]+", right)
+        right_lower = right_word.group(0).lower() if right_word else ""
+        is_soft_suffix = right_lower.startswith(SOFT_SUFFIX_STARTS)
+        if right[0].islower() and len(prefix) >= 2 and (
+            prefix not in KEEP_HYPHEN_PREFIXES or is_soft_suffix
+        ):
             return left[:-1] + right
         if right[0].islower() or right[0].isupper():
             return left + right
@@ -663,6 +764,124 @@ def is_symbol_font(font_name: str) -> bool:
     """Detects Type-1 Symbol fonts (used for /0 -> ∅ empty-set normalization)."""
     lower = (font_name or "").lower()
     return "standardsyml" in lower or lower.endswith("symbol")
+
+
+def translate_math_span(font_name: str, span_text: str) -> str:
+    """Translates TeX extension, symbol, and stmary font glyphs to clean Unicode."""
+    if not span_text:
+        return ""
+    lower = (font_name or "").lower()
+    if "stmary" in lower:
+        return "".join(STMARY_MAP.get(ch, ch) for ch in span_text)
+    if (
+        lower.endswith("-ex")
+        or any(tag in lower for tag in ("cmex", "lmex", "txex", "pxex", "mathex", "fourier-mex"))
+    ):
+        out: List[str] = []
+        for ch in span_text:
+            code = ord(ch)
+            if ch in TEX_EXTENSION_MAP:
+                out.append(TEX_EXTENSION_MAP[ch])
+            elif ch in TEX_EXTENSION_STRIP or code < 32 or (0x80 <= code <= 0x9F) or (0xE000 <= code <= 0xF8FF):
+                continue
+            else:
+                out.append(ch)
+        return "".join(out)
+    if (
+        lower.endswith("-sy")
+        or any(tag in lower for tag in ("cmsy", "lmsy", "txsy", "pxsy", "-symbo"))
+    ):
+        translated = span_text.replace("7\u2212\u2192", "\u21a6").replace("7-\u2192", "\u21a6")
+        return translated.replace("p", "\u221a")
+    if is_symbol_font(font_name) and "/0" in span_text:
+        return span_text.replace("/0", "\u2205")
+    return span_text
+
+
+def is_pseudocode_line(line: str, in_pseudo_context: bool = False) -> bool:
+    """Detects textbook algorithmic pseudocode lines (signatures, assignments, control flow)."""
+    s = line.strip()
+    if not s or len(s) > 180:
+        return False
+    if (
+        WATERMARK_PATTERN.match(s)
+        or CAPTION_PATTERN.match(s)
+        or PRESSBOOKS_PIPE_CHROME_PATTERN.match(s)
+        or GLOSSARY_DEFINITION_PATTERN.match(s)
+    ):
+        return False
+    if PSEUDOCODE_SIGNATURE.match(s):
+        return True
+    if s.startswith("//") and len(s) <= 120:
+        return in_pseudo_context
+    prose_hits = count_prose_words(s)
+    if ("\u2190" in s or "\u2194" in s) and prose_hits <= (4 if in_pseudo_context else 2):
+        if not (s.endswith(".") and prose_hits >= 2):
+            return True
+    if PSEUDOCODE_KEYWORD.match(s):
+        if s.endswith(".") and prose_hits >= 2:
+            return False
+        if prose_hits <= (3 if in_pseudo_context else 1):
+            if any(
+                tok in s
+                for tok in (
+                    "\u2190",
+                    "\u2194",
+                    "(",
+                    "[",
+                    "=",
+                    "<",
+                    ">",
+                    "\u2264",
+                    "\u2265",
+                    "\u2260",
+                    " to ",
+                    " down to ",
+                    " in ",
+                    "//",
+                )
+            ) or s.lower() in {"else", "repeat", "return", "halt"}:
+                return True
+            if in_pseudo_context and len(s) <= 90 and prose_hits <= 2:
+                return True
+    if in_pseudo_context and prose_hits <= 2 and not s.endswith((".", "?", "!")):
+        if re.match(r"^[A-Z][A-Za-z0-9_]*\s*\([^)]*\)", s):
+            return True
+    return False
+
+
+def is_diagram_noise(text: str) -> bool:
+    """Detects orphaned single-character lines and flattened diagram node/edge label dumps."""
+    s = text.strip()
+    if not s:
+        return True
+    if GARBLED_SYMBOL_PATTERN.search(s):
+        return True
+    if len(s) <= 2 and not s[0].isdigit():
+        return True
+    if re.match(r"^[A-Za-z]\s*=\s*$", s):
+        return True
+    # Pure arrows/symbols with no alphanumeric content
+    if not any(ch.isalnum() for ch in s):
+        return True
+    tokens = s.split()
+    if len(tokens) >= 4:
+        # Repeated identical short diagram tokens (e.g. "f(n/c^2) f(n/c^2)...", "n/8 n/8 n/8...")
+        unique_ratio = len(set(tokens)) / float(len(tokens))
+        avg_tok = sum(len(t) for t in tokens) / float(len(tokens))
+        if len(tokens) >= 5 and unique_ratio <= 0.35 and avg_tok <= 10.0:
+            return True
+        # Numeric/fraction grid dumps (Snakes & Ladders, flow capacities, matrices)
+        numeric_tokens = sum(
+            1 for t in tokens if re.match(r"^[+\-]?\d+(?:[./]\d+)?$", t)
+        )
+        if len(tokens) >= 6 and (numeric_tokens / float(len(tokens))) >= 0.85:
+            return True
+        # Single-letter sequence dumps ("S O R T I N G E X A M P L", "U U C G A G C U U")
+        single_letters = sum(1 for t in tokens if len(t) == 1 and t.isalpha())
+        if len(tokens) >= 6 and (single_letters / float(len(tokens))) >= 0.80:
+            return True
+    return False
 
 
 def count_prose_words(text: str) -> int:
@@ -859,12 +1078,20 @@ def is_math_display(text: str) -> bool:
     stripped = text.strip()
     if (
         not stripped
+        or len(stripped) < 4
         or len(stripped) > 220
-        or stripped.startswith(("```", "|", "#", "![", "$$"))
+        or stripped.startswith(("```", "|", "#", "![", "$$", "//"))
+        or stripped.endswith(("=", "+", "\u00b7", "\u00d7", "\u2211", "\u220f", "\u222b", ","))
         or LIST_ITEM_PATTERN.match(stripped)
         or URL_TOKEN_PATTERN.match(stripped)
         or is_code_line(stripped)
+        or is_pseudocode_line(stripped)
+        or is_diagram_noise(stripped)
     ):
+        return False
+    if abs(stripped.count("(") - stripped.count(")")) >= 2:
+        return False
+    if abs(stripped.count("[") - stripped.count("]")) >= 2:
         return False
 
     probe = ANGLE_TEMPLATE_PATTERN.sub("ident", stripped)
@@ -1437,13 +1664,179 @@ def cluster_vector_drawings(
 # =========================================================================
 
 
+def find_footnote_boundary(
+    drawings: Sequence[dict],
+    text_blocks: Sequence[dict],
+    page_width: float,
+    page_height: float,
+    body_size: float,
+) -> Optional[float]:
+    """Detects a standard bottom-of-page footnote separator rule above small-font footnotes."""
+    candidate_ys: List[float] = []
+    for drawing in drawings:
+        rect = drawing.get("rect")
+        if rect is None:
+            continue
+        x0, y0, x1, y1 = float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)
+        w, h = x1 - x0, y1 - y0
+        if (
+            h <= 2.5
+            and 0.12 * page_width <= w <= 0.55 * page_width
+            and x0 <= 0.25 * page_width
+            and 0.50 * page_height <= y0 <= 0.90 * page_height
+        ):
+            candidate_ys.append(y0)
+
+    if not candidate_ys:
+        return None
+
+    for rule_y in sorted(candidate_ys, reverse=True):
+        below_small = False
+        for blk in text_blocks:
+            bb = blk["bbox"]
+            if bb[1] < rule_y - 2.0 or bb[1] >= 0.92 * page_height:
+                continue
+            sizes = [
+                float(s.get("size", body_size))
+                for ln in blk.get("lines", [])
+                for s in ln.get("spans", [])
+                if s.get("text", "").strip() and not is_diagram_font(str(s.get("font", "")))
+            ]
+            if sizes and statistics.median(sizes) <= body_size * 0.88:
+                below_small = True
+                break
+        if below_small:
+            return rule_y - 2.0
+    return None
+
+
+def find_framed_boxes(
+    drawings: Sequence[dict], page_width: float, page_height: float
+) -> List[Tuple[float, float, float, float]]:
+    """Extracts framed rectangular boxes from page vector drawings (for pseudocode detection)."""
+    page_area = max(page_width * page_height, 1.0)
+    boxes: List[Tuple[float, float, float, float]] = []
+    hlines: List[Tuple[float, float, float]] = []
+    vlines: List[Tuple[float, float, float]] = []
+
+    for drawing in drawings:
+        rect = drawing.get("rect")
+        if rect is None:
+            continue
+        x0, y0, x1, y1 = float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)
+        w, h = x1 - x0, y1 - y0
+        if y1 < 0.08 * page_height or y0 > 0.92 * page_height:
+            continue
+        if w >= 70.0 and h >= 28.0 and (w * h) <= 0.72 * page_area:
+            boxes.append((x0, y0, x1, y1))
+        elif h <= 2.5 and w >= 70.0:
+            hlines.append((x0, x1, 0.5 * (y0 + y1)))
+        elif w <= 2.5 and h >= 28.0:
+            vlines.append((0.5 * (x0 + x1), y0, y1))
+
+    # Pair matching left/right vertical borders and top/bottom horizontal borders (bounded O(1))
+    if len(vlines) <= 60 and len(hlines) <= 80:
+        for idx_l, (lx, ly0, ly1) in enumerate(vlines):
+            for rx, ry0, ry1 in vlines[idx_l + 1 :]:
+                if rx - lx < 70.0:
+                    continue
+                if abs(ly0 - ry0) <= 4.0 and abs(ly1 - ry1) <= 4.0:
+                    top_y, bot_y = min(ly0, ry0), max(ly1, ry1)
+                    has_top = any(
+                        abs(hy - top_y) <= 4.0 and hx0 <= lx + 4.0 and hx1 >= rx - 4.0
+                        for hx0, hx1, hy in hlines
+                    )
+                    has_bot = any(
+                        abs(hy - bot_y) <= 4.0 and hx0 <= lx + 4.0 and hx1 >= rx - 4.0
+                        for hx0, hx1, hy in hlines
+                    )
+                    if has_top and has_bot and ((rx - lx) * (bot_y - top_y)) <= 0.72 * page_area:
+                        boxes.append((lx, top_y, rx, bot_y))
+
+    # Deduplicate near-identical boxes (cap to prevent quadratic blowup on dense vector grids)
+    if len(boxes) > 60:
+        boxes = sorted(
+            boxes, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), reverse=True
+        )[:60]
+    unique_boxes: List[Tuple[float, float, float, float]] = []
+    for box in sorted(boxes, key=lambda r: (r[1], r[0], -(r[2] - r[0]) * (r[3] - r[1]))):
+        if any(
+            rectangle_overlap_ratio(box, prev) >= 0.85
+            and rectangle_overlap_ratio(prev, box) >= 0.85
+            for prev in unique_boxes
+        ):
+            continue
+        unique_boxes.append(box)
+    return unique_boxes
+
+
+def build_pseudocode_item(
+    box_bbox: Tuple[float, float, float, float],
+    text_blocks: Sequence[dict],
+    body_size: float,
+) -> Optional[PageItem]:
+    """Builds a single indented fenced code item if a framed box contains algorithmic pseudocode."""
+    raw_lines: List[Tuple[float, float, float, str]] = []
+    for blk in text_blocks:
+        bb = tuple(float(v) for v in blk["bbox"])
+        if rectangle_overlap_ratio(bb, box_bbox) < 0.60:
+            continue
+        for ln in blk.get("lines", []):
+            lb = tuple(float(v) for v in ln["bbox"])
+            norm_line, _, _, _, _ = join_line_spans(ln.get("spans", []), body_size)
+            stripped = norm_line.strip()
+            if stripped and not GARBLED_SYMBOL_PATTERN.search(stripped):
+                raw_lines.append((lb[1], lb[0], lb[3], stripped))
+
+    if len(raw_lines) < 2:
+        return None
+
+    # Merge fragments on the same visual row (e.g. inline fractions or comments)
+    raw_lines.sort(key=lambda item: (round(item[0], 1), item[1]))
+    merged_rows: List[Tuple[float, float, str]] = []
+    for y0, x0, y1, txt in raw_lines:
+        if merged_rows and abs(y0 - merged_rows[-1][0]) <= body_size * 0.45:
+            prev_y, prev_x, prev_txt = merged_rows[-1]
+            merged_rows[-1] = (prev_y, min(prev_x, x0), f"{prev_txt} {txt}")
+        else:
+            merged_rows.append((y0, x0, txt))
+
+    pseudo_hits = 0
+    has_sig = False
+    for _, _, txt in merged_rows:
+        if PSEUDOCODE_SIGNATURE.match(txt):
+            has_sig = True
+            pseudo_hits += 1
+        elif is_pseudocode_line(txt, in_pseudo_context=True):
+            pseudo_hits += 1
+
+    if not has_sig and pseudo_hits < max(2, int(len(merged_rows) * 0.50)):
+        return None
+    if (pseudo_hits / float(len(merged_rows))) < 0.40:
+        return None
+
+    min_x = min(row[1] for row in merged_rows)
+    indent_unit = max(body_size * 0.85, 8.0)
+    indented_lines: List[str] = []
+    for _, x0, txt in merged_rows:
+        level = max(0, min(8, int(round((x0 - min_x) / indent_unit))))
+        indented_lines.append(("  " * level) + txt)
+
+    return PageItem(
+        bbox=box_bbox,
+        kind="code",
+        content="```\n" + "\n".join(indented_lines) + "\n```",
+        raw_lines=indented_lines,
+    )
+
+
 def join_line_spans(
     spans: Sequence[dict], body_size: float
 ) -> Tuple[str, float, bool, bool, bool]:
     """
     Joins PyMuPDF spans on a single line while preserving true word boundaries across
-    font/style switches (fixing glued words like 'relationshipsbetween', 'authorsINNER',
-    'concernedattribute', and 'data model:a') and skipping LaTeX diagram fonts.
+    font/style switches, translating TeX math/symbol fonts, folding overprinted underdots,
+    and stripping inline superscript footnote markers.
 
     Returns: (normalized_line, avg_size, is_mono, is_bold, starts_with_bold_term)
     """
@@ -1464,11 +1857,9 @@ def join_line_spans(
         font_name = str(span.get("font", ""))
         if is_diagram_font(font_name):
             continue
-        stext = span.get("text", "")
+        stext = translate_math_span(font_name, span.get("text", ""))
         if not stext:
             continue
-        if is_symbol_font(font_name) and "/0" in stext:
-            stext = stext.replace("/0", "\u2205")
 
         sz = float(span.get("size", body_size))
         fl = int(span.get("flags", 0))
@@ -1480,10 +1871,45 @@ def join_line_spans(
         cur_style = (is_bold, is_italic, is_mono)
         sbbox = tuple(float(v) for v in span.get("bbox", (0.0, 0.0, 0.0, 0.0)))
 
-        if not first_nonempty_checked and stext.strip():
+        # Strip inline superscript footnote markers (e.g. "words.24 We", "notation, 9 the")
+        stripped_tok = stext.strip()
+        if (
+            parts
+            and prev_bbox is not None
+            and stripped_tok.isdigit()
+            and len(stripped_tok) <= 3
+            and sz <= body_size * 0.78
+            and prev_size >= body_size * 0.85
+            and sbbox[3] < prev_bbox[3] - 0.15 * prev_size
+            and not is_mono
+        ):
+            prev_r = prev_text.rstrip()
+            after_punct = bool(prev_r) and prev_r[-1] in ".,;:?!'\"\u201d\u2019\u2014"
+            after_long_word = bool(re.search(r"[a-z]{4,}$", prev_r)) and not (
+                prev_style and prev_style[1]
+            )
+            if after_punct or after_long_word:
+                continue
+
+        if not first_nonempty_checked and stripped_tok:
             first_nonempty_checked = True
-            if is_bold and ":" in stext and not stext.strip().startswith(":"):
+            if is_bold and ":" in stext and not stripped_tok.startswith(":"):
                 starts_with_bold_term = True
+
+        # Fold TeX overprinted underdot spans (e.g. "h." + "ammad" -> "ḥammad", "s." + "ifr" -> "ṣifr")
+        if (
+            parts
+            and prev_bbox is not None
+            and not is_mono
+            and stext[0].islower()
+            and len(prev_text.strip()) == 2
+            and prev_text.strip()[0].isalpha()
+            and prev_text.endswith(".")
+            and (prev_bbox[2] - prev_bbox[0]) < 0.85 * prev_size
+            and (sbbox[0] - prev_bbox[2]) < 0.08 * max(min(prev_size, sz), 1.0)
+        ):
+            parts[-1] = parts[-1][:-1] + "\u0323"
+            prev_text = parts[-1]
 
         if prev_text and not prev_text[-1].isspace() and not stext[0].isspace():
             min_sz = max(min(prev_size, sz), 1.0)
@@ -1492,6 +1918,13 @@ def join_line_spans(
             need_space = False
 
             if gap >= 0.14 * min_sz:
+                need_space = True
+            elif (
+                prev_text.strip().isdigit()
+                and prev_size <= body_size * 0.72
+                and sz >= body_size * 0.80
+                and len(parts) == 1
+            ):
                 need_space = True
             elif prev_text[-1] in ":;," and stext[0].isalnum() and gap >= -0.10 * min_sz:
                 need_space = True
@@ -1517,9 +1950,8 @@ def join_line_spans(
         prev_size = sz
         prev_style = cur_style
 
-        stripped = stext.strip()
-        if stripped:
-            cnt = len(stripped)
+        if stripped_tok:
+            cnt = len(stripped_tok)
             total_chars += cnt
             size_acc += sz * cnt
             if is_mono:
@@ -1585,6 +2017,7 @@ def extract_pdf_pymupdf(
     capture_vectors: bool,
     enable_dedup: bool,
     corpus_state: CorpusState,
+    keep_boilerplate: bool = False,
 ) -> ExtractedDocument:
     """Layout-aware PDF extraction using PyMuPDF dict blocks, clipped tables, and vector figures."""
     try:
@@ -1682,6 +2115,7 @@ def extract_pdf_pymupdf(
         }
 
         all_blocks: List[Tuple[str, str]] = []
+        pending_footnotes: List[str] = []
         saved_images: List[Path] = []
         image_count = 0
         doc_dhashes: List[int] = []
@@ -1690,6 +2124,12 @@ def extract_pdf_pymupdf(
         last_code_y1 = 0.0
         last_code_page = -1
 
+        def flush_pending_footnotes() -> None:
+            while pending_footnotes:
+                fn_text = pending_footnotes.pop(0)
+                if fn_text:
+                    all_blocks.append(("prose", fn_text))
+
         # Pass 2: Structured page reconstruction
         for page_idx in range(total_pages):
             try:
@@ -1697,15 +2137,18 @@ def extract_pdf_pymupdf(
                 page_w = max(float(page.rect.width), 1.0)
                 page_h = max(float(page.rect.height), 1.0)
                 pdict = page.get_text("dict", flags=dict_flags)
+                text_blocks = [b for b in pdict.get("blocks", []) if b.get("type") == 0]
+                try:
+                    drawings = page.get_drawings()
+                except Exception:
+                    drawings = []
 
                 # Pre-scan page for TOC/Index boilerplate pages
                 toc_leader_lines = 0
                 has_contents_margin = False
                 has_index_margin = False
                 has_contents_heading = False
-                for block in pdict.get("blocks", []):
-                    if block.get("type") != 0:
-                        continue
+                for block in text_blocks:
                     _, by0, _, by1 = block["bbox"]
                     in_margin = (
                         by1 <= 0.10 * page_h
@@ -1750,11 +2193,64 @@ def extract_pdf_pymupdf(
                         continue
 
                 page_items: List[PageItem] = []
+                page_footnotes: List[str] = []
                 table_bboxes: List[Tuple[float, float, float, float]] = []
+                pseudo_bboxes: List[Tuple[float, float, float, float]] = []
                 image_bboxes: List[Tuple[float, float, float, float]] = []
                 code_bboxes: List[Tuple[float, float, float, float]] = []
                 text_caption_pool: List[Tuple[Tuple[float, float, float, float], str]] = []
                 prose_bboxes: List[Tuple[float, float, float, float]] = []
+
+                footnote_y = find_footnote_boundary(drawings, text_blocks, page_w, page_h, body_size)
+
+                # Detect chapter-opening epigraph zone above a large display title
+                epigraph_cutoff: Optional[float] = None
+                if not keep_boilerplate:
+                    chapter_ys = []
+                    for blk in text_blocks:
+                        bb = blk["bbox"]
+                        if bb[1] < 0.30 * page_h:
+                            continue
+                        span_sizes = [
+                            float(s.get("size", 0.0))
+                            for ln in blk.get("lines", [])
+                            for s in ln.get("spans", [])
+                            if s.get("text", "").strip() and not is_diagram_font(str(s.get("font", "")))
+                        ]
+                        if span_sizes and max(span_sizes) >= body_size * 1.80:
+                            chapter_ys.append(float(bb[1]))
+                    if chapter_ys:
+                        top_ch_y = min(chapter_ys)
+                        above_blks = [
+                            b for b in text_blocks
+                            if b["bbox"][3] <= top_ch_y + 2.0 and b["bbox"][1] >= 0.06 * page_h
+                        ]
+                        if above_blks:
+                            all_small = True
+                            has_quote_cue = False
+                            for blk in above_blks:
+                                sp_list = [
+                                    s
+                                    for ln in blk.get("lines", [])
+                                    for s in ln.get("spans", [])
+                                    if s.get("text", "").strip()
+                                    and not is_diagram_font(str(s.get("font", "")))
+                                ]
+                                if not sp_list:
+                                    continue
+                                med_sz = statistics.median(float(s.get("size", body_size)) for s in sp_list)
+                                if med_sz > body_size * 0.88:
+                                    all_small = False
+                                    break
+                                joined_ep = normalize_unicode(
+                                    " ".join(s.get("text", "").strip() for s in sp_list)
+                                ).strip()
+                                if joined_ep.startswith(("-", "\u2014")) or any(
+                                    "italic" in str(s.get("font", "")).lower() for s in sp_list
+                                ):
+                                    has_quote_cue = True
+                            if all_small and has_quote_cue:
+                                epigraph_cutoff = top_ch_y - 2.0
 
                 # 1. Extract Markdown tables using clipped dict spans (no scrambled table.extract)
                 try:
@@ -1771,20 +2267,57 @@ def extract_pdf_pymupdf(
                 except Exception:
                     pass
 
+                # 1b. Detect framed pseudocode boxes before diagram clustering
+                framed_boxes = find_framed_boxes(drawings, page_w, page_h)
+                for fbox in framed_boxes:
+                    if any(rectangle_overlap_ratio(fbox, tb) >= 0.45 for tb in table_bboxes):
+                        continue
+                    pseudo_item = build_pseudocode_item(fbox, text_blocks, body_size)
+                    if pseudo_item is not None:
+                        pseudo_bboxes.append(fbox)
+                        code_bboxes.append(fbox)
+                        page_items.append(pseudo_item)
+
+                # 1c. Detect vector diagram regions BEFORE text extraction to suppress diagram label leakage
+                long_prose_bboxes: List[Tuple[float, float, float, float]] = []
+                for blk in text_blocks:
+                    bb = tuple(float(v) for v in blk["bbox"])
+                    if any(rectangle_overlap_ratio(bb, ex) >= 0.45 for ex in table_bboxes + pseudo_bboxes):
+                        continue
+                    btxt = " ".join(
+                        s.get("text", "").strip()
+                        for ln in blk.get("lines", [])
+                        for s in ln.get("spans", [])
+                        if s.get("text", "").strip() and not is_diagram_font(str(s.get("font", "")))
+                    )
+                    if len(btxt) >= 60 and count_prose_words(btxt) >= 4:
+                        long_prose_bboxes.append(bb)
+
+                diagram_bboxes = cluster_vector_drawings(
+                    page, table_bboxes + pseudo_bboxes, long_prose_bboxes
+                )
+
                 # 2. Extract and classify text blocks
                 page_text_chars = 0
                 in_sql_stream = False
-                for block in pdict.get("blocks", []):
-                    if block.get("type") != 0:
-                        continue
+                in_pseudo_stream = False
+                for block in text_blocks:
                     bbox = tuple(float(v) for v in block["bbox"])
                     if any(rectangle_overlap_ratio(bbox, tb) >= 0.50 for tb in table_bboxes):
                         in_sql_stream = False
+                        in_pseudo_stream = False
+                        continue
+                    if any(rectangle_overlap_ratio(bbox, pb) >= 0.55 for pb in pseudo_bboxes):
+                        in_sql_stream = False
+                        in_pseudo_stream = False
                         continue
 
                     in_top = bbox[3] <= 0.10 * page_h or bbox[1] <= 0.08 * page_h
                     in_bottom = bbox[1] >= 0.90 * page_h or bbox[3] >= 0.92 * page_h
                     in_outer_band = bbox[3] <= 0.09 * page_h or bbox[1] >= 0.91 * page_h
+
+                    if epigraph_cutoff is not None and bbox[3] <= epigraph_cutoff + 2.0 and not in_top:
+                        continue
 
                     raw_spans = [
                         span
@@ -1796,6 +2329,9 @@ def extract_pdf_pymupdf(
                         s.get("text", "") for s in raw_spans if s.get("text", "").strip()
                     ).strip()
                     if not raw_block_text:
+                        continue
+
+                    if GARBLED_SYMBOL_PATTERN.search(raw_block_text):
                         continue
 
                     first_char_size = next(
@@ -1811,7 +2347,7 @@ def extract_pdf_pymupdf(
                         continue
 
                     # Strip margin running chrome ONLY when body-sized (preserves large Chapter titles)
-                    if (in_top or in_bottom) and first_char_size <= body_size * 1.20:
+                    if (in_top or in_bottom) and first_char_size <= body_size * 1.12:
                         tmpl = normalize_template(raw_block_text)
                         repeat_limit = chrome_threshold
                         if in_outer_band and total_pages >= 8 and len(raw_block_text) <= 100:
@@ -1856,10 +2392,45 @@ def extract_pdf_pymupdf(
                     all_bold = all(rec[4] for rec in line_records)
                     mono_line_ratio = sum(1 for rec in line_records if rec[3]) / len(line_records)
 
-                    # 2a. Monospace blocks are always code
+                    # Suppress non-caption, non-prose text labels sitting inside vector diagrams
+                    in_diagram = any(
+                        rectangle_overlap_ratio(bbox, db) >= 0.45 for db in diagram_bboxes
+                    )
+                    if (
+                        in_diagram
+                        and dominant_size < body_size * 1.15
+                        and not CAPTION_PATTERN.match(line_records[0][1].strip())
+                        and (len(clean_joined) < 120 or count_prose_words(clean_joined) < 8)
+                    ):
+                        continue
+
+                    # Separate bottom-of-page footnotes so they never splice mid-sentence across pages
+                    first_tok = line_records[0][1].strip().split()[0] if line_records[0][1].strip() else ""
+                    is_footnote = (
+                        (footnote_y is not None and bbox[1] >= footnote_y and dominant_size <= body_size * 0.90)
+                        or (
+                            bbox[1] >= 0.65 * page_h
+                            and dominant_size <= body_size * 0.88
+                            and first_char_size <= body_size * 0.72
+                            and first_tok.isdigit()
+                        )
+                    )
+                    if is_footnote:
+                        fn_para = ""
+                        for rec in line_records:
+                            cleaned_fn = clean_prose_line(rec[1])
+                            if cleaned_fn:
+                                fn_para = dehyphenate_join(fn_para, cleaned_fn) if fn_para else cleaned_fn
+                        if fn_para and not is_diagram_noise(fn_para):
+                            fn_para = re.sub(r"^(\d{1,3})\s+", r"[Footnote \1] ", fn_para)
+                            page_footnotes.append(fn_para)
+                        continue
+
+                    # 2a. Monospace blocks are always code (unless diagram label dump)
                     if mono_line_ratio >= 0.75:
                         code_lines = [rec[1].rstrip() for rec in line_records if rec[1].strip()]
-                        if code_lines:
+                        joined_code = " ".join(code_lines)
+                        if code_lines and not is_diagram_noise(joined_code):
                             code_bboxes.append(bbox)
                             page_items.append(
                                 PageItem(
@@ -1872,6 +2443,7 @@ def extract_pdf_pymupdf(
                             in_sql_stream = any(
                                 is_sql_line(cl, in_sql_context=True) for cl in code_lines
                             )
+                            in_pseudo_stream = False
                         continue
 
                     # 2b. Check headings BEFORE syntax-based code detection so SQL topic headings
@@ -1915,7 +2487,7 @@ def extract_pdf_pymupdf(
                     if is_heading:
                         if dominant_size >= body_size * 1.65:
                             level = "#"
-                        elif dominant_size >= body_size * 1.30:
+                        elif dominant_size >= body_size * 1.15:
                             level = "##"
                         else:
                             level = "###"
@@ -1923,28 +2495,66 @@ def extract_pdf_pymupdf(
                             PageItem(bbox=bbox, kind="heading", content=f"{level} {heading_text}")
                         )
                         in_sql_stream = False
+                        in_pseudo_stream = False
                         continue
 
-                    # 2c. Per-line code/SQL classification with rolling SQL context
+                    # 2c. Per-line code/SQL/pseudocode classification with rolling context
                     line_is_code: List[bool] = []
+                    line_is_pseudo: List[bool] = []
                     local_sql_ctx = in_sql_stream
+                    local_pseudo_ctx = in_pseudo_stream
                     for rec in line_records:
                         l_trimmed = rec[1].strip()
-                        flagged = rec[3] or is_code_line(l_trimmed, in_code_context=local_sql_ctx)
+                        is_pseudo = is_pseudocode_line(l_trimmed, in_pseudo_context=local_pseudo_ctx)
+                        flagged = (
+                            rec[3]
+                            or is_code_line(l_trimmed, in_code_context=local_sql_ctx)
+                            or is_pseudo
+                        )
                         line_is_code.append(flagged)
+                        line_is_pseudo.append(is_pseudo)
                         if is_sql_line(l_trimmed, in_sql_context=local_sql_ctx):
                             local_sql_ctx = True
                         elif not flagged and count_prose_words(l_trimmed) >= 2:
                             local_sql_ctx = False
+                        if is_pseudo:
+                            local_pseudo_ctx = True
+                        elif not flagged and count_prose_words(l_trimmed) >= 3:
+                            local_pseudo_ctx = False
 
                     code_line_count = sum(1 for flag in line_is_code if flag)
+                    pseudo_line_count = sum(1 for flag in line_is_pseudo if flag)
+                    # Avoid fencing isolated 1-line piecewise math cases ("if x = 0", "if x is even")
+                    if (
+                        len(line_records) == 1
+                        and pseudo_line_count == 1
+                        and not in_pseudo_stream
+                        and not PSEUDOCODE_SIGNATURE.match(line_records[0][1].strip())
+                        and "\u2190" not in line_records[0][1]
+                        and "\u2194" not in line_records[0][1]
+                    ):
+                        line_is_code[0] = False
+                        line_is_pseudo[0] = False
+                        code_line_count = 0
+                        pseudo_line_count = 0
                     is_syntax_code = (
                         code_line_count > 0
                         and dominant_size <= body_size * 1.10
                         and (code_line_count / len(line_records)) >= 0.60
                     )
                     if is_syntax_code:
-                        code_lines = [rec[1].rstrip() for rec in line_records if rec[1].strip()]
+                        min_lx = min(rec[0][0] for rec in line_records)
+                        indent_unit = max(body_size * 0.85, 8.0)
+                        code_lines: List[str] = []
+                        for rec in line_records:
+                            txt_c = rec[1].rstrip()
+                            if not txt_c.strip():
+                                continue
+                            if pseudo_line_count > 0:
+                                lvl = max(0, min(8, int(round((rec[0][0] - min_lx) / indent_unit))))
+                                code_lines.append(("  " * lvl) + txt_c.strip())
+                            else:
+                                code_lines.append(txt_c)
                         if code_lines:
                             code_bboxes.append(bbox)
                             page_items.append(
@@ -1958,6 +2568,7 @@ def extract_pdf_pymupdf(
                             in_sql_stream = any(
                                 is_sql_line(cl, in_sql_context=True) for cl in code_lines
                             )
+                            in_pseudo_stream = pseudo_line_count > 0
                         continue
 
                     # 2d. Reconstruct prose paragraphs (splitting any embedded SQL/code lines cleanly)
@@ -1973,7 +2584,7 @@ def extract_pdf_pymupdf(
 
                     def flush_cur_para() -> None:
                         nonlocal current_para, para_bbox
-                        if current_para and para_bbox is not None:
+                        if current_para and para_bbox is not None and not is_diagram_noise(current_para):
                             paragraphs.append(("prose", current_para, para_bbox))
                         current_para = ""
                         para_bbox = None
@@ -1991,11 +2602,19 @@ def extract_pdf_pymupdf(
                     for idx_l, (lbbox, norm_line, avg_size, _, _, starts_bold_term) in enumerate(
                         line_records
                     ):
+                        strong_pseudo = line_is_pseudo[idx_l] and (
+                            bool(current_code)
+                            or in_pseudo_stream
+                            or bool(PSEUDOCODE_SIGNATURE.match(norm_line.strip()))
+                            or ("\u2190" in norm_line)
+                            or ("\u2194" in norm_line)
+                        )
                         if line_is_code[idx_l] and (
                             is_sql_line(
                                 norm_line.strip(),
                                 in_sql_context=bool(current_code) or in_sql_stream,
                             )
+                            or strong_pseudo
                             or line_records[idx_l][3]
                         ):
                             flush_cur_para()
@@ -2009,7 +2628,10 @@ def extract_pdf_pymupdf(
                                     max(cur_code_bbox[2], lbbox[2]),
                                     max(cur_code_bbox[3], lbbox[3]),
                                 )
-                            in_sql_stream = True
+                            if line_is_pseudo[idx_l]:
+                                in_pseudo_stream = True
+                            else:
+                                in_sql_stream = True
                             prev_bbox = lbbox
                             continue
 
@@ -2025,6 +2647,7 @@ def extract_pdf_pymupdf(
                             paragraphs.append(("math", f"$$\n{cleaned}\n$$", lbbox))
                             prev_bbox = lbbox
                             in_sql_stream = False
+                            in_pseudo_stream = False
                             continue
 
                         line_h = max(lbbox[3] - lbbox[1], avg_size, 8.0)
@@ -2068,6 +2691,7 @@ def extract_pdf_pymupdf(
                         prev_height = line_h
                         if count_prose_words(cleaned) >= 2:
                             in_sql_stream = False
+                            in_pseudo_stream = False
 
                     flush_cur_para()
                     flush_cur_code()
@@ -2220,18 +2844,25 @@ def extract_pdf_pymupdf(
                     scanned_pages += 1
 
                 ordered_items = sort_reading_order(page_items, page_w)
-                for item in ordered_items:
+                for idx_item, item in enumerate(ordered_items):
                     if item.kind == "code" and all_blocks and all_blocks[-1][0] == "code":
-                        blank_gap = (last_code_page == page_idx) and (
-                            (item.bbox[1] - last_code_y1) > body_size * 1.35
+                        if idx_item == 0:
+                            flush_pending_footnotes()
+                        # Keep side-by-side framed pseudocode boxes as distinct fenced blocks
+                        same_box_merge = not any(
+                            rectangle_overlap_ratio(item.bbox, pb) >= 0.55 for pb in pseudo_bboxes
                         )
-                        all_blocks[-1] = (
-                            "code",
-                            merge_code_blocks(all_blocks[-1][1], item.content, blank_gap),
-                        )
-                        last_code_y1 = item.bbox[3]
-                        last_code_page = page_idx
-                        continue
+                        if same_box_merge:
+                            blank_gap = (last_code_page == page_idx) and (
+                                (item.bbox[1] - last_code_y1) > body_size * 1.35
+                            )
+                            all_blocks[-1] = (
+                                "code",
+                                merge_code_blocks(all_blocks[-1][1], item.content, blank_gap),
+                            )
+                            last_code_y1 = item.bbox[3]
+                            last_code_page = page_idx
+                            continue
 
                     if (
                         item.kind == "prose"
@@ -2241,13 +2872,22 @@ def extract_pdf_pymupdf(
                     ):
                         prev_kind, prev_text = all_blocks[-1]
                         all_blocks[-1] = (prev_kind, dehyphenate_join(prev_text, item.content))
+                        if idx_item == 0:
+                            flush_pending_footnotes()
                     else:
+                        if idx_item == 0:
+                            flush_pending_footnotes()
                         all_blocks.append((item.kind, item.content))
                         if item.kind == "code":
                             last_code_y1 = item.bbox[3]
                             last_code_page = page_idx
+                if not ordered_items:
+                    flush_pending_footnotes()
+                if page_footnotes:
+                    pending_footnotes.extend(page_footnotes)
             except Exception:
                 continue
+        flush_pending_footnotes()
     finally:
         doc.close()
 
@@ -2613,20 +3253,77 @@ def strip_references(blocks: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
     return blocks
 
 
+def normalize_heading_blocks(blocks: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Merges split chapter number+title headings and fixes skipped Markdown heading levels."""
+    if not blocks:
+        return blocks
+
+    merged: List[Tuple[str, str]] = []
+    idx = 0
+    total = len(blocks)
+    while idx < total:
+        kind, text = blocks[idx]
+        if (
+            kind == "heading"
+            and idx + 1 < total
+            and blocks[idx + 1][0] == "heading"
+        ):
+            cur = text.strip()
+            nxt = blocks[idx + 1][1].strip()
+            num_match = re.match(r"^(#{1,2})\s+(\d{1,2})\s*$", cur)
+            title_match = re.match(r"^(#{1,2})\s+([A-Z][^\n]{1,120})$", nxt)
+            if num_match and title_match and not re.match(r"^\d", title_match.group(2)):
+                merged.append(("heading", f"# Chapter {num_match.group(2)}: {title_match.group(2)}"))
+                idx += 2
+                continue
+        merged.append((kind, text))
+        idx += 1
+
+    # Promote ### -> ## if document has # and ### headings but zero ## headings
+    has_h1 = any(k == "heading" and t.startswith("# ") for k, t in merged)
+    has_h2 = any(k == "heading" and t.startswith("## ") for k, t in merged)
+    has_h3 = any(k == "heading" and t.startswith("### ") for k, t in merged)
+    if has_h1 and has_h3 and not has_h2:
+        merged = [
+            (k, "## " + t[4:] if (k == "heading" and t.startswith("### ")) else t)
+            for k, t in merged
+        ]
+    return merged
+
+
+def strip_exercise_blocks(blocks: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Strips unsolved end-of-chapter Exercises/Problems sections up to the next # heading."""
+    kept: List[Tuple[str, str]] = []
+    in_exercises = False
+    for kind, text in blocks:
+        stripped = text.strip()
+        if kind == "heading" and EXERCISE_HEADING_PATTERN.match(stripped):
+            in_exercises = True
+            continue
+        if in_exercises:
+            if kind == "heading" and stripped.startswith("# "):
+                in_exercises = False
+            else:
+                continue
+        kept.append((kind, text))
+    return kept
+
+
 def strip_boilerplate_blocks(
-    blocks: List[Tuple[str, str]], extract_images: bool
+    blocks: List[Tuple[str, str]],
+    extract_images: bool,
 ) -> List[Tuple[str, str]]:
     """
     Removes low-signal textbook boilerplate (frontmatter copyright/CC-license/Preface/
-    About the Book/Acknowledgements blocks before Chapter 1, per-chapter Attribution
-    footers, trailing About the Authors / Versioning History, and orphan Figure/Table
-    attribution captions when running with --no-images).
+    About the Book/Acknowledgements blocks before Chapter 0/1, per-chapter Attribution
+    footers, trailing Index/Image Credits/About the Authors/Versioning History/Colophon,
+    and orphan Figure/Table captions in --no-images mode).
     """
     total = len(blocks)
     if total == 0:
         return blocks
 
-    # Detect multi-chapter books (e.g., >= 2 Chapter headings, with Chapter 1 in first 20%)
+    # Detect multi-chapter books (e.g., >= 2 Chapter headings, with Chapter 0/1 in first 20%)
     chapter_indices = [
         idx
         for idx, (k, t) in enumerate(blocks)
@@ -2634,7 +3331,7 @@ def strip_boilerplate_blocks(
     ]
     start_idx = 0
     if len(chapter_indices) >= 2 and chapter_indices[0] <= max(40, int(total * 0.20)):
-        # Keep the single book title heading (if present) + jump straight to Chapter 1
+        # Keep the single book title heading (if present) + jump straight to Chapter 0/1
         title_block = next(
             ((k, t) for k, t in blocks[: min(5, chapter_indices[0])] if k == "heading"),
             None,
@@ -2645,7 +3342,7 @@ def strip_boilerplate_blocks(
         prefix_blocks = []
 
     front_cutoff = max(15, int(total * 0.12))
-    back_cutoff = int(total * 0.85)
+    back_cutoff = int(total * 0.72)
     cleaned: List[Tuple[str, str]] = list(prefix_blocks)
     skip_attribution_remaining = 0
     in_frontmatter_section = False
@@ -2657,7 +3354,7 @@ def strip_boilerplate_blocks(
         if not stripped:
             continue
 
-        # 1. Strip trailing About the Authors / Versioning History / Colophon sections
+        # 1. Strip trailing Index / Image Credits / About the Authors / Versioning History / Colophon
         if idx >= back_cutoff and kind == "heading" and BACKMATTER_HEADING_PATTERN.match(stripped):
             in_backmatter = True
             continue
@@ -2690,8 +3387,10 @@ def strip_boilerplate_blocks(
             continue
 
         # 5. In text-only (--no-images) mode, drop standalone orphan Figure captions
-        if not extract_images and kind == "prose" and len(stripped) <= 180:
-            if ORPHAN_FIGURE_CAPTION_PATTERN.match(stripped):
+        if not extract_images and kind == "prose" and len(stripped) <= 400:
+            if STRICT_FIGURE_CAPTION.match(stripped) or "(see image credits" in stripped.lower():
+                continue
+            if len(stripped) <= 180 and ORPHAN_FIGURE_CAPTION_PATTERN.match(stripped):
                 sentence_ends = len(re.findall(r"[.!?](?:\s|$)", stripped))
                 if (sentence_ends <= 2 and " by " in stripped.lower()) or len(stripped) <= 115:
                     continue
@@ -3002,6 +3701,7 @@ def process_file(
     symbols_view: bool,
     keep_references: bool,
     keep_boilerplate: bool,
+    strip_exercises: bool,
     min_quality: float,
     enable_dedup: bool,
     corpus_state: CorpusState,
@@ -3050,6 +3750,7 @@ def process_file(
                 capture_vectors,
                 enable_dedup,
                 corpus_state,
+                keep_boilerplate=keep_boilerplate,
             )
         elif HAVE_PYPDF:
             doc = extract_pdf_pypdf(
@@ -3097,11 +3798,13 @@ def process_file(
     else:
         return "skipped", 0, 0, 0
 
-    blocks = doc.blocks
+    blocks = normalize_heading_blocks(doc.blocks)
     if not keep_references:
         blocks = strip_references(blocks)
     if not keep_boilerplate:
         blocks = strip_boilerplate_blocks(blocks, extract_images=extract_images)
+    if strip_exercises:
+        blocks = strip_exercise_blocks(blocks)
 
     if doc.scanned_pages > 0:
         print(f"  [WARN] Detected {doc.scanned_pages} scanned/image-only page(s) needing OCR")
@@ -3279,6 +3982,12 @@ def main() -> None:
         help="Keep frontmatter/backmatter copyright boilerplate, chapter attributions, and orphan figure captions",
     )
     parser.add_argument(
+        "--strip-exercises",
+        action="store_true",
+        default=False,
+        help="Strip unsolved end-of-chapter Exercises/Problems sections",
+    )
+    parser.add_argument(
         "--no-dedup",
         dest="enable_dedup",
         action="store_false",
@@ -3382,6 +4091,7 @@ def main() -> None:
             symbols_view=args.symbols_view,
             keep_references=args.keep_references,
             keep_boilerplate=args.keep_boilerplate,
+            strip_exercises=args.strip_exercises,
             min_quality=args.min_quality,
             enable_dedup=args.enable_dedup,
             corpus_state=corpus_state,
