@@ -22,7 +22,7 @@
 // Target Model:    2026 Frontier-Mini Dense (1.47B tied / 1.78B untied, 4:1 GQA, 32K ctx)
 
 // Canonical Vocabulary Capacity (V) — 128-aligned frontier BPE + multimodal byte codebooks
-#define AXIOM_VOCAB_SIZE 151936U
+#define AXIOM_VOCAB_SIZE 151940U
 
 // Canonical Token Representation Dimension (D)
 #define AXIOM_TOKEN_DIM 2048U

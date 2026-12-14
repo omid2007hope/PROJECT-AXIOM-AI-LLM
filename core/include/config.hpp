@@ -289,7 +289,7 @@ constexpr const char* llm_vocab_file = Config::llm_vocab_file;
 
 namespace vocab
 {
-constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,936
+constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,940
 
 /*
 PAD fills shorter sequences so batches form a rectangle; it is masked out of attention and loss computation. ⁠
@@ -298,44 +298,58 @@ BOS primes autoregressive models at the start of generation. ⁠
 EOS signals the model to stop generating; the loop runs until this token is produced. ⁠
 */
 
-// Slots [0 .. 3]: Special reserved tokens
+// Slots [0 .. 3]: Special reserved tokens - 4 IDs
 constexpr uint32_t PAD = 0;
 constexpr uint32_t UNK = 1;
 constexpr uint32_t BOS = 2;
 constexpr uint32_t EOS = 3;
 
-// Slots [4 .. 259]: Discrete image bytes (256 slots for 0x00..0xFF, packed right above special IDs)
-constexpr uint32_t VISUAL_START_ID = 4;
-constexpr uint32_t VISUAL_END_ID = 259;
+// Chat control - 4 IDs
+constexpr uint32_t IM_START = 4;
+constexpr uint32_t IM_END = 5; 
+constexpr uint32_t ASSISTANCE = 6;
+constexpr uint32_t END_OF_TURN = 7;
 
-// Slots [260 .. 515]: Discrete video bytes (256 disjoint slots for 0x00..0xFF)
-constexpr uint32_t VIDEO_START_ID = 260;
-constexpr uint32_t VIDEO_END_ID = 515;
+// Slots [8 .. 263]: Discrete image bytes (255 slots for 0x00..0xFF, packed right above special IDs)
+constexpr uint32_t VISUAL_START_ID = 8;
+constexpr uint32_t VISUAL_END_ID = 263;
 
-// Slots [516 .. 771]: Discrete acoustic bytes (256 slots for 0x00..0xFF)
-constexpr uint32_t ACOUSTIC_START_ID = 516;
-constexpr uint32_t ACOUSTIC_END_ID = 771;
+// Slots [264 .. 519]: Discrete video bytes (255 disjoint slots for 0x00..0xFF)
+constexpr uint32_t VIDEO_START_ID = 264;
+constexpr uint32_t VIDEO_END_ID = 519;
 
-// Slots [772 .. 151,039]: Text words, subwords, code tokens, numbers, and math symbols
-constexpr uint32_t TEXT_START_ID = 772;
-constexpr uint32_t TEXT_MAX_ID = 151039;
+// Slots [520 .. 775]: Discrete acoustic bytes (255 slots for 0x00..0xFF)
+constexpr uint32_t ACOUSTIC_START_ID = 520;
+constexpr uint32_t ACOUSTIC_END_ID = 775;
 
-// Slots [151,040 .. 151,551]: Reserved expansion slots (512 slots for future modality codebooks)
-constexpr uint32_t EXPANSION_START_ID = 151040;
-constexpr uint32_t EXPANSION_MAX_ID = 151551;
+// Slots [776 .. 151,043]: Text words, subwords, code tokens, numbers, and math symbols
+constexpr uint32_t TEXT_START_ID = 776;
+constexpr uint32_t TEXT_MAX_ID = 151043;
+
+// Slots [151,044 .. 151,555]: Reserved expansion slots (512 slots for future modality codebooks)
+constexpr uint32_t EXPANSION_START_ID = 151044;
+constexpr uint32_t EXPANSION_MAX_ID = 151555;
 
 static_assert(EOS + 1 == VISUAL_START_ID, "Special and VISUAL vocab ranges must be contiguous");
+
 static_assert(VISUAL_END_ID - VISUAL_START_ID + 1 == 256,
               "VISUAL codebook must have 256 byte slots");
+
 static_assert(VISUAL_END_ID + 1 == VIDEO_START_ID, "VISUAL and VIDEO ranges must be contiguous");
+
 static_assert(VIDEO_END_ID - VIDEO_START_ID + 1 == 256, "VIDEO codebook must have 256 byte slots");
+
 static_assert(VIDEO_END_ID + 1 == ACOUSTIC_START_ID,
               "VIDEO and ACOUSTIC ranges must be contiguous");
+
 static_assert(ACOUSTIC_END_ID - ACOUSTIC_START_ID + 1 == 256,
               "ACOUSTIC codebook must have 256 byte slots");
+
 static_assert(ACOUSTIC_END_ID + 1 == TEXT_START_ID, "ACOUSTIC and TEXT ranges must be contiguous");
+
 static_assert(TEXT_MAX_ID + 1 == EXPANSION_START_ID,
               "TEXT and EXPANSION ranges must be contiguous");
+
 static_assert(EXPANSION_MAX_ID - EXPANSION_START_ID + 1 == 512,
               "EXPANSION range must preserve 512 slots");
 } // namespace vocab
