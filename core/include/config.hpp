@@ -134,7 +134,7 @@ struct Config
 	static constexpr float rope_theta = AXIOM_ROPE_THETA;
 	static constexpr uint32_t max_seq_len_cap =
 	    static_cast<uint32_t>(axiom::PAGED_TOTAL_BLOCKS * axiom::PAGED_BLOCK_SIZE); // 32768U
-	static constexpr size_t mmap_chunk_bytes =
+	static constexpr size_t mmap_qchunk_bytes =
 	    128ULL * 1024ULL * 1024ULL; // 128 MB for 16 GB DDR5 safety
 	static constexpr size_t paged_total_blocks = axiom::PAGED_TOTAL_BLOCKS;
 	static constexpr size_t paged_block_size = axiom::PAGED_BLOCK_SIZE;
@@ -293,6 +293,13 @@ constexpr const char* llm_vocab_file = Config::llm_vocab_file;
 namespace vocab
 {
 constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,936
+
+/*
+PAD fills shorter sequences so batches form a rectangle; it is masked out of attention and loss computation. ⁠
+UNK replaces characters or subwords the tokenizer cannot represent — a last-resort fallback. ⁠
+BOS primes autoregressive models at the start of generation. ⁠
+EOS signals the model to stop generating; the loop runs until this token is produced. ⁠
+*/
 
 // Slots [0 .. 3]: Special reserved tokens
 constexpr uint32_t PAD = 0;

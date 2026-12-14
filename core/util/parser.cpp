@@ -223,11 +223,6 @@ static std::string sanitize_word(const std::string& raw)
 // MOCK DISCRETE TOKENIZER (Gemini / Chameleon Early Fusion style)
 std::vector<uint32_t> Parser::tokenization(Input& input, Test& test)
 {
-	// *************
-	// Developer mode : on
-	// Data comes from test structure
-	// *************
-
 	if (developer_mode == true)
 	{
 		// 1. Text Tokenization (IDs 1 - 9999)
@@ -256,38 +251,6 @@ std::vector<uint32_t> Parser::tokenization(Input& input, Test& test)
 		for (const std::string& file : test.data_voice)
 		{
 			tokenize_from_disk(file, input.voice_dictionary, input.next_voice_id, input);
-		}
-
-		// *************
-		// Developer mode : off
-		// Data comes from input structure
-		// *************
-	}
-	else
-	{
-		// Production Mode: Dynamically Tokenize User's UI Data
-		for (const std::string& word : input.user_input)
-		{
-			std::string clean = sanitize_word(word);
-			if (!clean.empty())
-			{
-				add_assign_increase(clean, input.main_dictionary, input.next_text_id, input);
-			}
-		}
-
-		for (const std::string& path : input.user_image_paths)
-		{
-			tokenize_from_disk(path, input.image_dictionary, input.next_image_id, input);
-		}
-
-		for (const std::string& path : input.user_video_paths)
-		{
-			tokenize_from_disk(path, input.video_dictionary, input.next_video_id, input);
-		}
-
-		for (const std::string& path : input.user_voice_paths)
-		{
-			tokenize_from_disk(path, input.voice_dictionary, input.next_voice_id, input);
 		}
 	}
 
@@ -548,7 +511,6 @@ uint32_t Parser::decode_token(const Input& input, const std::vector<float>& embe
 			best_id = id;
 		}
 	}
-
 	if (best_id == 0 && !input.decode_ids.empty())
 	{
 		best_id = input.decode_ids[0];
@@ -591,9 +553,11 @@ std::string Parser::token_to_string(const Input& input, uint32_t token_id)
 	// Check explicit text/symbol dictionary first (covers custom and canonical text IDs)
 	auto reverse_it = input.reverse_main_dictionary.find(token_id);
 	if (reverse_it != input.reverse_main_dictionary.end())
-	{
-		return reverse_it->second;
-	}
+		`
+		{
+			return reverse_it->second;
+		}
+
 	for (const auto& [word, id] : input.main_dictionary)
 	{
 		if (id == token_id)
@@ -2487,13 +2451,27 @@ static void write_json_token(std::ostream& output, const std::string& raw_token)
 		{
 			switch (byte)
 			{
-				case '"':  output << "\\\""; break;
-				case '\\': output << "\\\\"; break;
-				case '\b': output << "\\b";  break;
-				case '\f': output << "\\f";  break;
-				case '\n': output << "\\n";  break;
-				case '\r': output << "\\r";  break;
-				case '\t': output << "\\t";  break;
+				case '"':
+					output << "\\\"";
+					break;
+				case '\\':
+					output << "\\\\";
+					break;
+				case '\b':
+					output << "\\b";
+					break;
+				case '\f':
+					output << "\\f";
+					break;
+				case '\n':
+					output << "\\n";
+					break;
+				case '\r':
+					output << "\\r";
+					break;
+				case '\t':
+					output << "\\t";
+					break;
 				default:
 					if (byte < 0x20 || byte == 0x7F)
 					{
@@ -2564,7 +2542,8 @@ bool Parser::save_vocabulary_JSON(const std::filesystem::path& filepath,
 	for (const auto& [eachWord, eachId] : input.main_dictionary)
 		sorted_vocab.emplace_back(eachId, eachWord);
 
-	std::sort(sorted_vocab.begin(), sorted_vocab.end(),
+	std::sort(sorted_vocab.begin(),
+	          sorted_vocab.end(),
 	          [](const auto& a, const auto& b) { return a.first < b.first; });
 
 	out << "{\n";

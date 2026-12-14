@@ -76,13 +76,6 @@ struct Input
 	std::unordered_map<uint8_t, uint32_t> video_dictionary = {};
 	std::unordered_map<uint8_t, uint32_t> voice_dictionary = {};
 
-	// Production Mode User Inputs (When developer_mode = false)
-	std::vector<std::string> user_input = {};
-
-	std::vector<std::string> user_image_paths = {};
-	std::vector<std::string> user_video_paths = {};
-	std::vector<std::string> user_voice_paths = {};
-
 	// Global ID Counters (Dense contiguous modality blocks within [0, 151935])
 	uint32_t next_text_id = vocab::TEXT_START_ID;
 	uint32_t next_image_id = vocab::VISUAL_START_ID;

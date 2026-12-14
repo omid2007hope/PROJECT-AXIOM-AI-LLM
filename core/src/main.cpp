@@ -799,10 +799,10 @@ void run_chat_engine(AI& ai,
 			    "<|im_start|>user\n" + user_input + "<|im_end|>\n<|im_start|>assistant\n";
 
 			ai.generate(conversation_history,
-			            1024,
+			            config::default_max_new_tokens,
 			            current_temp,
-			            40,
-			            0.9f,
+			            config::default_top_k,
+			            config::default_top_p,
 			            [&](const std::string& tok)
 			            {
 				            if (first_token)
@@ -1126,10 +1126,10 @@ void run_inference_engine(AI& ai,
 		{
 			std::cout << "[Axiom " << ai.config_.num_layers << "-Layer GQA Stream]: ";
 			ai.generate(line,
-			            256,
-			            0.2f,
-			            40,
-			            0.9f,
+			            config::default_max_new_tokens,
+			            config::default_gpu_embedding_temperature,
+			            config::default_top_k,
+			            config::default_top_p,
 			            [](const std::string& token_string)
 			            { std::cout << token_string << std::flush; });
 			std::cout << "\n";
@@ -1188,8 +1188,10 @@ void run_inference_engine(AI& ai,
 		ai.generate(line,
 		            parser,
 		            input,
-		            128,
-		            SamplingConfig {0.7f, 40, 0.9f},
+		            config::default_max_new_tokens,
+		            SamplingConfig {config::default_gpu_embedding_temperature,
+		                            config::default_top_k,
+		                            config::default_top_p},
 		            [&](const std::string& token_string)
 		            {
 			            if (input.byte_pair_enabled)
