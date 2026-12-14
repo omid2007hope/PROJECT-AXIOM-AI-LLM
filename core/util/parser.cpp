@@ -537,33 +537,12 @@ std::string Parser::token_to_string(const Input& input, uint32_t token_id)
 	{
 		return "<EOS>";
 	}
-	if (token_id == vocab::ENDOFTEXT_TOKEN_ID)
-	{
-		return "<|endoftext|>";
-	}
-	if (token_id == vocab::IM_START_TOKEN_ID)
-	{
-		return "<|im_start|>";
-	}
-	if (token_id == vocab::IM_END_TOKEN_ID)
-	{
-		return "<|im_end|>";
-	}
 
 	// Check explicit text/symbol dictionary first (covers custom and canonical text IDs)
 	auto reverse_it = input.reverse_main_dictionary.find(token_id);
 	if (reverse_it != input.reverse_main_dictionary.end())
-		`
-		{
-			return reverse_it->second;
-		}
-
-	for (const auto& [word, id] : input.main_dictionary)
 	{
-		if (id == token_id)
-		{
-			return word;
-		}
+		return reverse_it->second;
 	}
 
 	// 1. Image Modality ([vocab::VISUAL_START_ID .. vocab::VISUAL_END_ID])
@@ -2729,125 +2708,4 @@ bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input
 	          << filepath.filename().string() << "\n"
 	          << std::flush;
 	return true;
-}
-
-void Parser::init_reserved_vocabulary(Input& input)
-{
-	static const char* kX86Primitives[] = {
-	    "rax",         "rbx",          "rcx",    "rdx",    "rsi",     "rdi",   "rbp",     "rsp",
-	    "r8",          "r9",           "r10",    "r11",    "r12",     "r13",   "r14",     "r15",
-	    "xmm0",        "xmm1",         "xmm2",   "xmm3",   "xmm4",    "xmm5",  "xmm6",    "xmm7",
-	    "ymm0",        "ymm1",         "ymm2",   "ymm3",   "zmm0",    "zmm1",  "zmm2",    "zmm3",
-	    "mov",         "lea",          "add",    "sub",    "imul",    "idiv",  "xor",     "and",
-	    "or",          "shl",          "shr",    "cmp",    "test",    "je",    "jne",     "jg",
-	    "jl",          "jmp",          "call",   "ret",    "push",    "pop",   "vmovups", "vmovaps",
-	    "vfmadd231ps", "vbroadcastss", "vxorps", "vaddps", "section", ".text", ".data",   "global",
-	    "[intent]",    "[var]"};
-
-	uint32_t next_id = vocab::TEXT_START_ID;
-	for (const char* token_str : kX86Primitives)
-	{
-		input.main_dictionary[token_str] = next_id;
-		input.reverse_main_dictionary[next_id] = token_str;
-		++next_id;
-	}
-	if (next_id > input.next_text_id)
-	{
-		input.next_text_id = next_id;
-	}
-
-	// Register canonical chat control tokens at their unified vocab::* slots
-	input.main_dictionary["<|endoftext|>"] = vocab::ENDOFTEXT_TOKEN_ID;
-	input.reverse_main_dictionary[vocab::ENDOFTEXT_TOKEN_ID] = "<|endoftext|>";
-	input.main_dictionary["<|im_start|>"] = vocab::IM_START_TOKEN_ID;
-	input.reverse_main_dictionary[vocab::IM_START_TOKEN_ID] = "<|im_start|>";
-	input.main_dictionary["<|im_end|>"] = vocab::IM_END_TOKEN_ID;
-	input.reverse_main_dictionary[vocab::IM_END_TOKEN_ID] = "<|im_end|>";
-}
-
-std::vector<uint32_t> Parser::tokenize_exact_code(const Input& input,
-                                                  const std::string& raw_prompt) const
-{
-	std::vector<uint32_t> out_ids;
-	out_ids.reserve(raw_prompt.size() / 2);
-
-	size_t pos = 0;
-	const size_t n = raw_prompt.size();
-	while (pos < n)
-	{
-		size_t match_len = std::min<size_t>(32, n - pos);
-		uint32_t matched_id = 1; // Default <UNK>
-		bool found = false;
-
-		for (; match_len >= 1; --match_len)
-		{
-			std::string_view candidate(raw_prompt.data() + pos, match_len);
-			auto it = input.main_dictionary.find(std::string(candidate));
-			if (it != input.main_dictionary.end())
-			{
-				matched_id = it->second;
-				found = true;
-				break;
-			}
-		}
-		out_ids.push_back(matched_id);
-		pos += found ? match_len : 1;
-	}
-	return out_ids;
-}
-
-std::vector<uint32_t> Parser::tokenize_exact_code(
-    const std::string& raw_prompt, const std::unordered_map<std::string, uint32_t>& vocab)
-{
-	std::vector<uint32_t> out_ids;
-	out_ids.reserve(raw_prompt.size() / 2);
-	size_t pos = 0;
-	const size_t n = raw_prompt.size();
-	while (pos < n)
-	{
-		size_t match_len = std::min<size_t>(32, n - pos);
-		uint32_t matched_id = 1;
-		bool found = false;
-		for (; match_len >= 1; --match_len)
-		{
-			std::string_view candidate(raw_prompt.data() + pos, match_len);
-			auto it = vocab.find(std::string(candidate));
-			if (it != vocab.end())
-			{
-				if (it->second == vocab::ENDOFTEXT_TOKEN_ID)
-				{
-					continue;
-				}
-				if (it->second == vocab::IM_START_TOKEN_ID)
-				{
-					bool at_line_start = (pos == 0 || raw_prompt[pos - 1] == '\n');
-					bool valid_role =
-					    (pos + 19 <= n && raw_prompt.compare(pos + 12, 7, "system\n") == 0) ||
-					    (pos + 17 <= n && raw_prompt.compare(pos + 12, 5, "user\n") == 0) ||
-					    (pos + 22 <= n && raw_prompt.compare(pos + 12, 10, "assistant\n") == 0);
-					if (!at_line_start || !valid_role)
-					{
-						continue;
-					}
-				}
-				if (it->second == vocab::IM_END_TOKEN_ID)
-				{
-					bool valid_end =
-					    (pos + 10 < n && raw_prompt[pos + 10] == '\n') &&
-					    (pos + 11 == n ||
-						 (pos + 23 <= n && raw_prompt.compare(pos + 11, 12, "<|im_start|>") == 0));
-					if (!valid_end)
-					{
-						continue;
-					}
-				}
-				matched_id = it->second;
-				found = true;
-				break;
-			}
-		}
-		out_ids.push_back(matched_id);
-		pos += found ? match_len : 1;
-	}
-	return out_ids;
 }

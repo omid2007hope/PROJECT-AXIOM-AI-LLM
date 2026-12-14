@@ -157,19 +157,7 @@ bool load_session_checkpoint(EngineSession& session, const char* model_path, con
 		return true;
 	}
 
-	if (!session.model || session.trained_checkpoint) {
-		session.model = std::make_unique<AI>();
-	}
-	session.trained_checkpoint = false;
-	if (vocab_path && std::strlen(vocab_path) > 0) {
-		if (!session.model->load_vocabulary(vocab_path)) {
-			return false;
-		}
-	}
-	if (model_path && std::strlen(model_path) > 0) {
-		return session.model->load_axiom_model_mmap(model_path);
-	}
-	return true;
+	return false;
 }
 
 int generate_session_text(EngineSession& session,
@@ -211,14 +199,6 @@ int generate_session_text(EngineSession& session,
 				result += token_text;
 				first_piece = false;
 			});
-	} else {
-		succeeded = session.model->generate(
-			prompt,
-			static_cast<size_t>(max_new_tokens),
-			temperature,
-			config::default_top_k,
-			config::default_top_p,
-			[&](const std::string& token_text) { result += token_text; });
 	}
 	if (!succeeded) {
 		out_buffer[0] = '\0';

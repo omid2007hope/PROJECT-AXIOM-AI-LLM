@@ -507,18 +507,12 @@ void run_chat_engine(AI& ai,
 	std::filesystem::path target_vocab = vocab_path;
 
 	const std::vector<std::filesystem::path> weights_candidates = {
-	    model_dir / config::llm_weights_file,
-	    parent_models / config::llm_weights_file,
-	    model_dir / config::llm_weights_3b_file,
-	    parent_models / config::llm_weights_3b_file,
 	    training_dir / config::weights_file,
 	    parent_training / config::weights_file,
 	    model_dir / config::weights_file,
 	    parent_models / config::weights_file};
 
 	const std::vector<std::filesystem::path> vocab_candidates = {
-	    model_dir / config::llm_vocab_file,
-	    parent_models / config::llm_vocab_file,
 	    training_dir / config::vocab_file,
 	    parent_training / config::vocab_file,
 	    model_dir / config::vocab_file,
@@ -548,73 +542,23 @@ void run_chat_engine(AI& ai,
 		}
 	}
 
-	bool is_transformer = false;
 	bool is_perceptron = false;
 	if (std::filesystem::exists(target_weights))
 	{
 		std::ifstream probe(target_weights, std::ios::binary);
 		if (probe.is_open())
 		{
-			uint32_t magic = 0;
-			probe.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-			if (magic == 0x4D4F4958U)
+			char magic_bytes[8] = {};
+			probe.read(magic_bytes, 8);
+			if (std::memcmp(magic_bytes, "AXIOM_V1", 8) == 0 ||
+			    std::memcmp(magic_bytes, "AXIOM_V2", 8) == 0)
 			{
-				is_transformer = true;
-			}
-			else
-			{
-				char magic_bytes[8] = {};
-				probe.seekg(0);
-				probe.read(magic_bytes, 8);
-				if (std::memcmp(magic_bytes, "AXIOM_V1", 8) == 0 ||
-				    std::memcmp(magic_bytes, "AXIOM_V2", 8) == 0)
-				{
-					is_perceptron = true;
-				}
+				is_perceptron = true;
 			}
 		}
 	}
 
-	if (is_transformer)
-	{
-		if (!ai.has_transformer_model())
-		{
-			std::cout << "\033[90m[..] Streaming Axiom weights via Win32 DMA mmap...\033[0m\n"
-			          << std::flush;
-			bool vocab_ok = ai.load_vocabulary(target_vocab.string());
-			bool model_ok = ai.load_axiom_model_mmap(target_weights.string().c_str());
-			if (!vocab_ok || !model_ok)
-			{
-				std::cerr << "\033[31m[!] Failed to load transformer weights from: "
-				          << target_weights << "\033[0m\n"
-				          << std::flush;
-				return;
-			}
-			std::cout << "\033[32m[OK] Stacked GQA Transformer weights loaded into VRAM.\033[0m\n\n"
-			          << std::flush;
-		}
-
-		std::cout
-		    << "\033[1;36m========================================================================\033[0m\n"
-		    << "\033[1;37m       PROJECT AXIOM — Ada Lovelace sm_89 Direct GQA Transformer        \033[0m\n"
-		    << "\033[1;36m========================================================================\033[0m\n"
-		    << "  Model Architecture : \033[1;32mStacked Grouped Query Attention (GQA)\033[0m\n"
-		    << "  Layer Count        : \033[1;33m" << ai.config_.num_layers
-		    << " stacked blocks\033[0m (Hidden: " << ai.config_.hidden_dim
-		    << ", FFN: " << ai.config_.feedforward_network_dimension << ")\n"
-		    << "  Attention Heads    : \033[1;33m" << ai.config_.num_q_heads << " Q-Heads / "
-		    << ai.config_.num_kv_heads << " KV-Heads\033[0m (Head Dim: " << ai.config_.head_dim
-		    << ")\n"
-		    << "  Context Window     : \033[1;33m" << ai.config_.max_seq_len
-		    << " tokens\033[0m (Contiguous KV-Cache)\n"
-		    << "  Compute Hardware   : \033[1;32m128-Bit uint4 Coalesced Memory + GPU Softmax/Argmax\033[0m\n"
-		    << "  Vocabulary Size    : \033[1;33m" << ai.config_.vocab_size
-		    << " tokens\033[0m (BPE Exact Code Preserved)\n"
-		    << "\033[1;36m------------------------------------------------------------------------\033[0m\n"
-		    << "\033[90mCommands: 'exit' to quit | 'clear' to reset context | 'temp <val>' for sampling\033[0m\n"
-		    << "\033[1;36m------------------------------------------------------------------------\033[0m\n";
-	}
-	else if (is_perceptron)
+	if (is_perceptron)
 	{
 		if (!std::filesystem::exists(target_vocab))
 		{
@@ -793,87 +737,43 @@ void run_chat_engine(AI& ai,
 		bool first_token = true;
 		size_t token_count = 0;
 
-		if (ai.has_transformer_model())
-		{
-			conversation_history +=
-			    "<|im_start|>user\n" + user_input + "<|im_end|>\n<|im_start|>assistant\n";
+		trained_history += "User: " + user_input + "\nAssistant: ";
 
-			ai.generate(conversation_history,
-			            config::default_max_new_tokens,
-			            current_temp,
-			            config::default_top_k,
-			            config::default_top_p,
-			            [&](const std::string& tok)
+		ai.generate(trained_history,
+		            parser,
+		            input,
+		            config::default_max_new_tokens,
+		            SamplingConfig {current_temp, config::default_top_k, config::default_top_p},
+		            [&](const std::string& tok)
+		            {
+			            if (first_token)
 			            {
-				            if (first_token)
-				            {
-					            t_first = std::chrono::steady_clock::now();
-					            first_token = false;
-				            }
-				            ++token_count;
+				            t_first = std::chrono::steady_clock::now();
+				            first_token = false;
+			            }
+			            ++token_count;
+			            if (input.byte_pair_enabled)
+			            {
 				            std::cout << tok << std::flush;
 				            assistant_reply += tok;
-			            });
-			std::cout << "\n";
-			conversation_history += assistant_reply + "<|im_end|>\n";
-
-			while (conversation_history.size() > 12288)
-			{
-				const size_t first_turn =
-				    conversation_history.find("<|im_start|>user", system_prompt.size());
-				if (first_turn == std::string::npos)
-				{
-					break;
-				}
-				const size_t next_turn =
-				    conversation_history.find("<|im_start|>user", first_turn + 1);
-				if (next_turn == std::string::npos)
-				{
-					break;
-				}
-				conversation_history = system_prompt + conversation_history.substr(next_turn);
-			}
-		}
-		else
-		{
-			trained_history += "User: " + user_input + "\nAssistant: ";
-
-			ai.generate(trained_history,
-			            parser,
-			            input,
-			            config::default_max_new_tokens,
-			            SamplingConfig {current_temp, config::default_top_k, config::default_top_p},
-			            [&](const std::string& tok)
+			            }
+			            else
 			            {
-				            if (first_token)
-				            {
-					            t_first = std::chrono::steady_clock::now();
-					            first_token = false;
-				            }
-				            ++token_count;
-				            if (input.byte_pair_enabled)
-				            {
-					            std::cout << tok << std::flush;
-					            assistant_reply += tok;
-				            }
-				            else
-				            {
-					            std::cout << tok << " " << std::flush;
-					            assistant_reply += tok + " ";
-				            }
-			            });
-			std::cout << "\n";
-			trained_history += assistant_reply + "\n";
+				            std::cout << tok << " " << std::flush;
+				            assistant_reply += tok + " ";
+			            }
+		            });
+		std::cout << "\n";
+		trained_history += assistant_reply + "\n";
 
-			while (trained_history.size() > 12288)
+		while (trained_history.size() > 12288)
+		{
+			const size_t next_turn = trained_history.find("User: ", 1);
+			if (next_turn == std::string::npos)
 			{
-				const size_t next_turn = trained_history.find("User: ", 1);
-				if (next_turn == std::string::npos)
-				{
-					break;
-				}
-				trained_history.erase(0, next_turn);
+				break;
 			}
+			trained_history.erase(0, next_turn);
 		}
 
 		auto t_end = std::chrono::steady_clock::now();
@@ -929,17 +829,11 @@ void run_inference_engine(AI& ai,
 		const std::filesystem::path parent_training =
 		    core_dir.parent_path() / config::training_folder;
 		const std::vector<std::filesystem::path> weights_candidates = {
-		    model_dir / config::llm_weights_file,
-		    parent_models / config::llm_weights_file,
-		    model_dir / config::llm_weights_3b_file,
-		    parent_models / config::llm_weights_3b_file,
 		    training_dir / config::weights_file,
 		    parent_training / config::weights_file,
 		    model_dir / config::weights_file,
 		    parent_models / config::weights_file};
 		const std::vector<std::filesystem::path> vocab_candidates = {
-		    model_dir / config::llm_vocab_file,
-		    parent_models / config::llm_vocab_file,
 		    training_dir / config::vocab_file,
 		    parent_training / config::vocab_file,
 		    model_dir / config::vocab_file,
@@ -949,13 +843,6 @@ void run_inference_engine(AI& ai,
 			if (std::filesystem::exists(candidate))
 			{
 				target_weights = candidate;
-				std::ifstream probe(candidate, std::ios::binary);
-				if (probe.is_open())
-				{
-					uint32_t magic = 0;
-					probe.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-					is_transformer = (magic == config::axiom_model_magic);
-				}
 				break;
 			}
 		}
@@ -969,22 +856,6 @@ void run_inference_engine(AI& ai,
 		}
 	}
 
-	if (is_transformer)
-	{
-		std::cout
-		    << "[..] Detected Axiom Stacked Transformer (v2). Streaming weights via Win32 DMA mmap...\n";
-		bool vocab_ok = ai.load_vocabulary(target_vocab.string());
-		bool model_ok = ai.load_axiom_model_mmap(target_weights.string().c_str());
-		if (vocab_ok && model_ok)
-		{
-			std::cout << "[OK] Stacked GQA Transformer weights loaded into VRAM.\n\n";
-		}
-		else
-		{
-			std::cerr << "\033[1;31m[!] Failed to map transformer model weights.\033[0m\n\n";
-		}
-	}
-	if (!is_transformer)
 	{
 		if (std::filesystem::exists(target_vocab))
 		{
@@ -1046,21 +917,6 @@ void run_inference_engine(AI& ai,
 		}
 	}
 
-	if (ai.has_transformer_model())
-	{
-		std::cout << "Model Architecture: Stacked Grouped Query Attention (GQA) Transformer\n"
-		          << "Layers            : " << ai.config_.num_layers << " stacked blocks\n"
-		          << "Hidden Dimension  : " << ai.config_.hidden_dim
-		          << " (Q Heads: " << ai.config_.num_q_heads
-		          << ", KV Heads: " << ai.config_.num_kv_heads << ")\n"
-		          << "Context Window    : " << ai.config_.max_seq_len << " tokens\n"
-		          << "Tensor Cores      : CUTLASS v4.8.0 Fused EVT (Ada Lovelace sm_89)\n"
-		          << "Vocabulary Size   : " << ai.config_.vocab_size
-		          << " tokens (BPE exact code preserved)\n"
-		          << "--------------------------------------------------------\n"
-		          << "Enter code prompt or instruction (type 'exit' to quit):\n";
-	}
-	else
 	{
 		const bool is_trained_transformer = (ai.enable_transformer && !ai.layer_weights.empty() &&
 		                                     ai.layer_weights[0].d_query_weights != nullptr);
@@ -1120,20 +976,6 @@ void run_inference_engine(AI& ai,
 		{
 			std::cout << "Exiting inference engine.\n";
 			break;
-		}
-
-		if (ai.has_transformer_model())
-		{
-			std::cout << "[Axiom " << ai.config_.num_layers << "-Layer GQA Stream]: ";
-			ai.generate(line,
-			            config::default_max_new_tokens,
-			            config::default_gpu_embedding_temperature,
-			            config::default_top_k,
-			            config::default_top_p,
-			            [](const std::string& token_string)
-			            { std::cout << token_string << std::flush; });
-			std::cout << "\n";
-			continue;
 		}
 
 		// Read-only tokenization: unseen words become <UNK>, never a new untrained ID
@@ -2175,7 +2017,6 @@ bool execute_training_session(AI& ai,
                               size_t epochs = config::default_training_epochs)
 {
 	parser.developer_mode = developer_mode;
-	ai.release_inference_model();
 	ai.enable_transformer = true;
 	ai.release_legacy_weights();
 
@@ -3144,7 +2985,6 @@ int main(int argc, char* argv[])
 
 		if (selected_mode == AppMode::Test)
 		{
-			ai.release_inference_model();
 			ai.free_training_layers();
 			ai.release_training_embeddings();
 			ai.release_legacy_weights();

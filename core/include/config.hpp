@@ -190,9 +190,6 @@ struct Config
 	static constexpr const char* weights_file = "weights.axiom";
 	static constexpr const char* vocab_file = "vocab.axiom";
 	static constexpr const char* vocab_file_JSON = "vocab.json";
-	static constexpr const char* llm_weights_file = "axiom.axiom";
-	static constexpr const char* llm_weights_3b_file = "axiom3b.axiom";
-	static constexpr const char* llm_vocab_file = "axiom_vocab.axiom";
 };
 
 namespace config
@@ -327,11 +324,6 @@ constexpr uint32_t TEXT_MAX_ID = 151039;
 constexpr uint32_t EXPANSION_START_ID = 151040;
 constexpr uint32_t EXPANSION_MAX_ID = 151551;
 
-// External BPE chat template / EOS token IDs (Qwen3-compatible, strictly inside VOCAB_SIZE)
-constexpr uint32_t ENDOFTEXT_TOKEN_ID = 151643;
-constexpr uint32_t IM_START_TOKEN_ID = 151644;
-constexpr uint32_t IM_END_TOKEN_ID = 151645;
-
 static_assert(EOS + 1 == VISUAL_START_ID, "Special and VISUAL vocab ranges must be contiguous");
 static_assert(VISUAL_END_ID - VISUAL_START_ID + 1 == 256,
               "VISUAL codebook must have 256 byte slots");
@@ -346,9 +338,6 @@ static_assert(TEXT_MAX_ID + 1 == EXPANSION_START_ID,
               "TEXT and EXPANSION ranges must be contiguous");
 static_assert(EXPANSION_MAX_ID - EXPANSION_START_ID + 1 == 512,
               "EXPANSION range must preserve 512 slots");
-static_assert(EXPANSION_MAX_ID < ENDOFTEXT_TOKEN_ID,
-              "EXPANSION slots must not collide with chat tokens");
-static_assert(IM_END_TOKEN_ID < VOCAB_SIZE, "Chat template token IDs must fit within VOCAB_SIZE");
 } // namespace vocab
 
 struct Elements
