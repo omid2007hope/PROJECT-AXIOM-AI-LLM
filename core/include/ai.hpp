@@ -137,9 +137,6 @@ public:
 	// Canonical transformer dimensions shared across training, validation, and inference
 	TransformerLayout resolve_transformer_layout() const noexcept;
 
-	// Free mmap GQA inference arena, activation buffers, and KV cache
-	void release_inference_model();
-
 	// KV cache for trained AXIOM_V1 transformer decoding
 	std::vector<void*> trained_key_caches;
 	std::vector<void*> trained_value_caches;
@@ -253,53 +250,8 @@ public:
 	                            size_t total_tokens,
 	                            size_t num_experts = config::default_num_experts);
 
-	// ── Axiom Native Stacked Pipeline ────────────────────────────────────────────
-	AxiomModelConfig config_;
-	std::vector<TransformerLayerWeights> layers_;
-
-	void* d_weights_arena_ = nullptr;
-	const void* d_embed_tokens_ = nullptr;
-	const void* d_final_norm_weight_ = nullptr;
-	const void* d_lm_head_weight_ = nullptr;
-
-	void* d_residual_stream_ = nullptr;
-	void* d_normed_x_ = nullptr;
-	void* d_q_ = nullptr;
-	void* d_k_ = nullptr;
-	void* d_v_ = nullptr;
-	void* d_attn_out_ = nullptr;
-	void* d_proj_tmp_ = nullptr;
-	void* d_gate_buf_ = nullptr;
-	void* d_up_buf_ = nullptr;
-	void* d_act_buf_ = nullptr;
-	void* d_block_table_ = nullptr;
-	void* d_pred_id_ = nullptr;
-	void* d_logits_ = nullptr;
-	uint32_t h_pred_id_ = 0;
-
-	std::vector<void*> d_k_cache_;
-	std::vector<void*> d_v_cache_;
-
 	void* compute_stream_ = nullptr;
-
-	std::unordered_map<std::string, uint32_t> axiom_vocab_;
-	std::unordered_map<uint32_t, std::string> axiom_reverse_vocab_;
-	std::vector<uint32_t> cached_tokens_;
 	mutable std::mutex inference_mutex_;
-
-	bool load_vocabulary(const std::string& vocab_path);
-	bool load_axiom_model_mmap(const char* filepath);
-	bool has_transformer_model() const noexcept
-	{
-		return d_weights_arena_ != nullptr;
-	}
-	void forward_transformer_step(int token_id, int token_pos, float* d_out_logits, void* stream);
-	bool generate(const std::string& prompt,
-	              size_t max_new_tokens,
-	              float temperature,
-	              int top_k,
-	              float top_p,
-	              std::function<void(const std::string&)> token_callback);
 };
 
 #endif // INCLUDE_AI_HPP
