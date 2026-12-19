@@ -2291,7 +2291,7 @@ bool execute_training_session(AI& ai,
 	if (!parser.save_vocabulary_JSON(config::vocab_file_JSON, config::JSON_folder, input))
 	{
 		std::cerr << "[!] Failed to save vocabulary JSON at " << config::JSON_folder << "\n";
-
+		portion.free_pinned();
 		return false;
 	}
 

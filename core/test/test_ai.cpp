@@ -432,11 +432,19 @@ bool test_ai() {
 
 	// 2. Parser Vocabulary & Nearest-Neighbor Decoding Verification
 	Input parser_input;
-	parser_input.main_dictionary["The"] = 1;
-	parser_input.main_dictionary["quick"] = 2;
-	parser_input.main_dictionary["brown"] = 3;
-	parser_input.main_dictionary["fox"] = 4;
-	parser_input.next_text_id = 5;
+	constexpr uint32_t the_id = vocab::TEXT_START_ID;
+	constexpr uint32_t quick_id = vocab::TEXT_START_ID + 1;
+	constexpr uint32_t brown_id = vocab::TEXT_START_ID + 2;
+	constexpr uint32_t fox_id = vocab::TEXT_START_ID + 3;
+	parser_input.main_dictionary["The"] = the_id;
+	parser_input.main_dictionary["quick"] = quick_id;
+	parser_input.main_dictionary["brown"] = brown_id;
+	parser_input.main_dictionary["fox"] = fox_id;
+	parser_input.reverse_main_dictionary[the_id] = "The";
+	parser_input.reverse_main_dictionary[quick_id] = "quick";
+	parser_input.reverse_main_dictionary[brown_id] = "brown";
+	parser_input.reverse_main_dictionary[fox_id] = "fox";
+	parser_input.next_text_id = vocab::TEXT_START_ID + 4;
 
 	Parser test_parser(true, "database/test_embedded.bin", {});
 	test_parser.build_embedding_table(parser_input);
@@ -445,14 +453,14 @@ bool test_ai() {
 			   "Parser embedding table populated for vocabulary", s_pass, s_fail);
 
 	// Verify exact match decoding
-	const auto& fox_emb = parser_input.embedding_table[4];
+	const auto& fox_emb = parser_input.embedding_table[fox_id];
 	std::vector<float> fox_float_vec(out_dim);
 	for (size_t d = 0; d < out_dim; ++d) {
 		fox_float_vec[d] = static_cast<float>(fox_emb[d]);
 	}
 	uint32_t decoded_id = test_parser.decode_token(parser_input, fox_float_vec);
-	test_check_eq(decoded_id, static_cast<uint32_t>(4),
-				  "Exact embedding vector decodes to token ID #4 ('fox')", s_pass, s_fail);
+	test_check_eq(decoded_id, fox_id,
+				  "Exact embedding vector decodes to 'fox' token ID", s_pass, s_fail);
 
 	std::string decoded_str = test_parser.decode_prediction(parser_input, fox_float_vec);
 	test_check_eq(decoded_str, std::string("fox"), "Decoded string matches 'fox'", s_pass, s_fail);
@@ -462,8 +470,8 @@ bool test_ai() {
 	noisy_fox_vec[0] += 0.001f;
 	noisy_fox_vec[1] -= 0.001f;
 	uint32_t noisy_decoded_id = test_parser.decode_token(parser_input, noisy_fox_vec);
-	test_check_eq(noisy_decoded_id, static_cast<uint32_t>(4),
-				  "Perturbed embedding robustly decodes to nearest token ID #4", s_pass, s_fail);
+	test_check_eq(noisy_decoded_id, fox_id,
+				  "Perturbed embedding robustly decodes to nearest 'fox' token ID", s_pass, s_fail);
 
 	// Verify decoding model's live prediction
 	std::string live_prediction_word =
@@ -476,8 +484,9 @@ bool test_ai() {
 		test_parser.tokenize_prompt(parser_input, "The quick brown fox jumps");
 	test_check_eq(prompt_tokens.size(), static_cast<size_t>(5), "tokenize_prompt parses 5 tokens",
 				  s_pass, s_fail);
-	test_check_eq(parser_input.main_dictionary["jumps"], static_cast<uint32_t>(5),
-				  "New word 'jumps' assigned token ID #5", s_pass, s_fail);
+	test_check_eq(parser_input.main_dictionary["jumps"],
+				  static_cast<uint32_t>(vocab::TEXT_START_ID + 4),
+				  "New word 'jumps' assigned next text token ID", s_pass, s_fail);
 
 	std::vector<std::bfloat16_t> prompt_context =
 		test_parser.build_context_window(parser_input, prompt_tokens, test_context_window);

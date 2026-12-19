@@ -12,6 +12,7 @@
  */
 
 #include "../include/parser.hpp"
+#include "../include/tokenizer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -23,8 +24,6 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
-#include <oleidl.h>
-#include <queue>
 #include <random>
 #include <sstream>
 #include <string>
@@ -48,187 +47,15 @@ Now isolated from the neural network entirely.
 // Tokenization phase
 // *************
 
-static std::string normalize_ligatures(const std::string& text)
-{
-	std::string result;
-	result.reserve(text.size());
-	for (size_t i = 0; i < text.size();)
-	{
-		unsigned char c = static_cast<unsigned char>(text[i]);
-		if (c == 0xEF && i + 2 < text.size())
-		{
-			unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
-			unsigned char c2 = static_cast<unsigned char>(text[i + 2]);
-			if (c1 == 0xAC)
-			{
-				if (c2 == 0x80)
-				{
-					result += "ff";
-					i += 3;
-					continue;
-				}
-				if (c2 == 0x81)
-				{
-					result += "fi";
-					i += 3;
-					continue;
-				}
-				if (c2 == 0x82)
-				{
-					result += "fl";
-					i += 3;
-					continue;
-				}
-				if (c2 == 0x83)
-				{
-					result += "ffi";
-					i += 3;
-					continue;
-				}
-				if (c2 == 0x84)
-				{
-					result += "ffl";
-					i += 3;
-					continue;
-				}
-				if (c2 == 0x85)
-				{
-					result += "ft";
-					i += 3;
-					continue;
-				}
-				if (c2 == 0x86)
-				{
-					result += "st";
-					i += 3;
-					continue;
-				}
-			}
-		}
-		if (c == 0xE2 && i + 2 < text.size())
-		{
-			unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
-			unsigned char c2 = static_cast<unsigned char>(text[i + 2]);
-			if (c1 == 0x80)
-			{
-				if (c2 >= 0x98 && c2 <= 0x9B)
-				{
-					result += '\'';
-					i += 3;
-					continue;
-				}
-				if (c2 >= 0x9C && c2 <= 0x9F)
-				{
-					result += '"';
-					i += 3;
-					continue;
-				}
-				if (c2 >= 0x90 && c2 <= 0x95)
-				{
-					result += '-';
-					i += 3;
-					continue;
-				}
-				if (c2 >= 0x80 && c2 <= 0x8B)
-				{
-					result += ' ';
-					i += 3;
-					continue;
-				}
-				if (c2 == 0xA6)
-				{
-					result += "...";
-					i += 3;
-					continue;
-				}
-			}
-		}
-		if (c == 0xC2 && i + 1 < text.size())
-		{
-			unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
-			if (c1 == 0xA0)
-			{
-				result += ' ';
-				i += 2;
-				continue;
-			}
-		}
-		if (c == 0x91 || c == 0x92)
-		{
-			result += '\'';
-			++i;
-			continue;
-		}
-		if (c == 0x93 || c == 0x94)
-		{
-			result += '"';
-			++i;
-			continue;
-		}
-		if (c == 0x96 || c == 0x97 || c == 0xAD)
-		{
-			result += '-';
-			++i;
-			continue;
-		}
-		if (c == 0xA0)
-		{
-			result += ' ';
-			++i;
-			continue;
-		}
-		if (c == 0x85)
-		{
-			result += "...";
-			++i;
-			continue;
-		}
-		result += static_cast<char>(c);
-		++i;
-	}
-	return result;
-}
-
-// Cleans raw token strings: normalizes ligatures, lowercases ASCII and strips leading/trailing punctuation
-static std::string sanitize_word(const std::string& raw)
-{
-	if (raw.empty())
-		return "";
-	if (raw.size() >= 3 && raw.front() == '<' && raw.back() == '>')
-	{
-		return raw;
-	}
-	std::string normalized = normalize_ligatures(raw);
-	size_t start = 0;
-	while (start < normalized.size() &&
-	       (std::ispunct(static_cast<unsigned char>(normalized[start]))))
-	{
-		++start;
-	}
-	size_t end = normalized.size();
-	while (end > start && (std::ispunct(static_cast<unsigned char>(normalized[end - 1]))))
-	{
-		--end;
-	}
-	if (start >= end)
-		return "";
-	std::string clean = normalized.substr(start, end - start);
-	for (char& c : clean)
-	{
-		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	}
-	return clean;
-}
-
 // MOCK DISCRETE TOKENIZER (Gemini / Chameleon Early Fusion style)
 std::vector<uint32_t> Parser::tokenization(Input& input, Test& test)
 {
 	if (developer_mode == true)
 	{
-		// 1. Text Tokenization (IDs 1 - 9999)
+		// 1. Text Tokenization
 		for (const std::string& word : test.test_input)
 		{
-			std::string clean = sanitize_word(word);
+			std::string clean = AxiomTokenizer::normalize_legacy_word(word);
 			if (!clean.empty())
 			{
 				add_assign_increase(clean, input.main_dictionary, input.next_text_id, input);
@@ -521,69 +348,7 @@ uint32_t Parser::decode_token(const Input& input, const std::vector<float>& embe
 
 std::string Parser::token_to_string(const Input& input, uint32_t token_id)
 {
-	if (token_id == vocab::PAD)
-	{
-		return "<PAD>";
-	}
-	if (token_id == vocab::UNK)
-	{
-		return "<UNK>";
-	}
-	if (token_id == vocab::BOS)
-	{
-		return "<BOS>";
-	}
-	if (token_id == vocab::EOS)
-	{
-		return "<EOS>";
-	}
-
-	// Check explicit text/symbol dictionary first (covers custom and canonical text IDs)
-	auto reverse_it = input.reverse_main_dictionary.find(token_id);
-	if (reverse_it != input.reverse_main_dictionary.end())
-	{
-		return reverse_it->second;
-	}
-
-	// 1. Image Modality ([vocab::VISUAL_START_ID .. vocab::VISUAL_END_ID])
-	if (token_id >= vocab::VISUAL_START_ID && token_id <= vocab::VISUAL_END_ID)
-	{
-		uint8_t byte_val = static_cast<uint8_t>(token_id - vocab::VISUAL_START_ID);
-		return "[Image byte: " + std::to_string(static_cast<int>(byte_val)) + "]";
-	}
-
-	// 2. Video Modality ([vocab::VIDEO_START_ID .. vocab::VIDEO_END_ID])
-	if (token_id >= vocab::VIDEO_START_ID && token_id <= vocab::VIDEO_END_ID)
-	{
-		uint8_t byte_val = static_cast<uint8_t>(token_id - vocab::VIDEO_START_ID);
-		return "[Video byte: " + std::to_string(static_cast<int>(byte_val)) + "]";
-	}
-
-	// 3. Acoustic Modality ([vocab::ACOUSTIC_START_ID .. vocab::ACOUSTIC_END_ID])
-	if (token_id >= vocab::ACOUSTIC_START_ID && token_id <= vocab::ACOUSTIC_END_ID)
-	{
-		uint8_t byte_val = static_cast<uint8_t>(token_id - vocab::ACOUSTIC_START_ID);
-		return "[Voice byte: " + std::to_string(static_cast<int>(byte_val)) + "]";
-	}
-
-	// 4. Text & Number Modality ([vocab::TEXT_START_ID .. vocab::TEXT_MAX_ID])
-	if (token_id >= vocab::TEXT_START_ID && token_id <= vocab::TEXT_MAX_ID)
-	{
-		return "[Token #" + std::to_string(token_id) + "]";
-	}
-
-	// 5. Reserved Expansion Slots ([vocab::EXPANSION_START_ID .. vocab::EXPANSION_MAX_ID])
-	if (token_id >= vocab::EXPANSION_START_ID && token_id <= vocab::EXPANSION_MAX_ID)
-	{
-		return "[Expansion #" + std::to_string(token_id) + "]";
-	}
-
-	if (token_id < vocab::VOCAB_SIZE)
-	{
-		return "[Token #" + std::to_string(token_id) + "]";
-	}
-
-	return "[Unknown #" + std::to_string(token_id) + "]";
+	return AxiomTokenizer::token_to_string(input, token_id);
 }
 
 std::string Parser::decode_prediction(const Input& input,
@@ -595,625 +360,31 @@ std::string Parser::decode_prediction(const Input& input,
 	return token_to_string(input, token_id);
 }
 
-static bool is_letter_byte(unsigned char byte)
-{
-	return std::isalpha(byte) != 0 || byte >= 0x80U;
-}
-
-static bool is_digit_byte(unsigned char byte)
-{
-	return std::isdigit(byte) != 0;
-}
-
-static bool is_newline_byte(unsigned char byte)
-{
-	return byte == '\n' || byte == '\r';
-}
-
-static bool is_space_byte(unsigned char byte)
-{
-	return byte == ' ' || byte == '\t' || byte == '\v' || byte == '\f';
-}
-
-// Losslessly partitions UTF-8 text into byte-level BPE pre-tokens (concat(pieces) == text)
-static void split_pre_tokens(const std::string& text, std::vector<std::string>& pieces)
-{
-	pieces.clear();
-	constexpr size_t max_word_bytes = 128;
-	constexpr size_t max_digit_bytes = 3;
-	constexpr size_t max_space_bytes = 16;
-	constexpr size_t max_symbol_bytes = 4;
-
-	size_t index = 0;
-	while (index < text.size())
-	{
-		const unsigned char current = static_cast<unsigned char>(text[index]);
-		size_t end = index;
-
-		if (current == ' ' && index + 1 < text.size())
-		{
-			const unsigned char next = static_cast<unsigned char>(text[index + 1]);
-			if (is_letter_byte(next))
-			{
-				end = index + 2;
-				while (end < text.size() && (end - index) < max_word_bytes &&
-				       is_letter_byte(static_cast<unsigned char>(text[end])))
-				{
-					++end;
-				}
-				pieces.emplace_back(text.data() + index, end - index);
-				index = end;
-				continue;
-			}
-			if (is_digit_byte(next))
-			{
-				end = index + 2;
-				size_t digits = 1;
-				while (end < text.size() && digits < max_digit_bytes &&
-				       is_digit_byte(static_cast<unsigned char>(text[end])))
-				{
-					++end;
-					++digits;
-				}
-				pieces.emplace_back(text.data() + index, end - index);
-				index = end;
-				continue;
-			}
-		}
-
-		if (is_letter_byte(current))
-		{
-			end = index + 1;
-			while (end < text.size() && (end - index) < max_word_bytes &&
-			       is_letter_byte(static_cast<unsigned char>(text[end])))
-			{
-				++end;
-			}
-		}
-		else if (is_digit_byte(current))
-		{
-			end = index + 1;
-			size_t digits = 1;
-			while (end < text.size() && digits < max_digit_bytes &&
-			       is_digit_byte(static_cast<unsigned char>(text[end])))
-			{
-				++end;
-				++digits;
-			}
-		}
-		else if (is_newline_byte(current))
-		{
-			if (current == '\r' && index + 1 < text.size() && text[index + 1] == '\n')
-			{
-				end = index + 2;
-			}
-			else
-			{
-				end = index + 1;
-			}
-		}
-		else if (is_space_byte(current))
-		{
-			end = index + 1;
-			while (end < text.size() && (end - index) < max_space_bytes &&
-			       is_space_byte(static_cast<unsigned char>(text[end])))
-			{
-				++end;
-			}
-			if ((end - index) > 1 && text[end - 1] == ' ' && end < text.size())
-			{
-				const unsigned char following = static_cast<unsigned char>(text[end]);
-				if (is_letter_byte(following) || is_digit_byte(following))
-				{
-					--end;
-				}
-			}
-		}
-		else
-		{
-			end = index + 1;
-			while (end < text.size() && (end - index) < max_symbol_bytes)
-			{
-				const unsigned char byte = static_cast<unsigned char>(text[end]);
-				if (is_letter_byte(byte) || is_digit_byte(byte) || is_newline_byte(byte) ||
-				    is_space_byte(byte))
-				{
-					break;
-				}
-				++end;
-			}
-		}
-
-		pieces.emplace_back(text.data() + index, end - index);
-		index = end;
-	}
-}
-
-static bool resolve_byte_tokens(const Input& input, std::array<uint32_t, 256>& byte_tokens)
-{
-	bool fast_canonical = true;
-	for (uint32_t byte_value = 0; byte_value < 256U; ++byte_value)
-	{
-		const uint32_t canonical_id = vocab::TEXT_START_ID + byte_value;
-		auto reverse_it = input.reverse_main_dictionary.find(canonical_id);
-		if (reverse_it == input.reverse_main_dictionary.end() || reverse_it->second.size() != 1 ||
-		    static_cast<unsigned char>(reverse_it->second[0]) != byte_value)
-		{
-			fast_canonical = false;
-			break;
-		}
-		byte_tokens[byte_value] = canonical_id;
-	}
-	if (fast_canonical)
-	{
-		return true;
-	}
-
-	std::string single_byte(1, '\0');
-	for (uint32_t byte_value = 0; byte_value < 256U; ++byte_value)
-	{
-		single_byte[0] = static_cast<char>(byte_value);
-		auto it = input.main_dictionary.find(single_byte);
-		if (it == input.main_dictionary.end() || it->second > vocab::TEXT_MAX_ID)
-		{
-			return false;
-		}
-		byte_tokens[byte_value] = it->second;
-	}
-	return true;
-}
-
-static bool register_base_bytes(Input& input,
-                                bool preserve_vocabulary,
-                                std::array<uint32_t, 256>& byte_tokens)
-{
-	if (!preserve_vocabulary)
-	{
-		input.main_dictionary.clear();
-		input.reverse_main_dictionary.clear();
-		input.embedding_table.clear();
-		input.decode_ids.clear();
-		input.decode_vectors.clear();
-		input.byte_pair_merges.clear();
-		input.merge_rank_table.clear();
-		input.last_token = std::numeric_limits<uint32_t>::max();
-		input.next_text_id = vocab::TEXT_START_ID;
-	}
-	else if (input.next_text_id < vocab::TEXT_START_ID)
-	{
-		input.next_text_id = vocab::TEXT_START_ID;
-	}
-
-	if (input.main_dictionary.empty() && input.next_text_id == vocab::TEXT_START_ID)
-	{
-		input.main_dictionary.reserve(256);
-		input.reverse_main_dictionary.reserve(256);
-		for (uint32_t byte_value = 0; byte_value < 256U; ++byte_value)
-		{
-			const uint32_t token_id = vocab::TEXT_START_ID + byte_value;
-			std::string single_byte(1, static_cast<char>(byte_value));
-			input.main_dictionary[single_byte] = token_id;
-			input.reverse_main_dictionary[token_id] = std::move(single_byte);
-			byte_tokens[byte_value] = token_id;
-		}
-		input.next_text_id = vocab::TEXT_START_ID + 256U;
-		input.byte_pair_enabled = true;
-		return true;
-	}
-
-	bool all_registered = true;
-	for (uint32_t byte_value = 0; byte_value < 256U; ++byte_value)
-	{
-		std::string single_byte(1, static_cast<char>(byte_value));
-		auto existing = input.main_dictionary.find(single_byte);
-		if (existing != input.main_dictionary.end() && existing->second <= vocab::TEXT_MAX_ID)
-		{
-			byte_tokens[byte_value] = existing->second;
-			continue;
-		}
-		if (input.next_text_id <= vocab::TEXT_MAX_ID)
-		{
-			const uint32_t token_id = input.next_text_id++;
-			input.main_dictionary[single_byte] = token_id;
-			input.reverse_main_dictionary[token_id] = std::move(single_byte);
-			byte_tokens[byte_value] = token_id;
-		}
-		else
-		{
-			byte_tokens[byte_value] = vocab::UNK;
-			all_registered = false;
-		}
-	}
-	if (all_registered)
-	{
-		input.byte_pair_enabled = true;
-	}
-	return all_registered;
-}
-
-static void encode_single_piece(const Input& input,
-                                const std::array<uint32_t, 256>& byte_tokens,
-                                const std::string& piece,
-                                std::vector<uint32_t>& tokens)
-{
-	tokens.clear();
-	tokens.reserve(piece.size());
-	for (char ch : piece)
-	{
-		tokens.push_back(byte_tokens[static_cast<unsigned char>(ch)]);
-	}
-	if (tokens.size() < 2 || input.merge_rank_table.empty())
-	{
-		return;
-	}
-
-	std::vector<uint32_t> next_tokens;
-	next_tokens.reserve(tokens.size());
-	while (tokens.size() >= 2)
-	{
-		uint32_t best_rank = std::numeric_limits<uint32_t>::max();
-		for (size_t i = 0; i + 1 < tokens.size(); ++i)
-		{
-			auto rank_it = input.merge_rank_table.find(pack_token_pair(tokens[i], tokens[i + 1]));
-			if (rank_it != input.merge_rank_table.end() && rank_it->second < best_rank)
-			{
-				best_rank = rank_it->second;
-			}
-		}
-		if (best_rank == std::numeric_limits<uint32_t>::max() ||
-		    best_rank >= input.byte_pair_merges.size())
-		{
-			break;
-		}
-		const BytePairMerge& merge = input.byte_pair_merges[best_rank];
-		next_tokens.clear();
-		for (size_t i = 0; i < tokens.size();)
-		{
-			if (i + 1 < tokens.size() && tokens[i] == merge.left_token &&
-			    tokens[i + 1] == merge.right_token)
-			{
-				next_tokens.push_back(merge.merged_token);
-				i += 2;
-			}
-			else
-			{
-				next_tokens.push_back(tokens[i]);
-				++i;
-			}
-		}
-		tokens.swap(next_tokens);
-	}
-}
-
-static size_t train_from_counts(Input& input,
-                                const std::unordered_map<std::string, uint64_t>& piece_counts,
-                                uint32_t min_frequency,
-                                size_t max_vocabulary,
-                                bool preserve_vocabulary)
-{
-	std::array<uint32_t, 256> byte_tokens {};
-	if (!register_base_bytes(input, preserve_vocabulary, byte_tokens))
-	{
-		rebuild_merge_ranks(input);
-		return 0;
-	}
-	rebuild_merge_ranks(input);
-
-	const size_t partition_capacity =
-	    static_cast<size_t>(vocab::TEXT_MAX_ID - vocab::TEXT_START_ID) + 1ULL;
-	const size_t effective_budget =
-	    std::min<size_t>(std::max<size_t>(max_vocabulary, size_t {256}), partition_capacity);
-	const uint32_t max_allowed_id =
-	    vocab::TEXT_START_ID + static_cast<uint32_t>(effective_budget - 1ULL);
-	if (piece_counts.empty() || input.next_text_id > max_allowed_id)
-	{
-		return 0;
-	}
-
-	struct WordState
-	{
-		std::vector<uint32_t> tokens;
-		uint64_t frequency = 0;
-	};
-	std::vector<WordState> words;
-	words.reserve(piece_counts.size());
-
-	std::vector<uint32_t> encoded_piece;
-	for (const auto& [piece, frequency] : piece_counts)
-	{
-		if (piece.size() < 2 || frequency == 0)
-		{
-			continue;
-		}
-		encode_single_piece(input, byte_tokens, piece, encoded_piece);
-		if (encoded_piece.size() >= 2)
-		{
-			words.push_back(WordState {encoded_piece, frequency});
-		}
-	}
-	if (words.empty())
-	{
-		return 0;
-	}
-
-	const uint64_t merge_threshold = std::max<uint64_t>(2ULL, min_frequency);
-	std::unordered_map<uint64_t, uint64_t> pair_counts;
-	std::unordered_map<uint64_t, std::vector<size_t>> pair_words;
-	pair_counts.reserve(words.size() * 2);
-	pair_words.reserve(words.size() * 2);
-
-	for (size_t word_index = 0; word_index < words.size(); ++word_index)
-	{
-		const auto& tokens = words[word_index].tokens;
-		const uint64_t frequency = words[word_index].frequency;
-		for (size_t i = 0; i + 1 < tokens.size(); ++i)
-		{
-			const uint64_t key = pack_token_pair(tokens[i], tokens[i + 1]);
-			pair_counts[key] += frequency;
-			pair_words[key].push_back(word_index);
-		}
-	}
-
-	struct HeapEntry
-	{
-		uint64_t count = 0;
-		uint64_t pair_key = 0;
-	};
-	struct HeapCompare
-	{
-		bool operator()(const HeapEntry& left, const HeapEntry& right) const
-		{
-			if (left.count != right.count)
-			{
-				return left.count < right.count;
-			}
-			return left.pair_key > right.pair_key;
-		}
-	};
-	std::priority_queue<HeapEntry, std::vector<HeapEntry>, HeapCompare> pair_heap;
-	for (const auto& [pair_key, count] : pair_counts)
-	{
-		if (count >= merge_threshold)
-		{
-			pair_heap.push(HeapEntry {count, pair_key});
-		}
-	}
-
-	std::vector<uint64_t> visit_stamps(words.size(), 0ULL);
-	uint64_t merge_step = 0;
-	size_t merges_added = 0;
-	std::vector<uint32_t> updated_tokens;
-	std::vector<uint64_t> dirty_pairs;
-
-	while (!pair_heap.empty() && input.next_text_id <= max_allowed_id)
-	{
-		const HeapEntry top = pair_heap.top();
-		pair_heap.pop();
-
-		auto count_it = pair_counts.find(top.pair_key);
-		if (count_it == pair_counts.end() || count_it->second != top.count ||
-		    count_it->second < merge_threshold)
-		{
-			continue;
-		}
-
-		const uint32_t left_token = static_cast<uint32_t>(top.pair_key >> 32);
-		const uint32_t right_token = static_cast<uint32_t>(top.pair_key & 0xFFFFFFFFULL);
-		auto left_it = input.reverse_main_dictionary.find(left_token);
-		auto right_it = input.reverse_main_dictionary.find(right_token);
-		if (left_it == input.reverse_main_dictionary.end() ||
-		    right_it == input.reverse_main_dictionary.end())
-		{
-			pair_counts.erase(top.pair_key);
-			pair_words.erase(top.pair_key);
-			continue;
-		}
-
-		const std::string merged_text = left_it->second + right_it->second;
-		uint32_t merged_id = 0;
-		auto existing_it = input.main_dictionary.find(merged_text);
-		if (existing_it != input.main_dictionary.end() &&
-		    existing_it->second <= vocab::TEXT_MAX_ID && existing_it->second != left_token &&
-		    existing_it->second != right_token)
-		{
-			merged_id = existing_it->second;
-		}
-		else
-		{
-			merged_id = input.next_text_id++;
-			input.main_dictionary[merged_text] = merged_id;
-			input.reverse_main_dictionary[merged_id] = merged_text;
-		}
-
-		const uint32_t merge_rank = static_cast<uint32_t>(input.byte_pair_merges.size());
-		input.byte_pair_merges.push_back(BytePairMerge {left_token, right_token, merged_id});
-		input.merge_rank_table[top.pair_key] = merge_rank;
-		++merges_added;
-
-		++merge_step;
-		dirty_pairs.clear();
-		auto locations_it = pair_words.find(top.pair_key);
-		std::vector<size_t> affected_words;
-		if (locations_it != pair_words.end())
-		{
-			affected_words = std::move(locations_it->second);
-			pair_words.erase(locations_it);
-		}
-
-		for (size_t word_index : affected_words)
-		{
-			if (visit_stamps[word_index] == merge_step)
-			{
-				continue;
-			}
-			visit_stamps[word_index] = merge_step;
-
-			auto& tokens = words[word_index].tokens;
-			if (tokens.size() < 2)
-			{
-				continue;
-			}
-			bool contains_pair = false;
-			for (size_t i = 0; i + 1 < tokens.size(); ++i)
-			{
-				if (tokens[i] == left_token && tokens[i + 1] == right_token)
-				{
-					contains_pair = true;
-					break;
-				}
-			}
-			if (!contains_pair)
-			{
-				continue;
-			}
-
-			const uint64_t frequency = words[word_index].frequency;
-			for (size_t i = 0; i + 1 < tokens.size(); ++i)
-			{
-				const uint64_t old_key = pack_token_pair(tokens[i], tokens[i + 1]);
-				auto old_it = pair_counts.find(old_key);
-				if (old_it != pair_counts.end())
-				{
-					old_it->second =
-					    (old_it->second > frequency) ? (old_it->second - frequency) : 0ULL;
-					if (old_key != top.pair_key)
-					{
-						dirty_pairs.push_back(old_key);
-					}
-				}
-			}
-
-			updated_tokens.clear();
-			updated_tokens.reserve(tokens.size());
-			for (size_t i = 0; i < tokens.size();)
-			{
-				if (i + 1 < tokens.size() && tokens[i] == left_token &&
-				    tokens[i + 1] == right_token)
-				{
-					updated_tokens.push_back(merged_id);
-					i += 2;
-				}
-				else
-				{
-					updated_tokens.push_back(tokens[i]);
-					++i;
-				}
-			}
-			tokens.swap(updated_tokens);
-
-			for (size_t i = 0; i + 1 < tokens.size(); ++i)
-			{
-				const uint64_t new_key = pack_token_pair(tokens[i], tokens[i + 1]);
-				pair_counts[new_key] += frequency;
-				pair_words[new_key].push_back(word_index);
-				dirty_pairs.push_back(new_key);
-			}
-		}
-
-		pair_counts.erase(top.pair_key);
-		if (!dirty_pairs.empty())
-		{
-			std::sort(dirty_pairs.begin(), dirty_pairs.end());
-			dirty_pairs.erase(std::unique(dirty_pairs.begin(), dirty_pairs.end()),
-			                  dirty_pairs.end());
-			for (uint64_t dirty_key : dirty_pairs)
-			{
-				auto dirty_it = pair_counts.find(dirty_key);
-				if (dirty_it != pair_counts.end() && dirty_it->second >= merge_threshold)
-				{
-					pair_heap.push(HeapEntry {dirty_it->second, dirty_key});
-				}
-			}
-		}
-	}
-
-	return merges_added;
-}
-
 void Parser::train_byte_tokenizer(Input& input,
                                   const std::vector<std::string>& corpus_texts,
                                   uint32_t min_frequency,
                                   size_t max_vocabulary,
                                   bool preserve_vocabulary)
 {
-	std::unordered_map<std::string, uint64_t> piece_counts;
-	std::vector<std::string> pieces;
+	std::unordered_map<std::string, uint64_t> word_counts;
 	for (const std::string& text : corpus_texts)
 	{
-		split_pre_tokens(text, pieces);
-		for (const std::string& piece : pieces)
-		{
-			++piece_counts[piece];
-		}
+		AxiomTokenizer::count_corpus_words(text, word_counts);
 	}
-	train_from_counts(input, piece_counts, min_frequency, max_vocabulary, preserve_vocabulary);
+	AxiomTokenizer::build_vocabulary(
+	    input, word_counts, min_frequency, max_vocabulary, preserve_vocabulary);
 	build_embedding_table(input);
 }
 
 std::vector<uint32_t> Parser::encode_byte_tokens(const Input& input, const std::string& text) const
 {
-	std::vector<uint32_t> result;
-	if (text.empty())
-	{
-		return result;
-	}
-	std::array<uint32_t, 256> byte_tokens {};
-	if (!resolve_byte_tokens(input, byte_tokens))
-	{
-		return result;
-	}
-
-	std::vector<std::string> pieces;
-	split_pre_tokens(text, pieces);
-	result.reserve(pieces.size());
-
-	std::unordered_map<std::string, std::vector<uint32_t>> piece_cache;
-	const bool use_cache = (pieces.size() > 64);
-	if (use_cache)
-	{
-		piece_cache.reserve(std::min<size_t>(pieces.size(), 65536));
-	}
-
-	std::vector<uint32_t> encoded;
-	for (const std::string& piece : pieces)
-	{
-		if (use_cache)
-		{
-			auto cached = piece_cache.find(piece);
-			if (cached != piece_cache.end())
-			{
-				result.insert(result.end(), cached->second.begin(), cached->second.end());
-				continue;
-			}
-		}
-		encode_single_piece(input, byte_tokens, piece, encoded);
-		result.insert(result.end(), encoded.begin(), encoded.end());
-		if (use_cache && piece_cache.size() < 131072)
-		{
-			piece_cache.emplace(piece, encoded);
-		}
-	}
-	return result;
+	return AxiomTokenizer::encode_text(input, text);
 }
 
 std::string Parser::decode_byte_tokens(const Input& input,
                                        const std::vector<uint32_t>& tokens) const
 {
-	std::string decoded;
-	decoded.reserve(tokens.size() * 2);
-	for (uint32_t token_id : tokens)
-	{
-		if (token_id == vocab::PAD || token_id == vocab::BOS || token_id == vocab::EOS)
-		{
-			continue;
-		}
-		auto it = input.reverse_main_dictionary.find(token_id);
-		if (it != input.reverse_main_dictionary.end())
-		{
-			decoded += it->second;
-		}
-	}
-	return decoded;
+	return AxiomTokenizer::decode_tokens(input, tokens);
 }
 
 static std::string normalize_line_endings(const std::string& raw_text)
@@ -1248,47 +419,7 @@ std::vector<uint32_t> Parser::tokenize_prompt(Input& input, const std::string& p
 		}
 		return encode_byte_tokens(input, prompt);
 	}
-	std::vector<uint32_t> tokens;
-	std::istringstream iss(prompt);
-	std::string word;
-	while (iss >> word)
-	{
-		std::string clean = sanitize_word(word);
-		if (clean.empty())
-			continue;
-
-		auto it = input.main_dictionary.find(clean);
-		if (it == input.main_dictionary.end())
-		{
-			it = input.main_dictionary.find(word);
-		}
-
-		// last element of main == new data
-		if (it == input.main_dictionary.end())
-		{
-			// check if we didn't pass the limit
-			if (input.next_text_id <= vocab::TEXT_MAX_ID)
-			{
-				uint32_t new_id = input.next_text_id++;
-
-				// sanitized_word in main_Dictionary assign it a id
-				input.main_dictionary[clean] = new_id;
-
-				// id in reverse_main_Dictionary assign it, it's exact data
-				input.reverse_main_dictionary[new_id] = clean;
-				// put all in tokens
-				tokens.push_back(new_id);
-			}
-			else
-			{
-				tokens.push_back(vocab::UNK);
-			}
-		}
-		else
-		{
-			tokens.push_back(it->second);
-		}
-	}
+	std::vector<uint32_t> tokens = AxiomTokenizer::tokenize_legacy_words(input, prompt, false);
 	build_embedding_table(input);
 	return tokens;
 }
@@ -1308,17 +439,16 @@ std::vector<uint32_t> Parser::tokenize_for_inference(const Input& input, const s
 	std::string word;
 	while (iss >> word)
 	{
-		const std::string clean = sanitize_word(word);
+		const std::string clean = AxiomTokenizer::normalize_legacy_word(word);
 		if (clean.empty())
+		{
 			continue;
-
+		}
 		auto it = input.main_dictionary.find(clean);
 		if (it == input.main_dictionary.end())
 		{
 			it = input.main_dictionary.find(word);
 		}
-
-		// Unknown words map to <UNK>: the dictionary and ID counter stay untouched
 		tokens.push_back(it != input.main_dictionary.end() ? it->second : vocab::UNK);
 	}
 	return tokens;
@@ -1561,15 +691,14 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 	std::cout << "\n[+] Discovered " << files.size() << " asset file(s) in " << dir_path.string()
 	          << ":\n";
 
-	// Pass 1: Native byte-level BPE training across document corpus (zero <UNK>, lossless UTF-8)
+	// Pass 1: ICU4C NFKC corpus word extraction + 256 base byte tokens (zero <UNK>, lossless UTF-8)
 	std::unordered_map<std::string, std::string> cached_document_texts;
 	size_t cached_text_bytes = 0;
 	constexpr size_t max_cached_text_bytes = 128ULL * 1024ULL * 1024ULL;
 	bool has_documents = false;
 
 	{
-		std::unordered_map<std::string, uint64_t> piece_counts;
-		std::vector<std::string> pieces;
+		std::unordered_map<std::string, uint64_t> word_counts;
 		size_t scan_count = 0;
 		for (const auto& fpath : files)
 		{
@@ -1584,11 +713,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			{
 				has_documents = true;
 				std::string extracted_text = DecompressDocument::extract_text(fpath);
-				split_pre_tokens(extracted_text, pieces);
-				for (const std::string& piece : pieces)
-				{
-					++piece_counts[piece];
-				}
+				AxiomTokenizer::count_corpus_words(extracted_text, word_counts);
 				if (cached_text_bytes + extracted_text.size() <= max_cached_text_bytes)
 				{
 					cached_text_bytes += extracted_text.size();
@@ -1599,31 +724,25 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 
 		if (has_documents)
 		{
-			const size_t merges_added = train_from_counts(input,
-			                                              piece_counts,
-			                                              min_frequency,
-			                                              config::default_token_budget,
-			                                              preserve_vocabulary);
-			if (input.byte_pair_enabled && (developer_mode || merges_added > 0))
+			const size_t words_added = AxiomTokenizer::build_vocabulary(input,
+			                                                            word_counts,
+			                                                            min_frequency,
+			                                                            config::default_token_budget,
+			                                                            preserve_vocabulary);
+			if (input.byte_pair_enabled && (developer_mode || words_added > 0))
 			{
-				std::cout << "  [+] Byte-Level BPE (min merge count >= "
-				          << std::max<uint32_t>(2U, min_frequency)
-				          << "): " << input.main_dictionary.size() << " active tokens ("
-				          << input.byte_pair_merges.size() << " merges, 0 <UNK>)\n";
+				std::cout << "  [+] AxiomTokenizer (ICU NFKC, min count >= "
+				          << std::max<uint32_t>(1U, min_frequency)
+				          << "): " << input.main_dictionary.size() << " active tokens (+"
+				          << words_added << " words, 256 base bytes, 0 <UNK>)\n";
 			}
 		}
 	}
 
 	std::array<uint32_t, 256> active_byte_tokens {};
 	const bool byte_encoder_ready =
-	    input.byte_pair_enabled && resolve_byte_tokens(input, active_byte_tokens);
-	std::unordered_map<std::string, std::vector<uint32_t>> encode_cache;
-	std::vector<std::string> encode_pieces;
-	std::vector<uint32_t> encoded_piece_tokens;
-	if (byte_encoder_ready)
-	{
-		encode_cache.reserve(65536);
-	}
+	    input.byte_pair_enabled && AxiomTokenizer::resolve_byte_tokens(input, active_byte_tokens);
+	std::vector<uint32_t> encoded_document_tokens;
 
 	struct StreamSinkGuard
 	{
@@ -1759,27 +878,11 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			}
 			if (byte_encoder_ready)
 			{
-				split_pre_tokens(extracted_text, encode_pieces);
-				for (const std::string& piece : encode_pieces)
+				AxiomTokenizer::encode_text_stream(
+				    input, active_byte_tokens, extracted_text, encoded_document_tokens);
+				for (uint32_t token_id : encoded_document_tokens)
 				{
-					auto cached_piece = encode_cache.find(piece);
-					if (cached_piece != encode_cache.end())
-					{
-						for (uint32_t token_id : cached_piece->second)
-						{
-							emit_token(input, token_id);
-						}
-						continue;
-					}
-					encode_single_piece(input, active_byte_tokens, piece, encoded_piece_tokens);
-					for (uint32_t token_id : encoded_piece_tokens)
-					{
-						emit_token(input, token_id);
-					}
-					if (encode_cache.size() < 262144)
-					{
-						encode_cache.emplace(piece, encoded_piece_tokens);
-					}
+					emit_token(input, token_id);
 				}
 			}
 			else
@@ -1789,7 +892,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 				std::string word;
 				while (iss >> word)
 				{
-					std::string clean = sanitize_word(word);
+					std::string clean = AxiomTokenizer::normalize_legacy_word(word);
 					if (!clean.empty())
 					{
 						auto it = input.main_dictionary.find(clean);
@@ -2002,8 +1105,12 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 			const size_t max_blocks = total_tokens / (min_val_tokens * 2);
 			const size_t num_blocks = std::max<size_t>(1, std::min<size_t>(10, max_blocks));
 			const size_t seg_len = total_tokens / num_blocks;
+			const size_t separator_tokens = (num_blocks > 1) ? (num_blocks - 1) : 0;
+			const size_t usable_val_budget =
+			    (val_budget > separator_tokens) ? (val_budget - separator_tokens) : val_budget;
 			const size_t block_val_len = std::min(
-			    seg_len - min_val_tokens, std::max(min_val_tokens, val_budget / num_blocks));
+			    seg_len - min_val_tokens,
+			    std::max(min_val_tokens, usable_val_budget / num_blocks));
 
 			std::ifstream staging_in(staging_path, std::ios::binary);
 			std::ofstream raw_out(raw_train_path, std::ios::binary | std::ios::trunc);
@@ -2282,430 +1389,22 @@ bool Parser::save_token_ocean(const std::filesystem::path& target_path,
 
 bool Parser::save_vocabulary(const std::filesystem::path& filepath, const Input& input)
 {
-	if (input.main_dictionary.empty())
-	{
-		if (std::filesystem::exists(filepath))
-		{
-			std::cout << "[i] Preserving existing vocabulary at " << filepath.filename().string()
-			          << " (no text tokens in current dataset).\n";
-			return true;
-		}
-		std::cout << "[i] Skipping vocabulary serialization: text dictionary is empty.\n";
-		return true;
-	}
-
-	// 1. Stage output in a .tmp file so an aborted write never corrupts the existing vocabulary
-	std::filesystem::path tmp_filepath = filepath.string() + ".tmp";
-
-	if (!tmp_filepath.parent_path().empty())
-	{
-		std::error_code ec;
-		std::filesystem::create_directories(tmp_filepath.parent_path(), ec);
-	}
-
-	std::ofstream out(tmp_filepath, std::ios::binary);
-	if (!out)
-	{
-		std::cerr << "[!] Failed to open temporary vocabulary file for writing: "
-		          << tmp_filepath.string() << "\n";
-		return false;
-	}
-
-	// 2. Write Magic Header (Axiom Vocab Key: 'A', 'X', 'V', 'K')
-	const char magic[4] = {'A', 'X', 'V', 'K'};
-	out.write(magic, 4);
-
-	// 3. Write Dictionary Size
-	uint64_t vocab_size = static_cast<uint64_t>(input.main_dictionary.size());
-
-	out.write(reinterpret_cast<const char*>(&vocab_size), sizeof(uint64_t));
-
-	// 4. Stream Key-Value Pairs [Length] [Bytes] [ID]
-	for (const auto& [word, id] : input.main_dictionary)
-	{
-		uint32_t word_len = static_cast<uint32_t>(word.size());
-		out.write(reinterpret_cast<const char*>(&word_len), sizeof(uint32_t));
-		out.write(word.data(), word_len);
-		out.write(reinterpret_cast<const char*>(&id), sizeof(uint32_t));
-	}
-
-	// 4b. Append optional BPE1 merge table trailer when byte-level BPE is active
-	if (input.byte_pair_enabled)
-	{
-		const char section_magic[4] = {'B', 'P', 'E', '1'};
-		out.write(section_magic, sizeof(section_magic));
-		const uint64_t merge_count = static_cast<uint64_t>(input.byte_pair_merges.size());
-		out.write(reinterpret_cast<const char*>(&merge_count), sizeof(uint64_t));
-		for (const BytePairMerge& merge : input.byte_pair_merges)
-		{
-			out.write(reinterpret_cast<const char*>(&merge.left_token), sizeof(uint32_t));
-			out.write(reinterpret_cast<const char*>(&merge.right_token), sizeof(uint32_t));
-			out.write(reinterpret_cast<const char*>(&merge.merged_token), sizeof(uint32_t));
-		}
-	}
-
-	out.close();
-	if (!out)
-	{
-		std::cerr << "[!] Write failure during vocabulary serialization.\n";
-		std::error_code rm_ec;
-		std::filesystem::remove(tmp_filepath, rm_ec);
-		return false;
-	}
-
-	// 5. Atomic Rename (.tmp -> target)
-	std::error_code ec;
-	std::filesystem::rename(tmp_filepath, filepath, ec);
-	if (ec)
-	{
-		std::error_code copy_error;
-		std::filesystem::copy_file(
-		    tmp_filepath, filepath, std::filesystem::copy_options::overwrite_existing, copy_error);
-		std::error_code remove_error;
-		std::filesystem::remove(tmp_filepath, remove_error);
-		if (copy_error)
-		{
-			std::cerr << "[!] Failed to finalize vocabulary file: " << filepath.string() << "\n";
-			return false;
-		}
-	}
-
-	std::cout << "[OK] Serialized " << vocab_size << " text tokens to "
-	          << filepath.filename().string() << "\n"
-	          << std::flush;
-	return true;
+	return AxiomTokenizer::save_vocabulary(filepath, input);
 }
 
-static size_t utf8_sequence_length(const std::string& bytes, size_t offset)
-{
-	const size_t remaining = bytes.size() - offset;
-	const unsigned char lead = static_cast<unsigned char>(bytes[offset]);
-	if (lead < 0x80)
-	{
-		return 1;
-	}
-	if (lead >= 0xC2 && lead <= 0xDF && remaining >= 2)
-	{
-		const unsigned char second = static_cast<unsigned char>(bytes[offset + 1]);
-		if ((second & 0xC0) == 0x80)
-		{
-			return 2;
-		}
-	}
-	else if (lead >= 0xE0 && lead <= 0xEF && remaining >= 3)
-	{
-		const unsigned char second = static_cast<unsigned char>(bytes[offset + 1]);
-		const unsigned char third = static_cast<unsigned char>(bytes[offset + 2]);
-		const bool valid_second = (lead == 0xE0)   ? (second >= 0xA0 && second <= 0xBF)
-		                          : (lead == 0xED) ? (second >= 0x80 && second <= 0x9F)
-		                                           : ((second & 0xC0) == 0x80);
-		if (valid_second && (third & 0xC0) == 0x80)
-		{
-			return 3;
-		}
-	}
-	else if (lead >= 0xF0 && lead <= 0xF4 && remaining >= 4)
-	{
-		const unsigned char second = static_cast<unsigned char>(bytes[offset + 1]);
-		const unsigned char third = static_cast<unsigned char>(bytes[offset + 2]);
-		const unsigned char fourth = static_cast<unsigned char>(bytes[offset + 3]);
-		const bool valid_second = (lead == 0xF0)   ? (second >= 0x90 && second <= 0xBF)
-		                          : (lead == 0xF4) ? (second >= 0x80 && second <= 0x8F)
-		                                           : ((second & 0xC0) == 0x80);
-		if (valid_second && (third & 0xC0) == 0x80 && (fourth & 0xC0) == 0x80)
-		{
-			return 4;
-		}
-	}
-	return 0;
-}
-
-static void write_json_token(std::ostream& output, const std::string& raw_token)
-{
-	static constexpr char hex_digits[] = "0123456789abcdef";
-	for (size_t offset = 0; offset < raw_token.size();)
-	{
-		const unsigned char byte = static_cast<unsigned char>(raw_token[offset]);
-		if (byte < 0x80)
-		{
-			switch (byte)
-			{
-				case '"':
-					output << "\\\"";
-					break;
-				case '\\':
-					output << "\\\\";
-					break;
-				case '\b':
-					output << "\\b";
-					break;
-				case '\f':
-					output << "\\f";
-					break;
-				case '\n':
-					output << "\\n";
-					break;
-				case '\r':
-					output << "\\r";
-					break;
-				case '\t':
-					output << "\\t";
-					break;
-				default:
-					if (byte < 0x20 || byte == 0x7F)
-					{
-						output << "\\u00" << hex_digits[(byte >> 4) & 0x0F]
-						       << hex_digits[byte & 0x0F];
-					}
-					else
-					{
-						output << static_cast<char>(byte);
-					}
-					break;
-			}
-			++offset;
-			continue;
-		}
-
-		const size_t sequence_length = utf8_sequence_length(raw_token, offset);
-		if (sequence_length > 0)
-		{
-			output.write(raw_token.data() + offset, static_cast<std::streamsize>(sequence_length));
-			offset += sequence_length;
-		}
-		else
-		{
-			output << "<0x" << hex_digits[(byte >> 4) & 0x0F] << hex_digits[byte & 0x0F] << '>';
-			++offset;
-		}
-	}
-}
-
-// Saves vocabulary as JSON for human inspection and forensic diagnostics.
 bool Parser::save_vocabulary_JSON(const std::filesystem::path& filepath,
                                   const std::filesystem::path& dir,
                                   const Input& input)
 {
-	if (filepath.empty() || dir.empty())
-		return false;
-
-	const std::filesystem::path target_dir = std::filesystem::path(config::core_path) / dir;
-
-	std::error_code ec;
-	if (!std::filesystem::exists(target_dir, ec))
-	{
-		if (!std::filesystem::create_directories(target_dir, ec))
-		{
-			std::cerr << "[!] Failed to create JSON folder at: " << target_dir.string() << "\n";
-			return false;
-		}
-	}
-
-	// <core_path>/JSON/vocab.json
-	const std::filesystem::path full_path = target_dir / filepath;
-
-	// Temporary path <core_path>/JSON/vocab.json.tmp
-	const std::filesystem::path temp_path = full_path.string() + ".tmp";
-
-	std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
-	if (!out)
-	{
-		std::cerr << "[!] Write failure during vocabulary JSON.\n";
-		std::error_code rm_ec;
-		std::filesystem::remove(temp_path, rm_ec);
-		return false;
-	}
-
-	std::vector<std::pair<uint32_t, std::string>> sorted_vocab;
-	sorted_vocab.reserve(input.main_dictionary.size());
-	for (const auto& [eachWord, eachId] : input.main_dictionary)
-		sorted_vocab.emplace_back(eachId, eachWord);
-
-	std::sort(sorted_vocab.begin(),
-	          sorted_vocab.end(),
-	          [](const auto& a, const auto& b) { return a.first < b.first; });
-
-	out << "{\n";
-	bool first = true;
-	for (const auto& [eachId, eachWord] : sorted_vocab)
-	{
-		if (!first)
-			out << ",\n";
-		first = false;
-
-		out << "  \"";
-		write_json_token(out, eachWord);
-		out << "\": " << eachId;
-	}
-	out << "\n}\n";
-
-	out.close();
-	if (!out)
-	{
-		std::cerr << "[!] Write failure while flushing vocabulary JSON.\n";
-		std::error_code rm_ec;
-		std::filesystem::remove(temp_path, rm_ec);
-		return false;
-	}
-
-	// 5. Atomic Rename (.tmp -> target)
-	std::filesystem::rename(temp_path, full_path, ec);
-	if (ec)
-	{
-		std::error_code copy_error;
-		std::filesystem::copy_file(
-		    temp_path, full_path, std::filesystem::copy_options::overwrite_existing, copy_error);
-
-		std::error_code remove_error;
-		std::filesystem::remove(temp_path, remove_error);
-
-		if (copy_error)
-		{
-			std::cerr << "[!] Failed to finalize vocabulary JSON file: " << full_path.string()
-			          << "\n";
-			return false;
-		}
-	}
-
-	return true;
+	return AxiomTokenizer::save_vocabulary_json(filepath, dir, input);
 }
 
 bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input)
 {
-	std::ifstream in(filepath, std::ios::binary);
-	if (!in)
+	if (!AxiomTokenizer::load_vocabulary(filepath, input))
 	{
-		std::cerr << "[!] Failed to open vocabulary file: " << filepath.string() << "\n";
 		return false;
 	}
-
-	// 1. Validate Magic Header
-	char magic[4] = {};
-	in.read(magic, 4);
-	if (in.gcount() != 4 || magic[0] != 'A' || magic[1] != 'X' || magic[2] != 'V' ||
-	    magic[3] != 'K')
-	{
-		std::cerr << "[!] Fatal: Invalid magic bytes in vocab file: "
-		          << filepath.filename().string() << " (expected 'AXVK')\n";
-		return false;
-	}
-
-	// 2. Read Size and Allocate
-	uint64_t vocab_size = 0;
-	in.read(reinterpret_cast<char*>(&vocab_size), sizeof(uint64_t));
-	if (vocab_size > 2000000ULL)
-		return false;
-	if (!in)
-	{
-		std::cerr << "[!] Fatal: Corrupt vocabulary size header in " << filepath.filename().string()
-		          << "\n";
-		return false;
-	}
-
-	if (vocab_size == 0)
-	{
-		std::cout << "[i] Vocabulary file " << filepath.filename().string()
-		          << " contains 0 text tokens; preserving initialized vocabulary.\n";
-		in.close();
-		return true;
-	}
-
-	std::unordered_map<std::string, uint32_t> loaded_main;
-	std::unordered_map<uint32_t, std::string> loaded_reverse;
-	loaded_main.reserve(vocab_size);
-	loaded_reverse.reserve(vocab_size);
-	uint32_t loaded_next_id = vocab::TEXT_START_ID;
-
-	// 3. Reconstruct Dictionaries into staged locals (atomic against truncated files)
-	for (uint64_t i = 0; i < vocab_size; ++i)
-	{
-		uint32_t word_len = 0;
-		in.read(reinterpret_cast<char*>(&word_len), sizeof(uint32_t));
-		if (word_len > 10485760U)
-			return false;
-		if (!in)
-		{
-			std::cerr << "[!] Incomplete vocabulary entry length at index " << i << "\n";
-			return false;
-		}
-
-		std::string word(word_len, '\0');
-		in.read(word.data(), word_len);
-		if (!in)
-		{
-			std::cerr << "[!] Incomplete vocabulary word data at index " << i << "\n";
-			return false;
-		}
-
-		uint32_t id = 0;
-		in.read(reinterpret_cast<char*>(&id), sizeof(uint32_t));
-		if (!in)
-		{
-			std::cerr << "[!] Incomplete vocabulary token ID at index " << i << "\n";
-			return false;
-		}
-
-		loaded_main[word] = id;
-		loaded_reverse[id] = word;
-		if (id <= vocab::TEXT_MAX_ID && id >= loaded_next_id)
-		{
-			loaded_next_id = id + 1;
-		}
-	}
-
-	// 4. Read optional BPE1 trailer (absent in legacy AXVK v1 files)
-	bool loaded_byte_pair = false;
-	std::vector<BytePairMerge> loaded_merges;
-	char trailer_magic[4] = {};
-	in.read(trailer_magic, sizeof(trailer_magic));
-	const std::streamsize trailer_bytes = in.gcount();
-	if (trailer_bytes != 0)
-	{
-		if (trailer_bytes != 4 || std::memcmp(trailer_magic, "BPE1", 4) != 0)
-		{
-			std::cerr << "[!] Corrupt trailing BPE metadata in vocabulary file: "
-			          << filepath.filename().string() << "\n";
-			return false;
-		}
-		uint64_t merge_count = 0;
-		in.read(reinterpret_cast<char*>(&merge_count), sizeof(uint64_t));
-		if (!in || merge_count > 2000000ULL)
-		{
-			std::cerr << "[!] Invalid BPE merge count in vocabulary file: "
-			          << filepath.filename().string() << "\n";
-			return false;
-		}
-		loaded_merges.resize(static_cast<size_t>(merge_count));
-		for (uint64_t m = 0; m < merge_count; ++m)
-		{
-			BytePairMerge& merge = loaded_merges[static_cast<size_t>(m)];
-			in.read(reinterpret_cast<char*>(&merge.left_token), sizeof(uint32_t));
-			in.read(reinterpret_cast<char*>(&merge.right_token), sizeof(uint32_t));
-			in.read(reinterpret_cast<char*>(&merge.merged_token), sizeof(uint32_t));
-			if (!in || loaded_reverse.find(merge.merged_token) == loaded_reverse.end())
-			{
-				std::cerr << "[!] Corrupt BPE merge entry at index " << m << " in "
-				          << filepath.filename().string() << "\n";
-				return false;
-			}
-		}
-		loaded_byte_pair = true;
-	}
-
-	in.close();
-	input.main_dictionary = std::move(loaded_main);
-	input.reverse_main_dictionary = std::move(loaded_reverse);
-	input.embedding_table.clear();
-	input.decode_ids.clear();
-	input.decode_vectors.clear();
-	input.last_token = std::numeric_limits<uint32_t>::max();
-	input.next_text_id = loaded_next_id;
-	input.byte_pair_enabled = loaded_byte_pair;
-	input.byte_pair_merges = std::move(loaded_merges);
-	rebuild_merge_ranks(input);
 	build_embedding_table(input);
-	std::cout << "[OK] Loaded " << vocab_size << " vocabulary tokens from "
-	          << filepath.filename().string() << "\n"
-	          << std::flush;
 	return true;
 }

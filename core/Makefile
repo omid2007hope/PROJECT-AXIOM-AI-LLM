@@ -87,16 +87,16 @@ $(CUDA_DLL): $(CUDA_OBJS)
 
 # ─── Link CPU + GPU into the app ──────────────────────────────────────────────
 $(APP_TARGET): $(APP_OBJS) $(CUDA_DLL)
-	$(CXX) $(CXXFLAGS) $(APP_OBJS) $(CUDA_LINK) -o $(APP_TARGET) -lpsapi -lws2_32 -lz
+	$(CXX) $(CXXFLAGS) $(APP_OBJS) $(CUDA_LINK) -o $(APP_TARGET) -lpsapi -lws2_32 -lz -licuuc -licuin -licudt
 
 # ─── Link CPU + GPU into the test binary ──────────────────────────────────────
 $(TEST_TARGET): $(TEST_OBJS) $(CUDA_DLL)
-	$(CXX) $(CXXFLAGS) $(TEST_OBJS) $(CUDA_LINK) -o $(TEST_TARGET) -lpsapi -lws2_32 -lz
+	$(CXX) $(CXXFLAGS) $(TEST_OBJS) $(CUDA_LINK) -o $(TEST_TARGET) -lpsapi -lws2_32 -lz -licuuc -licuin -licudt
 
 # ─── Shared library DLL target for Python bindings ───────────────────────────
 dll: $(DLL_OBJS) $(CUDA_DLL)
 	@mkdir -p build ../build
-	$(CXX) $(CXXFLAGS) -shared -o $(DLL_TARGET) $(DLL_OBJS) $(CUDA_LINK) -lpsapi -lws2_32 -lz
+	$(CXX) $(CXXFLAGS) -shared -o $(DLL_TARGET) $(DLL_OBJS) $(CUDA_LINK) -lpsapi -lws2_32 -lz -licuuc -licuin -licudt
 	@cp -f $(DLL_TARGET) ../build/axiom_core.dll
 
 # ─── CUDA Kernel Loss Test Binary ─────────────────────────────────────────────

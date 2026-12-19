@@ -17,7 +17,7 @@
 #include <fstream>
 #include <iostream>
 
-#include "../../include/parser.hpp"
+#include "../../include/config.hpp"
 
 std::vector<uint8_t> CompressAudio::tokens_to_pcm(const std::vector<uint32_t>& tokens) {
 	std::vector<uint8_t> pcm_bytes;

@@ -12,6 +12,7 @@
  */
 
 #include "../include/parser.hpp"
+#include "../include/tokenizer.hpp"
 #include "test_header.hpp"
 
 bool test_tokenization() {
@@ -171,23 +172,34 @@ bool test_tokenization() {
 	Parser freq_parser(true, test_embedded_path(), {freq_test_dir});
 	size_t freq_files = freq_parser.bulk_tokenize_directory(freq_test_dir, freq_input, 0, 3);
 
-	test_check_eq(freq_files, static_cast<size_t>(1), "bulk_tokenize_directory processed BPE corpus", s_pass, s_fail);
-	test_check(freq_input.byte_pair_enabled, "bulk_tokenize_directory enables native byte-level BPE", s_pass, s_fail);
-	test_check(freq_input.main_dictionary.size() > 256, "BPE vocabulary includes 256 base bytes plus learned merges", s_pass, s_fail);
-	test_check(!freq_input.byte_pair_merges.empty(), "BPE learned frequent subword merges (count >= 3)", s_pass, s_fail);
+	test_check_eq(freq_files, static_cast<size_t>(1), "bulk_tokenize_directory processed AxiomTokenizer corpus", s_pass, s_fail);
+	test_check(freq_input.byte_pair_enabled, "bulk_tokenize_directory enables lossless byte-backed AxiomTokenizer", s_pass, s_fail);
+	test_check(freq_input.main_dictionary.size() > 256, "Vocabulary includes 256 base bytes plus clean corpus words", s_pass, s_fail);
+	test_check(freq_input.main_dictionary.contains("common") &&
+		   freq_input.main_dictionary.contains("frequent") &&
+		   !freq_input.main_dictionary.contains("rare"),
+		   "AxiomTokenizer promotes frequent words (count >= 3) and skips rare words", s_pass, s_fail);
 
-	bool all_base_bytes_in_partition = true;
-	for (uint32_t byte_value = 0; byte_value < 256U; ++byte_value) {
-		const uint32_t expected_id = vocab::TEXT_START_ID + byte_value;
+	bool ascii_prefix_exact = true;
+	for (size_t idx = 0; idx < AxiomTokenizer::base_ascii_characters.size(); ++idx) {
+		const uint32_t expected_id = vocab::TEXT_START_ID + static_cast<uint32_t>(idx);
 		auto rev_it = freq_input.reverse_main_dictionary.find(expected_id);
 		if (rev_it == freq_input.reverse_main_dictionary.end() ||
 		    rev_it->second.size() != 1 ||
-		    static_cast<unsigned char>(rev_it->second[0]) != byte_value) {
-			all_base_bytes_in_partition = false;
+		    rev_it->second[0] != AxiomTokenizer::base_ascii_characters[idx]) {
+			ascii_prefix_exact = false;
 			break;
 		}
 	}
-	test_check(all_base_bytes_in_partition, "All 256 base bytes mapped at [TEXT_START_ID..TEXT_START_ID+255]", s_pass, s_fail);
+	test_check(ascii_prefix_exact, "All 97 printable ASCII chars mapped at [TEXT_START_ID..TEXT_START_ID+96]", s_pass, s_fail);
+
+	std::array<uint32_t, 256> resolved_bytes {};
+	const bool all_base_bytes_in_partition =
+		AxiomTokenizer::resolve_byte_tokens(freq_input, resolved_bytes) &&
+		std::all_of(resolved_bytes.begin(), resolved_bytes.end(), [](uint32_t id) {
+			return id >= vocab::TEXT_START_ID && id < vocab::TEXT_START_ID + 256U;
+		});
+	test_check(all_base_bytes_in_partition, "All 256 base bytes mapped uniquely inside [TEXT_START_ID..TEXT_START_ID+255]", s_pass, s_fail);
 
 	bool all_bpe_ids_in_bounds = true;
 	for (const auto& [word, id] : freq_input.main_dictionary) {
@@ -300,20 +312,62 @@ bool test_tokenization() {
 			}
 		}
 		test_check(prior_ids_immutable,
-			   "preserve_vocabulary keeps every existing BPE token ID immutable", s_pass, s_fail);
+			   "preserve_vocabulary keeps every existing token ID immutable", s_pass, s_fail);
 		test_check(prior_merges_immutable,
-			   "preserve_vocabulary keeps existing BPE merge ranks immutable", s_pass, s_fail);
-		test_check(cont_input.byte_pair_merges.size() > prior_merges.size() &&
+			   "preserve_vocabulary keeps existing merge table immutable", s_pass, s_fail);
+		test_check(cont_input.main_dictionary.size() > prior_dictionary.size() &&
+			   cont_input.main_dictionary.contains("gamma") &&
 			   compute_vocabulary_checksum(cont_input) != prior_checksum,
-			   "preserve_vocabulary appends new merges and updates vocabulary checksum", s_pass, s_fail);
+			   "preserve_vocabulary appends new words and updates vocabulary checksum", s_pass, s_fail);
 		const std::string cont_probe = "alpha beta gamma unseenneologism!";
 		const std::vector<uint32_t> cont_tokens =
 			cont_parser.tokenize_for_inference(cont_input, cont_probe);
 		test_check(std::find(cont_tokens.begin(), cont_tokens.end(), vocab::UNK) == cont_tokens.end() &&
 			   cont_parser.decode_byte_tokens(cont_input, cont_tokens) == cont_probe,
-			   "Continual BPE encodes old + new + unseen terms losslessly with 0 <UNK>",
+			   "Continual AxiomTokenizer encodes old + new + unseen terms losslessly with 0 <UNK>",
 			   s_pass, s_fail);
 		std::filesystem::remove_all(cont_dir, ec);
+	}
+
+	// ── AxiomTokenizer ICU NFKC, Filter Hygiene, Chat Tokens & Compact Active Bound ─
+	std::cout << "\n[+] AxiomTokenizer ICU NFKC, Filter Hygiene & Slot Integrity\n";
+	{
+		Input hygiene_input;
+		Parser hygiene_parser(true, test_embedded_path(), {freq_test_dir});
+		const std::string hygiene_corpus =
+			"\xEF\xAC\x81le \xEF\xAC\x81le doesn't didn't isn't can't can can "
+			"aaabbb technicallly baaad std cpp ptr";
+		hygiene_parser.train_byte_tokenizer(hygiene_input, {hygiene_corpus}, 1);
+
+		test_check(hygiene_input.main_dictionary.contains("file"),
+			   "ICU NFKC decomposes ligature 'ﬁle' -> 'file'", s_pass, s_fail);
+		test_check(!hygiene_input.main_dictionary.contains("doesn") &&
+			   !hygiene_input.main_dictionary.contains("didn") &&
+			   !hygiene_input.main_dictionary.contains("isn") &&
+			   hygiene_input.main_dictionary.contains("can"),
+			   "Contraction 't stems rejected while standalone 'can' is kept", s_pass, s_fail);
+		test_check(!hygiene_input.main_dictionary.contains("aaabbb") &&
+			   !hygiene_input.main_dictionary.contains("technicallly") &&
+			   !hygiene_input.main_dictionary.contains("baaad") &&
+			   hygiene_input.main_dictionary.contains("std") &&
+			   hygiene_input.main_dictionary.contains("cpp") &&
+			   hygiene_input.main_dictionary.contains("ptr"),
+			   "Triple-repeat garbage rejected while tech acronyms (std/cpp/ptr) are kept", s_pass, s_fail);
+		test_check(compute_active_vocabulary(hygiene_input, axiom::VOCAB_SIZE) < vocab::EXPANSION_START_ID,
+			   "compute_active_vocabulary stays compact (not inflated by dormant EXP slots)", s_pass, s_fail);
+
+		const std::string chat_probe = "<|im_start|>std<|im_end|><|assistance|><|end_of_turn|>";
+		const std::vector<uint32_t> chat_tokens =
+			hygiene_parser.tokenize_for_inference(hygiene_input, chat_probe);
+		test_check(chat_tokens.size() == 5 &&
+			   chat_tokens[0] == vocab::IM_START &&
+			   chat_tokens[2] == vocab::IM_END &&
+			   chat_tokens[3] == vocab::ASSISTANCE &&
+			   chat_tokens[4] == vocab::END_OF_TURN,
+			   "Chat control wire markers map directly to IDs [4..7]", s_pass, s_fail);
+		test_check(hygiene_parser.token_to_string(hygiene_input, vocab::IM_START) == "<|im_start|>" &&
+			   hygiene_parser.token_to_string(hygiene_input, vocab::END_OF_TURN) == "<|end_of_turn|>",
+			   "token_to_string decodes chat control IDs [4..7]", s_pass, s_fail);
 	}
 
 	// Clean up frequency test folder

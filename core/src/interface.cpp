@@ -393,12 +393,12 @@ bool AI::generate(const std::string& prompt,
 		return false;
 	}
 
-	// Build allowed-token mask from active dictionaries so PAD, UNK, and unmapped holes never emit
+	// Build allowed-token mask: active text/media tokens only (mask specials [0..7] and dormant EXP slots)
 	std::vector<uint8_t> allowed_token(vocab_sz, 0U);
 	size_t allowed_count = 0;
 	auto allow_id = [&](uint32_t id)
 	{
-		if (id < vocab_sz && id != vocab::PAD && id != vocab::UNK && id != vocab::BOS &&
+		if (id < vocab_sz && id > vocab::END_OF_TURN && id <= vocab::TEXT_MAX_ID &&
 		    allowed_token[id] == 0U)
 		{
 			allowed_token[id] = 1U;
@@ -432,16 +432,21 @@ bool AI::generate(const std::string& prompt,
 	}
 	if (allowed_count == 0)
 	{
-		for (size_t id = 2; id < vocab_sz; ++id)
+		const size_t fallback_start =
+		    (vocab_sz > vocab::TEXT_START_ID) ? vocab::TEXT_START_ID : (vocab::END_OF_TURN + 1U);
+		const size_t fallback_end =
+		    std::min<size_t>(vocab_sz, static_cast<size_t>(vocab::TEXT_MAX_ID) + 1ULL);
+		for (size_t id = fallback_start; id < fallback_end; ++id)
 		{
-			if (id != vocab::BOS)
-			{
-				allowed_token[id] = 1U;
-				++allowed_count;
-			}
+			allowed_token[id] = 1U;
+			++allowed_count;
 		}
 	}
-	const bool allow_eos = (vocab::EOS < vocab_sz);
+	const bool allow_stop_tokens = (vocab::EOS < vocab_sz);
+	auto is_stop_token = [](uint32_t id) -> bool
+	{
+		return id == vocab::EOS || id == vocab::IM_END || id == vocab::END_OF_TURN;
+	};
 
 	// Hoist PRNG once outside the token loop so draws are properly independent
 	std::mt19937_64 rng(config.seed != 0 ? config.seed : std::random_device {}());
@@ -454,7 +459,7 @@ bool AI::generate(const std::string& prompt,
 		const float inv_temp =
 		    (config.temperature > 1e-4f) ? (1.0f / config.temperature) : 1.0f;
 
-		const bool eos_allowed_now = (allow_eos && step_index >= 4);
+		const bool stop_allowed_now = (allow_stop_tokens && step_index >= 4);
 
 		if (config.temperature <= 1e-4f)
 		{
@@ -464,7 +469,8 @@ bool AI::generate(const std::string& prompt,
 
 			for (uint32_t id = 1; id < vocab_sz; ++id)
 			{
-				const bool valid = (id == vocab::EOS) ? eos_allowed_now : (allowed_token[id] != 0U);
+				const bool valid =
+				    is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
 					continue;
 
@@ -494,7 +500,8 @@ bool AI::generate(const std::string& prompt,
 
 			for (uint32_t id = 1; id < vocab_sz; ++id)
 			{
-				const bool valid = (id == vocab::EOS) ? eos_allowed_now : (allowed_token[id] != 0U);
+				const bool valid =
+				    is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 
 				if (!valid || !std::isfinite(scores[id]))
 					continue;
@@ -550,7 +557,8 @@ bool AI::generate(const std::string& prompt,
 		{
 			for (uint32_t id = 1; id < vocab_sz; ++id)
 			{
-				const bool valid = (id == vocab::EOS) ? eos_allowed_now : (allowed_token[id] != 0U);
+				const bool valid =
+				    is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
 					continue;
 
@@ -740,7 +748,7 @@ bool AI::generate(const std::string& prompt,
 			}
 
 			uint32_t token_id = sample_from_scores(logits, true, step, recent_tokens);
-			if (token_id == 0 || (token_id == vocab::EOS && step >= 4))
+			if (token_id == 0 || (is_stop_token(token_id) && step >= 4))
 			{
 				break;
 			}
@@ -801,7 +809,7 @@ bool AI::generate(const std::string& prompt,
 		{
 			token_id = parser.decode_token(input, prediction);
 		}
-		if (token_id == 0 || (token_id == vocab::EOS && step >= 4))
+		if (token_id == 0 || (is_stop_token(token_id) && step >= 4))
 		{
 			break;
 		}

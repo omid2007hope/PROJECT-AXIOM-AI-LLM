@@ -18,7 +18,7 @@
 #include <fstream>
 #include <iostream>
 
-#include "../../include/parser.hpp"
+#include "../../include/config.hpp"
 
 namespace {
 void write_little_u16(uint8_t* destination, uint16_t value) {

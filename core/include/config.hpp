@@ -313,15 +313,15 @@ constexpr uint32_t IM_END = 5;
 constexpr uint32_t ASSISTANCE = 6;
 constexpr uint32_t END_OF_TURN = 7;
 
-// Slots [8 .. 263]: Discrete image bytes (255 slots for 0x00..0xFF, packed right above special IDs)
+// Slots [8 .. 263]: Discrete image bytes (256 slots for 0x00..0xFF, packed right above special IDs)
 constexpr uint32_t VISUAL_START_ID = 8;
 constexpr uint32_t VISUAL_END_ID = 263;
 
-// Slots [264 .. 519]: Discrete video bytes (255 disjoint slots for 0x00..0xFF)
+// Slots [264 .. 519]: Discrete video bytes (256 disjoint slots for 0x00..0xFF)
 constexpr uint32_t VIDEO_START_ID = 264;
 constexpr uint32_t VIDEO_END_ID = 519;
 
-// Slots [520 .. 775]: Discrete acoustic bytes (255 slots for 0x00..0xFF)
+// Slots [520 .. 775]: Discrete acoustic bytes (256 slots for 0x00..0xFF)
 constexpr uint32_t ACOUSTIC_START_ID = 520;
 constexpr uint32_t ACOUSTIC_END_ID = 775;
 

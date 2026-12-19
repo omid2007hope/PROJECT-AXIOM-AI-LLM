@@ -120,7 +120,7 @@ inline uint64_t compute_vocabulary_checksum(const Input& input)
 	};
 	auto mix_value = [&](auto value) { mix_bytes(&value, sizeof(value)); };
 
-	const char version_tag[8] = {'A', 'X', 'V', 'O', 'C', 'A', 'B', '2'};
+	const char version_tag[8] = {'A', 'X', 'V', 'O', 'C', 'A', 'B', '3'};
 	mix_bytes(version_tag, sizeof(version_tag));
 	mix_value(static_cast<uint8_t>(input.byte_pair_enabled ? 1U : 0U));
 
@@ -169,10 +169,15 @@ inline size_t compute_active_vocabulary(const Input& input, size_t max_vocabular
 	size_t highest_token = 0;
 	if (input.next_text_id > vocab::TEXT_START_ID)
 	{
-		highest_token = static_cast<size_t>(input.next_text_id);
+		highest_token = std::min<size_t>(static_cast<size_t>(input.next_text_id),
+		                                 static_cast<size_t>(vocab::TEXT_MAX_ID) + 1ULL);
 	}
 	for (const auto& entry : input.main_dictionary)
 	{
+		if (entry.second > vocab::TEXT_MAX_ID)
+		{
+			continue;
+		}
 		const size_t candidate = static_cast<size_t>(entry.second) + 1ULL;
 		if (candidate > highest_token)
 		{
