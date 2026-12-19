@@ -134,7 +134,7 @@ struct Config
 	static constexpr float rope_theta = AXIOM_ROPE_THETA;
 	static constexpr uint32_t max_seq_len_cap =
 	    static_cast<uint32_t>(axiom::PAGED_TOTAL_BLOCKS * axiom::PAGED_BLOCK_SIZE); // 32768U
-	static constexpr size_t mmap_qchunk_bytes =
+	static constexpr size_t mmap_chunk_bytes =
 	    128ULL * 1024ULL * 1024ULL; // 128 MB for 16 GB DDR5 safety
 	static constexpr size_t paged_total_blocks = axiom::PAGED_TOTAL_BLOCKS;
 	static constexpr size_t paged_block_size = axiom::PAGED_BLOCK_SIZE;
@@ -190,6 +190,9 @@ struct Config
 	static constexpr const char* weights_file = "weights.axiom";
 	static constexpr const char* vocab_file = "vocab.axiom";
 	static constexpr const char* vocab_file_JSON = "vocab.json";
+	static constexpr const char* llm_weights_file = "axiom.axiom";
+	static constexpr const char* llm_weights_3b_file = "axiom3b.axiom";
+	static constexpr const char* llm_vocab_file = "axiom_vocab.axiom";
 };
 
 namespace config
@@ -289,7 +292,7 @@ constexpr const char* llm_vocab_file = Config::llm_vocab_file;
 
 namespace vocab
 {
-constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,940
+constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,936
 
 /*
 PAD fills shorter sequences so batches form a rectangle; it is masked out of attention and loss computation. ⁠
@@ -330,7 +333,10 @@ constexpr uint32_t TEXT_MAX_ID = 151043;
 constexpr uint32_t EXPANSION_START_ID = 151044;
 constexpr uint32_t EXPANSION_MAX_ID = 151555;
 
-static_assert(EOS + 1 == VISUAL_START_ID, "Special and VISUAL vocab ranges must be contiguous");
+static_assert(EOS + 1 == IM_START, "Special and chat control vocab ranges must be contiguous");
+
+static_assert(END_OF_TURN + 1 == VISUAL_START_ID,
+              "Chat control and VISUAL vocab ranges must be contiguous");
 
 static_assert(VISUAL_END_ID - VISUAL_START_ID + 1 == 256,
               "VISUAL codebook must have 256 byte slots");
