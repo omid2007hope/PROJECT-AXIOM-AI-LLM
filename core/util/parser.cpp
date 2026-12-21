@@ -12,7 +12,6 @@
  */
 
 #include "../include/parser.hpp"
-#include "../include/tokenizer.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,6 +34,7 @@
 #include "../include/decompressor/decompress_image.hpp"
 #include "../include/decompressor/decompress_video.hpp"
 #include "../include/Identifier.hpp"
+#include "../include/tokenizer.hpp"
 
 // Data Streaming (or Batching).
 
@@ -724,11 +724,12 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 
 		if (has_documents)
 		{
-			const size_t words_added = AxiomTokenizer::build_vocabulary(input,
-			                                                            word_counts,
-			                                                            min_frequency,
-			                                                            config::default_token_budget,
-			                                                            preserve_vocabulary);
+			const size_t words_added =
+			    AxiomTokenizer::build_vocabulary(input,
+				                                 word_counts,
+				                                 min_frequency,
+				                                 config::default_token_budget,
+				                                 preserve_vocabulary);
 			if (input.byte_pair_enabled && (developer_mode || words_added > 0))
 			{
 				std::cout << "  [+] AxiomTokenizer (ICU NFKC, min count >= "
@@ -1109,8 +1110,7 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 			const size_t usable_val_budget =
 			    (val_budget > separator_tokens) ? (val_budget - separator_tokens) : val_budget;
 			const size_t block_val_len = std::min(
-			    seg_len - min_val_tokens,
-			    std::max(min_val_tokens, usable_val_budget / num_blocks));
+			    seg_len - min_val_tokens, std::max(min_val_tokens, usable_val_budget / num_blocks));
 
 			std::ifstream staging_in(staging_path, std::ios::binary);
 			std::ofstream raw_out(raw_train_path, std::ios::binary | std::ios::trunc);
