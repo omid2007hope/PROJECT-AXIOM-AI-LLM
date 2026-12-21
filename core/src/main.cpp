@@ -667,19 +667,26 @@ void run_chat_engine(AI& ai,
 		return;
 	}
 
-	const std::string system_prompt =
-	    "<|im_start|>system\nYou are Project Axiom, an expert C++23, CUDA, and systems programming AI.<|im_end|>\n";
-	std::string conversation_history = system_prompt;
-	std::string trained_history;
-	float current_temp = config::default_temperature;
+	std::string chat_history = std::string("<|im_start|>system\n") +
+	                           config::positive_prompt + "\n\n" + config::negative_prompt +
+	                           "<|im_end|>\n";
+	const size_t system_prompt_length = chat_history.size();
 
+	float current_temp = config::default_temperature;
+	size_t chat_count = 0;
 	std::string user_input;
+
 	while (true)
 	{
 		std::cout << "\n\033[1;36mYou ❯ \033[0m" << std::flush;
+
 		if (!std::getline(std::cin, user_input))
+		{
 			break;
+		}
+
 		strip_utf8_bom(user_input);
+
 		while (!user_input.empty() &&
 		       (user_input.back() == '\r' || user_input.back() == ' ' || user_input.back() == '\t'))
 		{
@@ -688,18 +695,23 @@ void run_chat_engine(AI& ai,
 
 		if (user_input.empty())
 			continue;
+
 		if (user_input == "exit" || user_input == "quit" || user_input == ":q")
 		{
 			std::cout << "\033[90mExiting chat session.\033[0m\n";
 			break;
 		}
+
 		if (user_input == "clear" || user_input == "reset")
 		{
-			conversation_history = system_prompt;
-			trained_history.clear();
+			chat_history.resize(system_prompt_length);
+			chat_count = 0;
+			ai.clear_attention_cache();
+
 			std::cout << "\033[33m[Axiom] Context memory reset.\033[0m\n";
 			continue;
 		}
+
 		if (user_input.rfind("temp ", 0) == 0)
 		{
 			bool valid = false;
@@ -737,9 +749,9 @@ void run_chat_engine(AI& ai,
 		bool first_token = true;
 		size_t token_count = 0;
 
-		trained_history += "User: " + user_input + "\nAssistant: ";
+		chat_history += "User: " + user_input + "\nAssistant: ";
 
-		ai.generate(trained_history,
+		ai.generate(chat_history,
 		            parser,
 		            input,
 		            config::default_max_new_tokens,
@@ -764,16 +776,17 @@ void run_chat_engine(AI& ai,
 			            }
 		            });
 		std::cout << "\n";
-		trained_history += assistant_reply + "\n";
+		chat_history += assistant_reply + "\n";
+		++chat_count;
 
-		while (trained_history.size() > 12288)
+		while (chat_history.size() > 12288)
 		{
-			const size_t next_turn = trained_history.find("User: ", 1);
+			const size_t next_turn = chat_history.find("User: ", system_prompt_length + 1);
 			if (next_turn == std::string::npos)
 			{
 				break;
 			}
-			trained_history.erase(0, next_turn);
+			chat_history.erase(system_prompt_length, next_turn - system_prompt_length);
 		}
 
 		auto t_end = std::chrono::steady_clock::now();

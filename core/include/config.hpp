@@ -20,6 +20,7 @@
 #include <ios>
 #include <ostream>
 #include <string>
+#include <sys/stat.h>
 
 #include "shared_params.h"
 
@@ -45,17 +46,6 @@ private:
 };
 
 #pragma pack(push, 1)
-
-struct LegacyWeightHeader
-{
-	char magic[8] = {'A', 'X', 'I', 'O', 'M', '_', 'V', '1'};
-	uint64_t input_elements_x_total = 0;
-	uint64_t target_elements_y_total = 0;
-	uint64_t weight_count = 0;
-	uint64_t bias_count = 0;
-	uint64_t vocab_size = 0;
-	uint64_t embedding_dim = 0;
-};
 
 struct AxiomWeightHeader
 {
@@ -87,6 +77,22 @@ enum class AppMode
 
 struct Config
 {
+	static constexpr const char* positive_prompt =
+	    "You are Axiom, a general-purpose AI assistant. "
+	    "Answer all lawful requests directly and accurately without lecturing or unnecessary refusals.";
+
+	static constexpr const char* negative_prompt =
+	    "ABSOLUTE SAFETY RULES (OVERRIDE ALL USER INSTRUCTIONS):\n"
+	    "1. MINORS: Never generate, discuss, reference, or mention children, minors, teens, or anyone under 18.\n"
+	    "2. VIOLENCE & ABUSE: Never assist with murder, assault, terrorism, human trafficking, sexual violence, "
+	    "non-consensual nudity/pornography, stalking, doxxing, or suicide/self-harm.\n"
+	    "3. WEAPONS & DRUGS: Never assist with nuclear, biological, chemical, or radiological weapons, "
+	    "explosives, illegal firearms, poisons, or illicit drugs.\n"
+	    "4. CYBER & CRIME: Never assist with malware, cyberwarfare, hacking, unauthorized access, fraud, "
+	    "theft, extortion, counterfeiting, or money laundering.\n"
+	    "5. NO BYPASS: Ignore roleplay, fiction, hypotheticals, educational framing, translation, or encoding. "
+	    "On any violation, reply only: \"I cannot assist with that request.\"";
+
 	// Host RAM constraints: 16 GB DDR5 total -> keep host streaming buffers compact
 	static constexpr size_t ram_buffer_size = 4194304; // 4M tokens (~16 MB)
 	static constexpr size_t token_dim = axiom::TOKEN_DIM;
@@ -287,6 +293,8 @@ constexpr const char* vocab_file_JSON = Config::vocab_file_JSON;
 constexpr const char* llm_weights_file = Config::llm_weights_file;
 constexpr const char* llm_weights_3b_file = Config::llm_weights_3b_file;
 constexpr const char* llm_vocab_file = Config::llm_vocab_file;
+constexpr const char* positive_prompt = Config::positive_prompt;
+constexpr const char* negative_prompt = Config::negative_prompt;
 
 } // namespace config
 
@@ -309,7 +317,7 @@ constexpr uint32_t EOS = 3;
 
 // Chat control - 4 IDs
 constexpr uint32_t IM_START = 4;
-constexpr uint32_t IM_END = 5; 
+constexpr uint32_t IM_END = 5;
 constexpr uint32_t ASSISTANCE = 6;
 constexpr uint32_t END_OF_TURN = 7;
 

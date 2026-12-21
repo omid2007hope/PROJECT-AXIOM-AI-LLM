@@ -138,13 +138,24 @@ public:
 	TransformerLayout resolve_transformer_layout() const noexcept;
 
 	// KV cache for trained AXIOM_V1 transformer decoding
-	std::vector<void*> trained_key_caches;
-	std::vector<void*> trained_value_caches;
+	// Per-layer GPU Key cache [max_seq_len * dim]; host vector of opaque device pointers (underlying: __nv_bfloat16*).
+	// Origin: allocated in AI::ensure_trained_cache (ai.cpp), written from scratch->d_key in forward_trained_step (forward_pass.cu).
+	std::vector<void*> cached_attention_keys;
+	// Per-layer GPU Value cache [max_seq_len * dim]; host vector of opaque device pointers (underlying: __nv_bfloat16*).
+	// Origin: allocated in AI::ensure_trained_cache (ai.cpp), written from scratch->d_value in forward_trained_step (forward_pass.cu).
+	std::vector<void*> cached_attention_values;
+	// Prefix-cache token IDs matching the active KV cache; host vector of opaque device pointers (intended: uint32_t).
+	// Origin: added for INF-01 (sprint_1.md); currently unpopulated, only freed/cleared in AI::release_trained_cache (ai.cpp).
+	std::vector<void*> cached_prefix_tokens;
+
 	size_t trained_cache_capacity = 0;
 	size_t trained_cache_dim = 0;
-	void* trained_logits_buffer = nullptr;
+
 	size_t trained_logits_capacity = 0;
+
+	void* trained_logits_buffer = nullptr;
 	bool ensure_trained_cache(size_t max_seq_len);
+	void clear_attention_cache();
 	void release_trained_cache();
 	bool step_trained_transformer(uint32_t token_id,
 	                              size_t token_pos,

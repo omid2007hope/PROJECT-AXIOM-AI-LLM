@@ -302,7 +302,7 @@ Holds host-side FP32 buffers for one parsed transformer checkpoint layer prior t
 - **Control Flow & Edge-Case Guards:**
   1. Returns `false` if `!enable_transformer`, `layer_weights.empty()`, `gpu_embeddings.d_table == nullptr`, or `max_seq_len == 0`.
   2. Derives `dim = layer_weights[0].transformer_dim` and `vocab_bound = (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size`. Rejects if either is `0`.
-  3. Checks `kv_ready` (`trained_key_caches.size() == layer_count`, `trained_value_caches.size() == layer_count`, `trained_cache_capacity >= max_seq_len`, `trained_cache_dim == dim`).
+  3. Checks `kv_ready` (`cached_attention_keys.size() == layer_count`, `cached_attention_values.size() == layer_count`, `trained_cache_capacity >= max_seq_len`, `trained_cache_dim == dim`).
   4. If not ready: calls `release_trained_cache()`, allocates `max_seq_len * dim * sizeof(uint16_t)` device bytes for K and V cache at each layer `0 .. layer_count - 1`. On any allocation failure, calls `release_trained_cache()` and returns `false`.
   5. Ensures `trained_logits_buffer` has capacity `>= vocab_bound * sizeof(float)`; reallocates if missing or undersized, releasing all trained cache state on allocation failure.
 
@@ -313,7 +313,7 @@ Holds host-side FP32 buffers for one parsed transformer checkpoint layer prior t
 - **Signature:** `void AI::release_trained_cache()`
 - **Parameters:** None.
 - **Return Value:** `void`.
-- **Behavior:** Frees every non-null device pointer in `trained_key_caches` and `trained_value_caches`, clears both vectors, resets `trained_cache_capacity = 0` and `trained_cache_dim = 0`, and frees/nullifies `trained_logits_buffer` (`trained_logits_capacity = 0`).
+- **Behavior:** Frees every non-null device pointer in `cached_attention_keys` and `cached_attention_values`, clears both vectors, resets `trained_cache_capacity = 0` and `trained_cache_dim = 0`, and frees/nullifies `trained_logits_buffer` (`trained_logits_capacity = 0`).
 
 ---
 
@@ -327,7 +327,7 @@ Holds host-side FP32 buffers for one parsed transformer checkpoint layer prior t
   ```
 - **Parameters:**
   - `token_id` — input token ID to step.
-  - `token_pos` — zero-based position in `trained_key_caches`/`trained_value_caches`.
+  - `token_pos` — zero-based position in `cached_attention_keys`/`cached_attention_values`.
   - `out_logits` — optional host output vector receiving `vocab_bound` FP32 logits when non-null.
 - **Return Value:** `bool` (`true` on successful kernel launch and optional logits download).
 - **Control Flow & CUDA Details:**
@@ -614,7 +614,7 @@ Holds host-side FP32 buffers for one parsed transformer checkpoint layer prior t
 ## 5. Memory Lifecycle, Concurrency & Invariants
 
 - **Ownership & Deterministic Teardown:**
-  - `AI` owns `compute_stream_`, host mirrors (`host_weights`, `host_bias`, `host_embeddings`), training/transformer descriptors (`gpu_weights`, `gpu_activations`, `gpu_portion`, `gpu_embeddings`, `layer_weights`, `layer_activations`), trained KV caches (`trained_key_caches`, `trained_value_caches`, `trained_logits_buffer`), and the `XIOM` inference arena (`d_weights_arena_`), working buffers, `d_block_table_`, and per-layer `d_k_cache_` / `d_v_cache_`.
+  - `AI` owns `compute_stream_`, host mirrors (`host_weights`, `host_bias`, `host_embeddings`), training/transformer descriptors (`gpu_weights`, `gpu_activations`, `gpu_portion`, `gpu_embeddings`, `layer_weights`, `layer_activations`), trained KV caches (`cached_attention_keys`, `cached_attention_values`, `trained_logits_buffer`), and the `XIOM` inference arena (`d_weights_arena_`), working buffers, `d_block_table_`, and per-layer `d_k_cache_` / `d_v_cache_`.
   - Weight view pointers (`d_embed_tokens_`, `d_final_norm_weight_`, `d_lm_head_weight_`, and fields of `layers_[l]`) are non-owning offsets inside `d_weights_arena_` and must never be individually freed.
   - `AI::~AI()` releases CUDA Graph state, paged cache, trained cache, PCIe portion buffers, training weights/activations/embeddings, training layers, `XIOM` inference buffers, and `compute_stream_` in deterministic order.
 - **VRAM Protection & Atomic Operations:**

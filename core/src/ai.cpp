@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -234,17 +235,14 @@ void AI::free_training_layers()
 TransformerLayout AI::resolve_transformer_layout() const noexcept
 {
 	TransformerLayout layout {};
-	layout.model_dimension = (embedding_dim > 0)
-	                             ? embedding_dim
-	                             : ((target_elements_y_total > 0) ? target_elements_y_total
-	                                                              : axiom::TOKEN_DIM);
+	layout.model_dimension =
+	    (embedding_dim > 0)
+	        ? embedding_dim
+	        : ((target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM);
 
 	const size_t dim = layout.model_dimension;
 	auto valid_head_count = [dim](size_t candidate) -> bool
-	{
-		return candidate > 0 && (dim % candidate) == 0 &&
-		       (dim / candidate) <= axiom::MAX_HEAD_DIM;
-	};
+	{ return candidate > 0 && (dim % candidate) == 0 && (dim / candidate) <= axiom::MAX_HEAD_DIM; };
 
 	if (valid_head_count(num_heads))
 	{
@@ -388,7 +386,7 @@ bool AI::ensure_training_embeddings(bool populate_host)
 	const size_t total_elements = vocab_size * embedding_dim;
 	const bool gpu_ready =
 	    (gpu_embeddings.d_table != nullptr && gpu_embeddings.d_table_master != nullptr &&
-	     gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim);
+		 gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim);
 
 	if (!gpu_ready)
 	{
@@ -479,8 +477,7 @@ bool AI::resize_vocabulary(size_t new_vocab_size)
 			return false;
 		}
 		const size_t copy_rows = std::min(old_vocab, aligned_vocab);
-		std::memcpy(
-		    merged.data(), old_table.data(), copy_rows * embedding_dim * sizeof(float));
+		std::memcpy(merged.data(), old_table.data(), copy_rows * embedding_dim * sizeof(float));
 		std::fill(merged.begin(), merged.begin() + embedding_dim, 0.0f); // PAD row stays zero
 		if (!upload_embeddings(merged.data(), &staged, compute_stream_) ||
 		    !upload_final_scale(old_final_scale.data(), &staged))
@@ -526,30 +523,31 @@ bool AI::ensure_trained_cache(size_t max_seq_len)
 		return false;
 	}
 
+	// numbers of element in layer_Wright
 	const size_t layer_count = layer_weights.size();
 	const size_t dim = layer_weights[0].transformer_dim;
-	const size_t vocab_bound = (active_vocab_size > 0 && active_vocab_size <= vocab_size)
-	                               ? active_vocab_size
-	                               : vocab_size;
+	const size_t vocab_bound =
+	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
 	if (dim == 0 || vocab_bound == 0)
 	{
 		return false;
 	}
 
-	const bool kv_ready = (trained_key_caches.size() == layer_count &&
-	                       trained_value_caches.size() == layer_count &&
-	                       trained_cache_capacity >= max_seq_len && trained_cache_dim == dim);
+	const bool kv_ready =
+	    (cached_attention_keys.size() == layer_count && cached_attention_values.size() == layer_count &&
+		 trained_cache_capacity >= max_seq_len && trained_cache_dim == dim);
+
 	if (!kv_ready)
 	{
 		release_trained_cache();
 		const size_t cache_bytes = max_seq_len * dim * sizeof(uint16_t);
-		trained_key_caches.assign(layer_count, nullptr);
-		trained_value_caches.assign(layer_count, nullptr);
+		cached_attention_keys.assign(layer_count, nullptr);
+		cached_attention_values.assign(layer_count, nullptr);
 		for (size_t l = 0; l < layer_count; ++l)
 		{
-			trained_key_caches[l] = allocate_device_memory(cache_bytes);
-			trained_value_caches[l] = allocate_device_memory(cache_bytes);
-			if (!trained_key_caches[l] || !trained_value_caches[l])
+			cached_attention_keys[l] = allocate_device_memory(cache_bytes);
+			cached_attention_values[l] = allocate_device_memory(cache_bytes);
+			if (!cached_attention_keys[l] || !cached_attention_values[l])
 			{
 				release_trained_cache();
 				return false;
@@ -579,26 +577,47 @@ bool AI::ensure_trained_cache(size_t max_seq_len)
 	return true;
 }
 
+void AI::clear_attention_cache()
+{
+	for (void* ptr : cached_prefix_tokens)
+	{
+		if (ptr)
+			free_device_memory(ptr);
+	}
+	cached_prefix_tokens.clear();
+}
+
 void AI::release_trained_cache()
 {
-	for (void* ptr : trained_key_caches)
+	for (void* ptr : cached_attention_keys)
 	{
 		if (ptr)
 			free_device_memory(ptr);
 	}
-	for (void* ptr : trained_value_caches)
+
+	for (void* ptr : cached_attention_values)
 	{
 		if (ptr)
 			free_device_memory(ptr);
 	}
-	trained_key_caches.clear();
-	trained_value_caches.clear();
+
+	for (void* ptr : cached_prefix_tokens)
+	{
+		if (ptr)
+			free_device_memory(ptr); // to uint32_t
+	}
+
+	cached_attention_keys.clear();
+	cached_attention_values.clear();
+	cached_prefix_tokens.clear();
+
 	trained_cache_capacity = 0;
 	trained_cache_dim = 0;
 
 	if (trained_logits_buffer)
 	{
 		free_device_memory(trained_logits_buffer);
+
 		trained_logits_buffer = nullptr;
 		trained_logits_capacity = 0;
 	}
@@ -618,9 +637,8 @@ bool AI::step_trained_transformer(uint32_t token_id,
 	}
 
 	const TransformerLayout layout = resolve_transformer_layout();
-	const size_t vocab_bound = (active_vocab_size > 0 && active_vocab_size <= vocab_size)
-	                               ? active_vocab_size
-	                               : vocab_size;
+	const size_t vocab_bound =
+	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
 	gpu_embeddings.active_vocab_size = vocab_bound;
 	gpu_embeddings.temperature = config::default_gpu_embedding_temperature;
 
@@ -637,8 +655,8 @@ bool AI::step_trained_transformer(uint32_t token_id,
 	                          layer_weights.size(),
 	                          layout.head_count,
 	                          layout.feedforward_dimension,
-	                          trained_key_caches.data(),
-	                          trained_value_caches.data(),
+	                          cached_attention_keys.data(),
+	                          cached_attention_values.data(),
 	                          trained_cache_capacity,
 	                          &gpu_activations,
 	                          logits_ptr,
@@ -700,10 +718,9 @@ bool AI::verify_weight_checksum(const std::string& path,
 		if (expected_vocabulary_checksum != 0ULL && stored_checksum != expected_vocabulary_checksum)
 		{
 			FormatGuard fmt(std::cerr);
-			std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path
-			          << ": checkpoint=0x" << std::hex << std::setfill('0') << std::setw(16)
-			          << stored_checksum << ", vocabulary=0x" << std::setw(16)
-			          << expected_vocabulary_checksum
+			std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path << ": checkpoint=0x"
+			          << std::hex << std::setfill('0') << std::setw(16) << stored_checksum
+			          << ", vocabulary=0x" << std::setw(16) << expected_vocabulary_checksum
 			          << ". Refusing mismatched weights/vocab pair.\n";
 			return false;
 		}
@@ -735,14 +752,6 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 		return false;
 	}
 
-	LegacyWeightHeader base_header {};
-	in.read(reinterpret_cast<char*>(&base_header), sizeof(base_header));
-	if (in.gcount() != static_cast<std::streamsize>(sizeof(base_header)))
-	{
-		std::cerr << "[AI Brain] Incomplete or corrupt header in weight file: " << path << "\n";
-		return false;
-	}
-
 	AxiomWeightHeader header {};
 	std::memcpy(header.magic, base_header.magic, 8);
 	header.input_elements_x_total = base_header.input_elements_x_total;
@@ -767,8 +776,8 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 		    header.vocabulary_checksum != expected_vocabulary_checksum)
 		{
 			FormatGuard fmt(std::cerr);
-			std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path
-			          << ": checkpoint=0x" << std::hex << std::setfill('0') << std::setw(16)
+			std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path << ": checkpoint=0x"
+			          << std::hex << std::setfill('0') << std::setw(16)
 			          << header.vocabulary_checksum << ", vocabulary=0x" << std::setw(16)
 			          << expected_vocabulary_checksum
 			          << ". Refusing mismatched weights/vocab pair.\n";
@@ -1236,12 +1245,11 @@ bool AI::build_transformer_block(size_t hidden_dim,
 
 	for (size_t l = 0; l < transformer_layer_count; ++l)
 	{
-		if (!allocate_transformer_weights(
-		        &layer_weights[l],
-		        hidden_dim,
-		        feedforward_network_dimension,
-		        transformer_layer_count,
-		        transformer_randomizer_seed + static_cast<uint32_t>(l)))
+		if (!allocate_transformer_weights(&layer_weights[l],
+		                                  hidden_dim,
+		                                  feedforward_network_dimension,
+		                                  transformer_layer_count,
+		                                  transformer_randomizer_seed + static_cast<uint32_t>(l)))
 		{
 			free_training_layers();
 			return false;
@@ -1303,8 +1311,7 @@ bool AI::backward_transformer(const std::vector<float>& grad_output,
 {
 	(void)hidden_states;
 	if (grad_output.empty() || sequence_length == 0 || layer_weights.empty() ||
-	    layer_weights[0].d_query_weights == nullptr ||
-	    (grad_output.size() % sequence_length) != 0)
+	    layer_weights[0].d_query_weights == nullptr || (grad_output.size() % sequence_length) != 0)
 		return false;
 	const size_t hidden_dim = grad_output.size() / sequence_length;
 	const TransformerLayout layout = resolve_transformer_layout();

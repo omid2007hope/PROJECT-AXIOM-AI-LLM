@@ -332,7 +332,7 @@ Each layer $l \in \{0 \dots L-1\}$ transforms `[S, D]` (`[1024, 2048]`) BF16 hid
 ### Dual Inference Paths (`AI`)
 
 1. **Trained Checkpoint Decoding (`step_trained_transformer` in `ai.cpp`):**
-   - Prompt tokens prefill sequentially (`0 .. prompt_len - 1`) into pre-allocated per-layer `trained_key_caches` / `trained_value_caches` (`D = 2048`), followed by $O(1)$-per-step KV-cached decoding up to `max_seq_len_cap = 32,768`.
+   - Prompt tokens prefill sequentially (`0 .. prompt_len - 1`) into pre-allocated per-layer `cached_attention_keys` / `cached_attention_values` (`D = 2048`), followed by $O(1)$-per-step KV-cached decoding up to `max_seq_len_cap = 32,768`.
 2. **4:1 GQA Memory-Mapped Engine (`load_axiom_model_mmap` + `forward_transformer_step`):**
    - Streams `24`-layer GQA (`32 Q / 8 KV`, `D = 2048`, `FFN = 6144`, `V = 151,936`) models via read-only Win32 `CreateFileMappingA` / `MapViewOfFile` directly into VRAM.
    - Uses [`append_paged_kv_kernel`](./core/src/CUDA/kernel/paged_gqa.cu) and [`paged_gqa_decode_kernel`](./core/src/CUDA/kernel/paged_gqa.cu): 4 warps per block split time steps across KV pages (`KV_PAGE_BLOCK_SIZE = 16`), load the query into shared memory, accumulate online-softmax dot products across warps with `__shfl_xor_sync`, and normalize across the 4:1 GQA head group mapping (`kv_head = q_head / (num_q_heads / num_kv_heads)`).

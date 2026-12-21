@@ -127,8 +127,8 @@ Canonical transformer dimension tuple returned by `AI::resolve_transformer_layou
 
 | Member | Type | Default | Role |
 | :--- | :--- | :--- | :--- |
-| `trained_key_caches` | `std::vector<void*>` | empty | Per-layer device K-cache buffers for trained transformer decoding |
-| `trained_value_caches` | `std::vector<void*>` | empty | Per-layer device V-cache buffers for trained transformer decoding |
+| `cached_attention_keys` | `std::vector<void*>` | empty | Per-layer device K-cache buffers for trained transformer decoding |
+| `cached_attention_values` | `std::vector<void*>` | empty | Per-layer device V-cache buffers for trained transformer decoding |
 | `trained_cache_capacity` | `size_t` | `0` | Cached sequence length capacity |
 | `trained_cache_dim` | `size_t` | `0` | Cached hidden dimension |
 | `trained_logits_buffer` | `void*` | `nullptr` | Reusable device logits buffer for `step_trained_transformer()` |
@@ -248,7 +248,7 @@ Canonical transformer dimension tuple returned by `AI::resolve_transformer_layou
 - **Return Value:** `bool`. Defined in [ai.cpp#L516](../../../core/src/ai.cpp#L516).
 
 #### `void AI::release_trained_cache()` ([ai.hpp#L151](../../../core/include/ai.hpp#L151))
-- **Behavior:** Releases `trained_key_caches`, `trained_value_caches`, and `trained_logits_buffer`. Defined in [ai.cpp#L577](../../../core/src/ai.cpp#L577).
+- **Behavior:** Releases `cached_attention_keys`, `cached_attention_values`, and `trained_logits_buffer`. Defined in [ai.cpp#L577](../../../core/src/ai.cpp#L577).
 
 #### `bool AI::step_trained_transformer(uint32_t token_id, size_t token_pos, std::vector<float>* out_logits = nullptr)` ([ai.hpp#L152-L154](../../../core/include/ai.hpp#L152-L154))
 - **Parameters:**
@@ -403,7 +403,7 @@ Canonical transformer dimension tuple returned by `AI::resolve_transformer_layou
 ## 5. Memory Lifecycle, Concurrency & Invariants
 
 - **Ownership & RAII:**
-  - `AI` owns host vectors (`host_weights`, `host_bias`, `host_embeddings`, `layer_weights`, `layer_activations`, `trained_key_caches`, `trained_value_caches`, `layers_`, `d_k_cache_`, `d_v_cache_`, `cached_tokens_`), `std::unique_ptr<PagedBlockManager> block_manager`, CUDA stream `compute_stream_`, and all device buffers inside `gpu_*` and `d_*_` pointers.
+  - `AI` owns host vectors (`host_weights`, `host_bias`, `host_embeddings`, `layer_weights`, `layer_activations`, `cached_attention_keys`, `cached_attention_values`, `layers_`, `d_k_cache_`, `d_v_cache_`, `cached_tokens_`), `std::unique_ptr<PagedBlockManager> block_manager`, CUDA stream `compute_stream_`, and all device buffers inside `gpu_*` and `d_*_` pointers.
   - Copy construction and copy assignment are explicitly deleted (`= delete`) to enforce unique ownership and prevent double-free of CUDA allocations.
   - `AI::~AI()` invokes explicit teardown across CUDA graphs, paged cache, trained cache, `gpu_portion`, `gpu_weights`, `gpu_activations`, `gpu_embeddings`, `layer_*`, `d_weights_arena_`/mmap inference buffers, and `compute_stream_`.
 - **VRAM & PCIe Staging Architecture:**
