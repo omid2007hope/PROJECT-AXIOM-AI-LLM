@@ -144,9 +144,9 @@ public:
 	// Per-layer GPU Value cache [max_seq_len * dim]; host vector of opaque device pointers (underlying: __nv_bfloat16*).
 	// Origin: allocated in AI::ensure_trained_cache (ai.cpp), written from scratch->d_value in forward_trained_step (forward_pass.cu).
 	std::vector<void*> cached_attention_values;
-	// Prefix-cache token IDs matching the active KV cache; host vector of opaque device pointers (intended: uint32_t).
-	// Origin: added for INF-01 (sprint_1.md); currently unpopulated, only freed/cleared in AI::release_trained_cache (ai.cpp).
-	std::vector<void*> cached_prefix_tokens;
+	// Prefix-cache token IDs currently mirrored in the KV cache; CPU-side std::vector<uint32_t> for fast prefix matching.
+	// Origin: added for INF-01 (sprint_1.md); cleared in AI::clear_attention_cache and AI::release_trained_cache (ai.cpp).
+	std::vector<uint32_t> cached_prefix_tokens;
 
 	size_t trained_cache_capacity = 0;
 	size_t trained_cache_dim = 0;

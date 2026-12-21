@@ -22,9 +22,9 @@ Right now, trained `AI::generate` has **no prefix cache**. Every chat turn re-ru
 ### What & How
 
 1. **Track cached prefix tokens on `AI`:**
-   - Add `std::vector<uint32_t> cached_prefix_tokens;` to `AI`. DONE as void* vector, entered token must be uint32_t, entry gate must be check for type
+   - Add `std::vector<uint32_t> cached_prefix_tokens;` to `AI`. DONE
 
-   - Clear `cached_prefix_tokens` inside `release_trained_cache()` (`ai.cpp:582`), DONE -- AS void* 
+   - Clear `cached_prefix_tokens` inside `release_trained_cache()` (`ai.cpp:582`), DONE
 
      `load_weights()`, `reset_weights()`, and add a public `clear_attention_cache()` called when the user types `clear`/`reset` in `main.cpp:699`. DONE
 

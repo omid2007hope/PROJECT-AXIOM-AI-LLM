@@ -20,7 +20,6 @@
 #include <ios>
 #include <ostream>
 #include <string>
-#include <sys/stat.h>
 
 #include "shared_params.h"
 
@@ -61,7 +60,6 @@ struct AxiomWeightHeader
 
 #pragma pack(pop)
 
-static_assert(sizeof(LegacyWeightHeader) == 56, "LegacyWeightHeader must be exactly 56 bytes");
 static_assert(sizeof(AxiomWeightHeader) == 64, "AxiomWeightHeader must be exactly 64 bytes");
 
 enum class AppMode

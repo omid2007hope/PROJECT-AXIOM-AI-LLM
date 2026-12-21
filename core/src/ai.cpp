@@ -579,11 +579,6 @@ bool AI::ensure_trained_cache(size_t max_seq_len)
 
 void AI::clear_attention_cache()
 {
-	for (void* ptr : cached_prefix_tokens)
-	{
-		if (ptr)
-			free_device_memory(ptr);
-	}
 	cached_prefix_tokens.clear();
 }
 
@@ -599,12 +594,6 @@ void AI::release_trained_cache()
 	{
 		if (ptr)
 			free_device_memory(ptr);
-	}
-
-	for (void* ptr : cached_prefix_tokens)
-	{
-		if (ptr)
-			free_device_memory(ptr); // to uint32_t
 	}
 
 	cached_attention_keys.clear();
@@ -694,52 +683,36 @@ bool AI::verify_weight_checksum(const std::string& path,
 		return false;
 	}
 
-	LegacyWeightHeader base_header {};
-	in.read(reinterpret_cast<char*>(&base_header), sizeof(base_header));
-	if (in.gcount() != static_cast<std::streamsize>(sizeof(base_header)))
+	AxiomWeightHeader header {};
+	in.read(reinterpret_cast<char*>(&header), sizeof(header));
+	if (in.gcount() != static_cast<std::streamsize>(sizeof(header)))
 	{
 		std::cerr << "[AI Brain] Incomplete or corrupt header in weight file: " << path << "\n";
 		return false;
 	}
 
-	if (std::memcmp(base_header.magic, "AXIOM_V2", 8) == 0)
+	if (std::memcmp(header.magic, "AXIOM_V2", 8) != 0)
 	{
-		uint64_t stored_checksum = 0ULL;
-		in.read(reinterpret_cast<char*>(&stored_checksum), sizeof(stored_checksum));
-		if (in.gcount() != static_cast<std::streamsize>(sizeof(stored_checksum)))
-		{
-			std::cerr << "[AI Brain] Incomplete AXIOM_V2 header in weight file: " << path << "\n";
-			return false;
-		}
-		if (file_vocabulary_checksum)
-		{
-			*file_vocabulary_checksum = stored_checksum;
-		}
-		if (expected_vocabulary_checksum != 0ULL && stored_checksum != expected_vocabulary_checksum)
-		{
-			FormatGuard fmt(std::cerr);
-			std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path << ": checkpoint=0x"
-			          << std::hex << std::setfill('0') << std::setw(16) << stored_checksum
-			          << ", vocabulary=0x" << std::setw(16) << expected_vocabulary_checksum
-			          << ". Refusing mismatched weights/vocab pair.\n";
-			return false;
-		}
-		return true;
+		std::cerr << "[AI Brain] Invalid magic header in " << path
+		          << " (expected 'AXIOM_V2')\n";
+		return false;
 	}
 
-	if (std::memcmp(base_header.magic, "AXIOM_V1", 8) == 0)
+	if (file_vocabulary_checksum)
 	{
-		if (expected_vocabulary_checksum != 0ULL)
-		{
-			std::cerr << "[AI Brain] Legacy AXIOM_V1 checkpoint " << path
-			          << " has no vocabulary checksum; re-save to upgrade to AXIOM_V2.\n";
-		}
-		return true;
+		*file_vocabulary_checksum = header.vocabulary_checksum;
 	}
-
-	std::cerr << "[AI Brain] Invalid magic header in " << path
-	          << " (expected 'AXIOM_V2' or 'AXIOM_V1')\n";
-	return false;
+	if (expected_vocabulary_checksum != 0ULL &&
+	    header.vocabulary_checksum != expected_vocabulary_checksum)
+	{
+		FormatGuard fmt(std::cerr);
+		std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path << ": checkpoint=0x"
+		          << std::hex << std::setfill('0') << std::setw(16) << header.vocabulary_checksum
+		          << ", vocabulary=0x" << std::setw(16) << expected_vocabulary_checksum
+		          << ". Refusing mismatched weights/vocab pair.\n";
+		return false;
+	}
+	return true;
 }
 
 bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_checksum)
@@ -753,49 +726,28 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 	}
 
 	AxiomWeightHeader header {};
-	std::memcpy(header.magic, base_header.magic, 8);
-	header.input_elements_x_total = base_header.input_elements_x_total;
-	header.target_elements_y_total = base_header.target_elements_y_total;
-	header.weight_count = base_header.weight_count;
-	header.bias_count = base_header.bias_count;
-	header.vocab_size = base_header.vocab_size;
-	header.embedding_dim = base_header.embedding_dim;
-	header.vocabulary_checksum = 0ULL;
+	in.read(reinterpret_cast<char*>(&header), sizeof(header));
+	if (in.gcount() != static_cast<std::streamsize>(sizeof(header)))
+	{
+		std::cerr << "[AI Brain] Incomplete or corrupt header in weight file: " << path << "\n";
+		return false;
+	}
 
-	// Validate magic bytes (AXIOM_V2 stores 64-bit vocabulary checksum; AXIOM_V1 is legacy 56-byte)
-	if (std::memcmp(header.magic, "AXIOM_V2", 8) == 0)
-	{
-		in.read(reinterpret_cast<char*>(&header.vocabulary_checksum),
-		        sizeof(header.vocabulary_checksum));
-		if (in.gcount() != static_cast<std::streamsize>(sizeof(header.vocabulary_checksum)))
-		{
-			std::cerr << "[AI Brain] Incomplete AXIOM_V2 header in weight file: " << path << "\n";
-			return false;
-		}
-		if (expected_vocabulary_checksum != 0ULL &&
-		    header.vocabulary_checksum != expected_vocabulary_checksum)
-		{
-			FormatGuard fmt(std::cerr);
-			std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path << ": checkpoint=0x"
-			          << std::hex << std::setfill('0') << std::setw(16)
-			          << header.vocabulary_checksum << ", vocabulary=0x" << std::setw(16)
-			          << expected_vocabulary_checksum
-			          << ". Refusing mismatched weights/vocab pair.\n";
-			return false;
-		}
-	}
-	else if (std::memcmp(header.magic, "AXIOM_V1", 8) == 0)
-	{
-		if (expected_vocabulary_checksum != 0ULL)
-		{
-			std::cerr << "[AI Brain] Legacy AXIOM_V1 checkpoint " << path
-			          << " has no vocabulary checksum; re-save to upgrade to AXIOM_V2.\n";
-		}
-	}
-	else
+	if (std::memcmp(header.magic, "AXIOM_V2", 8) != 0)
 	{
 		std::cerr << "[AI Brain] Invalid magic header in " << path
-		          << " (expected 'AXIOM_V2' or 'AXIOM_V1')\n";
+		          << " (expected 'AXIOM_V2')\n";
+		return false;
+	}
+
+	if (expected_vocabulary_checksum != 0ULL &&
+	    header.vocabulary_checksum != expected_vocabulary_checksum)
+	{
+		FormatGuard fmt(std::cerr);
+		std::cerr << "[AI Brain] Vocabulary checksum mismatch in " << path << ": checkpoint=0x"
+		          << std::hex << std::setfill('0') << std::setw(16) << header.vocabulary_checksum
+		          << ", vocabulary=0x" << std::setw(16) << expected_vocabulary_checksum
+		          << ". Refusing mismatched weights/vocab pair.\n";
 		return false;
 	}
 
