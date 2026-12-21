@@ -749,7 +749,7 @@ void run_chat_engine(AI& ai,
 		bool first_token = true;
 		size_t token_count = 0;
 
-		chat_history += "User: " + user_input + "\nAssistant: ";
+		chat_history += "<|im_start|>user\n" + user_input + "<|im_end|>\n<|im_start|><|assistance|>\n";
 
 		ai.generate(chat_history,
 		            parser,
@@ -776,12 +776,13 @@ void run_chat_engine(AI& ai,
 			            }
 		            });
 		std::cout << "\n";
-		chat_history += assistant_reply + "\n";
+		chat_history += assistant_reply + "<|im_end|><|end_of_turn|>\n";
 		++chat_count;
 
 		while (chat_history.size() > 12288)
 		{
-			const size_t next_turn = chat_history.find("User: ", system_prompt_length + 1);
+			const size_t next_turn =
+			    chat_history.find("<|im_start|>user\n", system_prompt_length + 1);
 			if (next_turn == std::string::npos)
 			{
 				break;
