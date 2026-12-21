@@ -367,8 +367,9 @@ bool AI::generate(const std::string& prompt,
 		}
 	} temperature_guard {gpu_embeddings.temperature, gpu_embeddings.temperature};
 
-	gpu_embeddings.temperature =
-	    (config.temperature > 1e-4f) ? config.temperature : config::fallback_gpu_embedding_temperature;
+	gpu_embeddings.temperature = (config.temperature > 1e-4f)
+	                                 ? config.temperature
+	                                 : config::fallback_gpu_embedding_temperature;
 
 	if (prompt.empty() || max_new_tokens == 0)
 	{
@@ -444,9 +445,7 @@ bool AI::generate(const std::string& prompt,
 	}
 	const bool allow_stop_tokens = (vocab::EOS < vocab_sz);
 	auto is_stop_token = [](uint32_t id) -> bool
-	{
-		return id == vocab::EOS || id == vocab::IM_END || id == vocab::END_OF_TURN;
-	};
+	{ return id == vocab::EOS || id == vocab::IM_END || id == vocab::END_OF_TURN; };
 
 	// Hoist PRNG once outside the token loop so draws are properly independent
 	std::mt19937_64 rng(config.seed != 0 ? config.seed : std::random_device {}());
@@ -456,8 +455,7 @@ bool AI::generate(const std::string& prompt,
 	                              size_t step_index,
 	                              const std::unordered_set<uint32_t>& recent_tokens) -> uint32_t
 	{
-		const float inv_temp =
-		    (config.temperature > 1e-4f) ? (1.0f / config.temperature) : 1.0f;
+		const float inv_temp = (config.temperature > 1e-4f) ? (1.0f / config.temperature) : 1.0f;
 
 		const bool stop_allowed_now = (allow_stop_tokens && step_index >= 4);
 
@@ -469,8 +467,7 @@ bool AI::generate(const std::string& prompt,
 
 			for (uint32_t id = 1; id < vocab_sz; ++id)
 			{
-				const bool valid =
-				    is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
+				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
 					continue;
 
@@ -488,8 +485,7 @@ bool AI::generate(const std::string& prompt,
 			return best_id;
 		}
 
-		const float penalty =
-		    (config.repetition_penalty > 1.0f) ? config.repetition_penalty : 1.0f;
+		const float penalty = (config.repetition_penalty > 1.0f) ? config.repetition_penalty : 1.0f;
 
 		std::vector<std::pair<float, uint32_t>> candidates;
 		candidates.reserve(std::min<size_t>(vocab_sz, allowed_count + 1));
@@ -500,8 +496,7 @@ bool AI::generate(const std::string& prompt,
 
 			for (uint32_t id = 1; id < vocab_sz; ++id)
 			{
-				const bool valid =
-				    is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
+				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 
 				if (!valid || !std::isfinite(scores[id]))
 					continue;
@@ -557,8 +552,7 @@ bool AI::generate(const std::string& prompt,
 		{
 			for (uint32_t id = 1; id < vocab_sz; ++id)
 			{
-				const bool valid =
-				    is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
+				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
 					continue;
 
@@ -689,11 +683,10 @@ bool AI::generate(const std::string& prompt,
 
 	if (use_trained_kv_cache)
 	{
-		const size_t max_cache_len =
-		    (tokens.size() < config::max_seq_len_cap &&
-		     max_new_tokens < config::max_seq_len_cap - tokens.size())
-		        ? (tokens.size() + max_new_tokens + 1U)
-		        : config::max_seq_len_cap;
+		const size_t max_cache_len = (tokens.size() < config::max_seq_len_cap &&
+		                              max_new_tokens < config::max_seq_len_cap - tokens.size())
+		                                 ? (tokens.size() + max_new_tokens + 1U)
+		                                 : config::max_seq_len_cap;
 		size_t target_capacity = trained_cache_capacity;
 		if (target_capacity < max_cache_len)
 		{
@@ -715,20 +708,36 @@ bool AI::generate(const std::string& prompt,
 		}
 
 		std::vector<uint32_t> history = tokens;
+
 		if (history.size() >= max_cache_len)
 		{
 			history.erase(history.begin(),
 			              history.begin() + (history.size() - (max_cache_len - 1U)));
 		}
 
+		const auto mismatch = std::ranges::mismatch(history, cached_prefix_tokens);
+
+		size_t prefix_match = static_cast<size_t>(mismatch.in1 - history.begin());
+
+		if (!history.empty())
+		{
+			prefix_match = std::min(prefix_match, history.size() - 1);
+		}
+
+		if (prefix_match < cached_prefix_tokens.size())
+		{
+			cached_prefix_tokens.resize(prefix_match);
+		}
+
 		std::vector<float> logits(vocab_sz, 0.0f);
-		for (size_t pos = 0; pos < history.size(); ++pos)
+		for (size_t pos = prefix_match; pos < history.size(); ++pos)
 		{
 			std::vector<float>* target_logits = (pos + 1 == history.size()) ? &logits : nullptr;
 			if (!step_trained_transformer(history[pos], pos, target_logits))
 			{
 				return false;
 			}
+			cached_prefix_tokens.push_back(history[pos]);
 		}
 
 		size_t current_pos = history.size();
@@ -768,6 +777,7 @@ bool AI::generate(const std::string& prompt,
 				{
 					return false;
 				}
+				cached_prefix_tokens.push_back(token_id);
 				++current_pos;
 			}
 		}

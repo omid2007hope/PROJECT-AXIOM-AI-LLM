@@ -29,9 +29,12 @@ Right now, trained `AI::generate` has **no prefix cache**. Every chat turn re-ru
      `load_weights()`, `reset_weights()`, and add a public `clear_attention_cache()` called when the user types `clear`/`reset` in `main.cpp:699`. DONE
 
 2. **Compute longest matching prefix in `interface.cpp:715–732`:**
-   - Compare `cached_prefix_tokens` against `history` element-by-element to find `prefix_match`.
-   - **Critical rule:** Clamp `prefix_match = std::min(prefix_match, history.size() - 1)` so the **last** prompt token is always evaluated to produce fresh logits for sampling!
-   - If `prefix_match < cached_prefix_tokens.size()`, truncate `cached_prefix_tokens.resize(prefix_match)` and only prefill `history[prefix_match .. history.size() - 1]`.
+   - Compare `cached_prefix_tokens` against `history` element-by-element to find `prefix_match`. DONE
+
+   - **Critical rule:** Clamp `prefix_match = std::min(prefix_match, history.size() - 1)` so the **last** prompt token is always evaluated to produce fresh logits for sampling! DONE
+
+   - If `prefix_match < cached_prefix_tokens.size()`, truncate `cached_prefix_tokens.resize(prefix_match)` and only prefill `history[prefix_match .. history.size() - 1]`. DONE
+
 3. **Add batched prefill `forward_trained_prefill(...)` in `forward_pass.cu`:**
    - Mirror `transformer_forward_block` (`forward_pass.cu:2221`), taking `(d_token_ids, start_pos, count, key_caches, value_caches, ...)`.
    - Run batched Tensor Core GEMMs (`M = count`) for Q/K/V/O/Gate/Up/Down so all `count` tokens share one weight read.
