@@ -1,6 +1,6 @@
 # PROJECT-AXIOM — Post-Run Forensic Audit & Master Engineering `.todo`
 
-> **Audit Date:** 2026-12-10 | **Baseline Commit:** `d75d3cd2` | **Source Evidence:** `output.md` (Full Bulk Train + Benchmark + 3-Turn Chat + 600/600 Test Run) cross-verified line-by-line against live `HEAD` source code and live `core/asset_sample/text/*.md` + `core/pdfs/` corpora.
+> **Audit Date:** 2026-12-10 *(Synced to `HEAD` `3409bc11` on 2026-12-21)* | **Original Baseline Commit:** `d75d3cd2` | **Source Evidence:** `output.md` (Full Bulk Train + Benchmark + 3-Turn Chat + 600/600 Test Run) cross-verified line-by-line against live `HEAD` (`3409bc11`).
 > **Hardware Baseline:** NVIDIA GeForce RTX 4080 Laptop GPU (`sm_89`, 12 GB VRAM, 192-bit / 432.0 GB/s, 67.7 Dense BF16 TFLOPs) + 16 GB DDR5.
 > **Execution Rule:** Execute strictly in **Sprint Order (Section 2)**. **DO NOT** run another multi-hour training job until **Sprints 1, 2, and 3** are complete—otherwise you will keep baking corrupted textbook formatting (`### #include`, `char∗p`, raw `../images/` paths) into an under-depth, non-instruction-tuned checkpoint with slow single-token prefill.
 
@@ -16,6 +16,7 @@
 | **4-Epoch Pretraining** | **Loss `2.3453` / Val `2.9800`** in `36m 33s` (`36,860` steps, `17,254 tok/s`, `0.1%` dead, `173.93 MB` RAM) (`L50–66`) | Stable convergence with `0 <UNK>` Byte-Level BPE (`16,384` tokens), automatic checkpoint save, and post-test live brain restore. |
 | **Tensor Core Saturation** | **`62.0 TFLOPs` (`91.6%` MFU)**, `1.11 ms` EVT sweep, `100.0%` clock stability (`L129–142`) | Hardware compute path is healthy and near roofline. |
 | **Recently Fixed Defects (`63968601..a0ca7b16`)** | `Temp: 0.70`, `512` tokens, no `x1/y2/z3` penalty distortion (`L178–267`) | Verified fixed in `HEAD`: `--use` dispatch, `load_weights` free-before-alloc, `axiom_c_api.cpp` `try/catch` + `utf8_to_path`, `repetition_penalty` `1.35f -> 1.05f` (off in greedy), `Utf8StreamDecoder`, `inference_mutex_`, `current_pos >= max_cache_len` break, `fminf(NaN)` guard (`forward_pass.cu:777`, `backward_pass.cu:390`), `aligned_16` vectorization check, `ensure_gradient_slot` capacity tracking, `load_axiom_model_mmap` overflow/POSIX guards, strict CLI numeric parsing. |
+| **Tokenizer & Vocab Layout Migration (`d75d3cd2..3409bc11`)** | Replaced legacy BPE-only layout with `AxiomTokenizer` + `AXVOCAB3` | Verified in `HEAD`: [tokenizer.hpp](core/include/tokenizer.hpp) / [tokenizer.cpp](core/util/tokenizer.cpp) (ICU4C NFKC, `[0..7]` specials/chat controls `IM_START=4, IM_END=5, ASSISTANCE=6, END_OF_TURN=7`, `[8..775]` media bytes, `[776..1031]` 256 base bytes, `[1032..151043]` words, `[151044..151555]` expansion isolated from `compute_active_vocabulary()`, atomic control-token matching in `encode_text_stream`, stop-token ID check in `interface.cpp:448`). Also deleted `gen_corpus.c`, upgraded `gen_corpus.py` (`\u2217 -> *`, frontmatter/boilerplate/orphan-caption stripping), removed `core/build/*.old`, and untracked large PDFs. |
 
 ---
 
@@ -106,8 +107,8 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
     3. Pre-allocate `trained_cache_capacity` once to `trained_max_context` (no mid-session `cudaMalloc` churn on Turn 2).
   - **Verify:** Multi-turn chat never passes `token_pos >= trained_max_context`; Turn 3 stays cleanly inside trained RoPE bounds with zero mid-session cache reallocations.
 
-- [ ] **`[P0-CRITICAL]` `INF-04` — Distinguish Base vs. SFT Checkpoints, Fix Prompt Formatting, Add Stop Sequences, & Allow Short `<EOS>` (`core/include/config.hpp:58–68, 344–351`, `core/src/main.cpp:726–876`, `core/src/interface.cpp:444–483, 742–755`)**
-  - **Root Cause:** (1) `main.cpp:838` forces `"User: ...\nAssistant: "` on raw base checkpoints that never saw that format; (2) `interface.cpp:457, 743` blocks `<EOS>` for `step < 4` (forbidding `"4"` + `<EOS>` on `"2+2="`); (3) `AI::generate` has no stop-sequence matching (`<|im_end|>`, `<|im_start|>`, `\nUser:`).
+- [ ] **`[P0-CRITICAL]` `INF-04` — Distinguish Base vs. SFT Checkpoints, Fix Prompt Formatting, Add Stop Sequences, & Allow Short `<EOS>` (`core/include/config.hpp:58–68, 344–351`, `core/src/main.cpp:671–780`, `core/src/interface.cpp:445–483, 742–755`)**
+  - **Root Cause:** (1) `main.cpp:740` still forces `"User: " + user_input + "\nAssistant: "` on trained checkpoints instead of atomic `<|im_start|>`/`<|im_end|>` chat tokens; (2) `interface.cpp:448` now recognizes `vocab::EOS || vocab::IM_END || vocab::END_OF_TURN`, **but** `interface.cpp:462` still blocks stop tokens for `step_index < 4` (forbidding `"4"` + `<EOS>` on `"2+2="`); (3) `AI::generate` has no stop-sequence matching (`\nUser:`).
   - **Fix:**
     1. Allow `<EOS>` / `<|im_end|>` starting at **`step >= 1`** (only suppress at `step == 0` so empty replies don't occur, while 1-token answers like `"4"` stop immediately at `step == 1`).
     2. Add `std::vector<std::string> stop_sequences` (and `std::vector<uint32_t> stop_token_ids`) to `SamplingConfig`; check stop tokens immediately after sampling and stop strings on accumulated decoded text (holding back partial stop-prefix output so stop markers never print).
@@ -169,13 +170,9 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
   - **Fix:** Add optional `--bf16-moments` (or blockwise 8-bit `m`/`v` with per-256-element absmax scales, cutting optimizer memory from `8 B/param` -> `2–4 B/param`) and/or activation recomputation per layer (`--grad-checkpoint`) so `12L–16L` with `B = 2` micro-batches fits with headroom and pushes Tensor Core training throughput from `17k` -> `30k+ tok/s`.
   - **Verify:** 100-step loss curve parity within `<= 0.02` vs FP32 AdamW while reducing VRAM usage by `>= 35%`.
 
-- [ ] **`[P0-CRITICAL]` `SFT-01` — Register Atomic Chat Control Tokens Inside Native Byte-Level BPE (`core/include/config.hpp:266–318`, `core/util/parser.cpp:528–743, 969–1025, 1957–2167`)**
-  - **Root Cause:** Native Byte-Level BPE has only `[0..3]` (`PAD, UNK, BOS, EOS`); writing `<|im_start|>`, `<|im_end|>`, `<|system|>`, `<|user|>`, `<|assistant|>` gets fragmented into normal punctuation/word BPE subwords, preventing clean turn boundaries and reliable stop-token probabilities.
-  - **Fix:**
-    1. Reserve deterministic special control IDs right below `TEXT_START_ID` or at the start of the text partition (e.g., `CHAT_IM_START`, `CHAT_IM_END`, `CHAT_SYSTEM`, `CHAT_USER`, `CHAT_ASSISTANT`, or reserve slots `[764..771]` / first 8 slots of `TEXT_START_ID` before base bytes—update `static_assert`s and `AXVK`/`BPE2` trailer cleanly).
-    2. Teach `encode_byte_tokens()` / `split_pre_tokens()` to scan and emit exact special control tokens atomically (never merging across them and never splitting them into bytes).
-    3. Ensure `decode_byte_tokens()` / `token_to_string()` maps them cleanly and `compute_vocabulary_checksum()` includes them.
-  - **Verify:** Roundtrip test proves `"<|im_start|>user\n2+2=<|im_end|>\n<|im_start|>assistant\n4<|im_end|>"` encodes `<|im_start|>` and `<|im_end|>` as single atomic IDs with `0 <UNK>` and exact decode parity.
+- [x] **`[P0-CRITICAL]` `SFT-01` — Register Atomic Chat Control Tokens Inside Native Tokenizer (`core/include/config.hpp:294–359`, `core/include/parser.hpp:108–221`, `core/include/tokenizer.hpp`, `core/util/tokenizer.cpp:511–636, 973–978`)** *(COMPLETED in `3409bc11`)*
+  - **Status:** Implemented via `AxiomTokenizer` + `AXVOCAB3` checksum. Slots `[0..3]` are `PAD/UNK/BOS/EOS`, `[4..7]` are `IM_START/IM_END/ASSISTANCE/END_OF_TURN`, `[8..775]` are media bytes, `[776..1031]` are the 256 base bytes, `[1032..151043]` are corpus words, and `[151044..151555]` are expansion slots excluded from `compute_active_vocabulary()`. `encode_text_stream` emits `<|im_start|>`, `<|im_end|>`, `<|assistance|>`, `<|end_of_turn|>` atomically; `decode_tokens` skips `[0..7]`.
+  - **Remaining Follow-Up (tracked in `INF-04`):** Wire `main.cpp:740` to emit atomic chat markers instead of `"User: ...\nAssistant: "`, lift `step_index >= 4` -> `step_index >= 1` in `interface.cpp:462`, and lock `AXVOCAB3` before the next pretraining run.
 
 - [ ] **`[P0-CRITICAL]` `SFT-02` — Implement Per-Token Loss Masking (`d_loss_mask`) in GPU Cross-Entropy Kernels (`core/src/CUDA/kernel/backward_pass.cu:339–470`, `core/src/CUDA/util/gpu_types.cuh`, `core/src/training.cpp`, `core/util/optimizer.cpp`)**
   - **Root Cause:** `compute_ce_tile_kernel` supervises every token in the window. Without masking prompt tokens (`system` + `user`), SFT wastes capacity predicting user questions instead of teaching the model to answer them.
@@ -205,7 +202,7 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
 
 ### 1.3 Corpus Purification, Full 66-PDF Extraction & Tokenizer Hygiene (`CORP`)
 
-- [ ] **`[P0-CRITICAL]` `CORP-01` — Fix Bold-Code-as-Heading Misclassification (`1,294` `### <code>` Lines) in `gen_corpus.py` & `gen_corpus.c` (`core/tools/scripts/gen_corpus.py:319–325, 955–1010`, `core/tools/scripts/gen_corpus.c`)**
+- [ ] **`[P0-CRITICAL]` `CORP-01` — Verify/Fix Bold-Code-as-Heading Misclassification (`1,294` `### <code>` Lines) in `gen_corpus.py` (`core/tools/scripts/gen_corpus.py`)** *(Note: `gen_corpus.c` was deleted in `HEAD`)*
   - **Root Cause:** Stroustrup and other technical PDFs render code listings in bold sans/serif fonts without the PDF monospace flag (`flags & 8 == 0`). `gen_corpus.py:988–1009` checks `all_bold and len <= 80 and not endswith((".", ",", ";", ":"))` and tags `#include <iostream>`, `int main() {`, `class complex {`, `void f(Vector& v) {` as `###` headings!
   - **Fix:**
     1. Add a **code-line classifier** (`looks_like_code(line)`) BEFORE the heading check: detect preprocessor directives (`#include`, `#define`), C/C++/JS/Rust/Python syntax tokens (`{`, `}`, `->`, `::`, `<<`, `>>`, `==`, `!=`, `<=`, `>=`, `//`, `/*`, `int `, `void `, `class `, `struct `, `template<`, `return `, `def `, `fn `, `std::`, `printf(`, `cout`), and merge consecutive code blocks into clean fenced ` ``` ` blocks instead of emitting `###` headings.
@@ -219,7 +216,7 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
     2. In `parser.cpp` (or `DecompressDocument::extract_text`), add a clean pre-tokenization filter stripping `![...](...)` markdown image links (or keeping only clean non-generic figure caption prose when helpful) during text-only ingestion.
   - **Verify:** Live regex count for `!\[.*\]\(\.\./images/` across `core/asset_sample/text/*.md` drops from **`3,555` -> `0`**.
 
-- [ ] **`[P0-CRITICAL]` `CORP-03` — Purify Textbook Frontmatter/Backmatter, LaTeX Quotes, `§` Refs, Pointer Asterisks (`char∗p`), Kerning Splits, & `\r\n` Doubling (`core/tools/scripts/gen_corpus.py:75–125, 269–317, 748–768, 1551–1568`, `core/tools/scripts/gen_corpus.c`)**
+- [ ] **`[P0-CRITICAL]` `CORP-03` — Verify/Complete Textbook Frontmatter/Backmatter, LaTeX Quotes, `§` Refs, Pointer Asterisks (`char∗p`), Kerning Splits, & `\r\n` Doubling (`core/tools/scripts/gen_corpus.py`)** *(Partially fixed in `HEAD`: `\u2217 -> *` at `L106`, frontmatter/boilerplate/orphan-caption stripping at `L219, 236, 4124–4199`, `strip_references` at `L3987`; `gen_corpus.c` deleted. Still verify `''` quotes, `§` refs, kerning splits, and `\r\n` handling on freshly re-extracted `.md` output.)*
   - **Root Cause:** Quantified live across the 25 `.md` files: `954` `''` double-single-quotes, `2,269` `§x.y.z` section refs, `112` ISBN/copyright/Library-of-Congress/"intentionally left blank" lines, full `Contents` / `Preface` / `Acknowledgments` / `Index` walls, Unicode math asterisk `∗` (`U+2217`) corrupting C++ pointers (`char∗p`), PDF kerning splits (`Te xt`, `gav e`, `siz e()`), and `gen_corpus.py:280–288` doubling `\r\n` -> `\n\n`.
   - **Fix:**
     1. Fix `\r\n` normalization in `gen_corpus.py:269–288`: call `text.replace("\r\n", "\n").replace("\r", "\n")` first.
@@ -241,7 +238,7 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
   - **Fix:** Emit a clean document/section separator marker (e.g., `<|endoftext|>` or `<EOS>`) between major independent sections/chapters (e.g., `## Chapter ...` or every independent SFT dialogue/tutorial) during `gen_corpus` / `parser.cpp` ingestion so `<EOS>` occurs naturally every ~1,000–4,000 tokens in pretraining and at the end of **every** assistant reply in SFT.
   - **Verify:** Ingested token ocean contains `>= 1` `<EOS>` per ~2K–4K tokens in pretraining and `100%` turn-ending `<|im_end|>`/`<EOS>` coverage in SFT.
 
-- [ ] **`[P0-CRITICAL]` `CORP-06` — Fix Remaining Memory-Safety, Infinite-Loop & Format-Corruption Bugs in `gen_corpus.c`, `gen_corpus.py`, & Built-in Codecs (`core/tools/scripts/gen_corpus.{c,py}`, `core/util/decompressor/*.cpp`, `core/util/compressor/*.cpp`)**
+- [ ] **`[P0-CRITICAL]` `CORP-06` — Fix Remaining Memory-Safety, Compatibility & Format-Corruption Bugs in `gen_corpus.py` & Built-in Codecs (`core/tools/scripts/gen_corpus.py`, `core/util/decompressor/*.cpp`, `core/util/compressor/*.cpp`)** *(Note: `gen_corpus.c` was deleted in `HEAD`; `gen_corpus.py` still uses `int.bit_count()` at `L1830`.)*
   - **Root Cause (Verified Still Open in `HEAD`):**
     - `gen_corpus.c:4798–4825, 4973–4990`: Guaranteed infinite loop on `NaN`/`Inf` PDF font size; `L4358–4636` O(N³)/O(I²) hang in `extract_page_tables`; `L3430–3518` 32-bit `UINT` overflow & 7 GB WIC decompression bomb; symlink recursion (`L7428–7496`); embedded NUL truncation; MuPDF `fz_throw` leaks; `ftell()` 32-bit overflow.
     - `gen_corpus.py`: `int.bit_count()` crashes on Python <3.10 and gets swallowed as `"decode_error"` (`L514–516, 591–592`); no-Pillow fallback skips quality/dedup/resize gates (`L594–611`); `extract_pdf_pypdf` leaks handles (`L1249`); DOCX lacks zip-bomb cap and drops `<m:oMath>`/`<w:tab/>`/`<w:br/>` (`L1305–1474`); `raw_path.startswith("core/")` fails on Windows `\` (`L2011`); `--min-quality nan` accepted.
@@ -373,11 +370,11 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
     6. `gen_corpus.py` unit tests verifying `0` `### #include`, `0` `char∗p`, `0` `\r\n` doubling, and frontmatter/image-link stripping.
   - **Verify:** All new tests integrated into `test.exe` / `pytest` and passing green.
 
-- [ ] **`[P0-CRITICAL]` `BLD-01` — Fix Broken CI `license_linter.yml`, `.gitignore` Trailing Spaces (`.env ` Unignored!), & Untrack Committed Build/Cache Artifacts (`.github/workflows/license_linter.yml:69–70`, `.gitignore:2, 7, 12`, `git ls-files`)**
-  - **Root Cause (Verified Live in `HEAD`):**
-    1. `.github/workflows/license_linter.yml:69–70` has a literal unescaped newline inside `print("\n[!] LICENSE HEADER AUDIT FAILED:")` (syntax error breaking CI on every push).
-    2. `.gitignore:2` has `".env "` (trailing space -> `.env` is **NOT ignored**, credential leak risk!), plus trailing spaces on `L7` (`"vocab.axiom "`) and `L12` (`"test_artifacts/ "`), and omits `*.old`, `__pycache__/`, `*.pyc`.
-    3. `core/build/app.exe.old`, `core/build/cuda_transfer.dll.old`, and large PDFs remain tracked in Git.
+- [ ] **`[P0-CRITICAL]` `BLD-01` — Fix Broken CI `license_linter.yml`, Clean `.gitignore` Trailing Spaces & Untrack Remaining `.pyc` Cache (`.github/workflows/license_linter.yml:70–71`, `.gitignore:2–3, 7, 12`, `git ls-files`)**
+  - **Root Cause (Verified Live in `HEAD` `3409bc11`):**
+    1. `.github/workflows/license_linter.yml:70–71` still has a literal unescaped newline inside `print("\n[!] LICENSE HEADER AUDIT FAILED:")` (syntax error breaking CI on every push).
+    2. `.gitignore` still has trailing spaces on `L2` (`".env "`), `L3` (`".env.local "`), `L7` (`"vocab.axiom "`), and `L12` (`"test_artifacts/ "`), and omits `*.old`, `__pycache__/`, `*.pyc`.
+    3. `core/build/app.exe.old`, `core/build/cuda_transfer.dll.old`, and large PDFs were already removed from Git, **but** `core/tools/scripts/__pycache__/gen_corpus.cpython-312.pyc` is still tracked.
   - **Fix:** Escape `\n` in `license_linter.yml:69–70` + add `permissions: { contents: read }` + pin `python-version: '3.12'`; strip all trailing whitespace in `.gitignore` and add `*.old`, `__pycache__/`, `*.pyc`; untrack committed `.old`/`.pyc` artifacts via `git rm --cached`.
   - **Verify:** `git check-ignore -v .env` matches `.gitignore:2`; `python -m py_compile` / YAML lint passes on `license_linter.yml`.
 
@@ -392,7 +389,7 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
   - **Verify:** Security unit tests reject `../` `anchor_id`, `http://127.0.0.1` / `169.254.169.254` SSRF targets, and password-field scraping.
 
 - [ ] **`[P0-CRITICAL]` `UI-01` — Repair Corrupted `ui/frontend/package.json` & Invalid `//` CSS Comments (`ui/frontend/package.json:7–31`, `ui/frontend/src/{index,App}.css`, `ui/frontend/index.html`)**
-  - **Root Cause (Verified Live in `HEAD`):** Automated license injection inserted `"license": "LicenseRef-Axiom-Proprietary"` **inside** `scripts`, `dependencies`, and `devDependencies` (breaking `npm install` / `vite`), and `//` comments were injected into CSS files (invalid CSS syntax).
+  - **Root Cause (Verified Live in `HEAD` `3409bc11`):** Automated license injection inserted `"license": "SEE LICENSE IN LICENSE"` **inside** `scripts`, `dependencies`, and `devDependencies` (breaking `npm install` / `vite`), and `// SPDX-License-Identifier:...` comments were injected into CSS files (invalid CSS syntax).
   - **Fix:** Remove the 3 erroneous `"license"` entries inside `scripts`/`dependencies`/`devDependencies` (keep only the top-level `"license"` field), convert `//` CSS headers to `/* ... */`, and fix `index.html` `<!doctype html>` placement.
   - **Verify:** `npm ci && npm run build && npm run lint` succeed cleanly in `ui/frontend/`.
 
@@ -406,7 +403,7 @@ Every failure in `output.md:176–268` (`"what is a pointer in C/C++?"` -> `"Dav
 | **Sprint 1** *(1–2 days)* | **Eliminate `4.7s` TTFT Stall, Decode Collapse, & Chat Runtime Bugs** | `INF-01`, `INF-02`, `INF-03`, `INF-04`, `INF-05`, `INF-06`, `INF-07`, `INF-08`, `CUDA-01` | Turn 1/2/3 TTFT **`< 50 ms`**; steady decode **`>= 350–500 tok/s`** at `ctx=1024`; zero RoPE overflow past trained context; post-training VRAM freed (`> 10 GB` free in Benchmark); short `<EOS>` (`step >= 1`) + stop sequences working; `rep_penalty = 1.09f`. |
 | **Sprint 2** *(1–2 days)* | **Purify Corpus Extractors & Build Clean 66-PDF + Extended Pretraining Corpus** | `CORP-01`, `CORP-02`, `CORP-03`, `CORP-04`, `CORP-05`, `CORP-06` | **`0`** `### #include`/`### int main()`, **`0`** `../images/` links, **`0`** `char∗p` Unicode asterisks, **`0`** ISBN/TOC/blank-page boilerplate; all **66** unique PDFs re-extracted cleanly (+ supplemental clean text/code to **`50M–150M+` tokens**). |
 | **Sprint 3** *(2–3 days)* | **Rebalance Architecture (`12L × D=1024` 4:1 GQA) & Harden Training Engine** | `MDL-01`, `MDL-02`, `MDL-03`, `MDL-04`, `TRN-01..08`, `CUDA-02..07` | `12L × D=1024, FFN=3072, 16Q/4KV (GQA), V=16384` trains at **`>= 25k tok/s`** in `< 6 GB` VRAM; `0%` wasted vocab rows; `Rolling` matches true loss; doc-level 256-window Val; per-epoch phase jitter; atomic + best-val + optimizer-sidecar checkpoints; `weight_decay = 0.1f`. |
-| **Sprint 4** *(2–4 days)* | **Stage-1 Clean Base Pretraining + Stage-2 SFT Instruction Alignment** | `SFT-01`, `SFT-02`, `SFT-03`, `SFT-04` | Stage-1 Base reaches **Val Loss `< 2.1`** on clean 50M–150M+ token corpus. Stage-2 SFT (`--sft`, atomic ChatML tokens, `d_loss_mask` on assistant tokens only, 15K–50K curated Q&A/code/math pairs, `LR 2e-5 -> 2e-6`) passes behavioral eval: accurately explains C/C++ pointers, outputs compilable `"Hello, World!"` code, answers `"2+2="` -> `"4"`, and stops cleanly on `<|im_end|>`. |
+| **Sprint 4** *(2–4 days)* | **Stage-1 Clean Base Pretraining + Stage-2 SFT Instruction Alignment** | `SFT-01` *(done)*, `SFT-02`, `SFT-03`, `SFT-04` | Stage-1 Base reaches **Val Loss `< 2.1`** on clean 50M–150M+ token corpus (locked on `AXVOCAB3`). Stage-2 SFT (`--sft`, atomic ChatML tokens, `d_loss_mask` on assistant tokens only, 15K–50K curated Q&A/code/math pairs, `LR 2e-5 -> 2e-6`) passes behavioral eval: accurately explains C/C++ pointers, outputs compilable `"Hello, World!"` code, answers `"2+2="` -> `"4"`, and stops cleanly on `<|im_end|>`. |
 | **Sprint 5** *(1–2 days)* | **Eliminate False-Green Tests & Lock Full Regression Coverage** | `TST-01`, `TST-02`, `TST-03` | `run_test.ps1` and `make test` run `test.exe` + `test_loss.exe` + `test_forward_backward.exe`; zero `NaN` false-greens; zero writes to `core/database/`; all new SFT/KV/GQA/C-ABI/corpus regressions green. |
 | **Sprint 6** *(1–2 days)* | **Harden MCP/Orchestrator Security & Fix Frontend** | `MCP-01`, `UI-01`, remaining `BLD-02` polish | SSRF/traversal/password-exfil tests pass; `ui/frontend` builds & lints cleanly; `README.md` & `.clang-format` fully synced. |
 
