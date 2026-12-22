@@ -37,7 +37,8 @@ Right now, trained `AI::generate` has **no prefix cache**. Every chat turn re-ru
 
 3. **Add batched prefill `forward_trained_prefill(...)` in `forward_pass.cu`:**
    - Mirror `transformer_forward_block` (`forward_pass.cu:2221`), taking `(d_token_ids, start_pos, count, key_caches, value_caches, ...)`.
-   - Run batched Tensor Core GEMMs (`M = count`) for Q/K/V/O/Gate/Up/Down so all `count` tokens share one weight read.
+   - Run batched Tensor Core GEMMs (`M = count`) for Q/K/V/O/Gate/Up/Down so all `count` tokens share one weight read. NEEDS TO BE DONE
+
    - Apply RoPE with `base_position = start_pos` (so token `i` gets position `start_pos + i`).
    - Write K/V slices directly into `key_caches[l]` / `value_caches[l]` at rows `[start_pos .. start_pos + count - 1]`.
    - Run causal attention where query `start_pos + i` attends to cached keys `[0 .. start_pos + i]`.
