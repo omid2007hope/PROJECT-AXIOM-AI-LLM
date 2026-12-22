@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AXIOM // ORCHESTRATOR — Native C++23 / CUDA Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            axiom: {
+              bg: '#090e17',
+              panel: '#0f1623',
+              panelHover: '#141d2e',
+              border: '#1e2c42',
+              cyan: '#38bdf8',
+              cyanGlow: '#0ea5e9',
+              amber: '#f59e0b',
+              emerald: '#10b981',
+              rose: '#f43f5e',
+              text: '#e2e8f0',
+              muted: '#64748b'
+            }
+          },
+          fontFamily: {
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace'],
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #090e17;
+      color: #e2e8f0;
+      background-image:
+        radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.06), transparent 35%),
+        radial-gradient(circle at 88% 85%, rgba(16, 185, 129, 0.05), transparent 35%);
+    }
+    .glass-panel {
+      background: linear-gradient(180deg, rgba(16, 24, 38, 0.94) 0%, rgba(11, 17, 28, 0.96) 100%);
+      border: 1px solid #1e2c42;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    }
+    .glass-panel-active {
+      background: linear-gradient(180deg, rgba(14, 165, 233, 0.12) 0%, rgba(15, 23, 38, 0.96) 100%);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      box-shadow: 0 0 24px rgba(56, 189, 248, 0.12), inset 0 1px 0 rgba(56, 189, 248, 0.25);
+    }
+    .progress-stripes {
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(56, 189, 248, 0.95),
+        rgba(56, 189, 248, 0.95) 6px,
+        rgba(14, 165, 233, 0.45) 6px,
+        rgba(14, 165, 233, 0.45) 12px
+      );
+      background-size: 24px 24px;
+      animation: moveStripes 1.2s linear infinite;
+    }
+    @keyframes moveStripes {
+      0% { background-position: 0 0; }
+      100% { background-position: 24px 0; }
+    }
+    .scrollbar-thin::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .scrollbar-thin::-webkit-scrollbar-track {
+      background: #0a101a;
+    }
+    .scrollbar-thin::-webkit-scrollbar-thumb {
+      background: #23334c;
+      border-radius: 3px;
+    }
+    .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+      background: #38bdf8;
+    }
+    input[type="range"] {
+      accent-color: #38bdf8;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-sky-500/30 selection:text-sky-200 p-3 md:p-5">
+  <div class="max-w-[1440px] mx-auto space-y-4">
+
+    <!-- TOP HEADER BAR -->
+    <header class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <!-- Brand / Title Card -->
+      <div class="lg:col-span-5 glass-panel rounded-xl p-4 flex items-center gap-4">
+        <div class="shrink-0 w-14 h-14 rounded-lg bg-sky-500/10 border border-sky-500/30 flex flex-col items-center justify-center">
+          <svg class="w-8 h-8 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M12 2L20 6.5V17.5L12 22L4 17.5V6.5L12 2Z" />
+            <path d="M12 2V22M4 6.5L20 17.5M20 6.5L4 17.5" stroke-opacity="0.55" />
+            <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+            <circle cx="12" cy="2" r="1.2" fill="currentColor" />
+            <circle cx="20" cy="6.5" r="1.2" fill="currentColor" />
+            <circle cx="20" cy="17.5" r="1.2" fill="currentColor" />
+            <circle cx="12" cy="22" r="1.2" fill="currentColor" />
+            <circle cx="4" cy="17.5" r="1.2" fill="currentColor" />
+            <circle cx="4" cy="6.5" r="1.2" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2">
+            <h1 class="text-lg md:text-xl font-bold tracking-wider text-sky-400 truncate">AXIOM // ORCHESTRATOR</h1>
+            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">v1.0.4</span>
+          </div>
+          <p class="text-[11px] text-slate-300/90 mt-0.5">C++23 • CUDA 12.6 • GQA Transformer • CUTLASS v4.8.0</p>
+          <p class="text-[10px] text-slate-500 font-mono truncate">LicenseRef-Axiom-Proprietary-2.0 • © 2026 Omid Teimory</p>
+        </div>
+      </div>
+
+      <!-- Live Session Status Banner -->
+      <div class="lg:col-span-7 glass-panel rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3.5">
+          <div class="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-center shrink-0">
+            <div class="flex items-center justify-center gap-1.5">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span class="text-[11px] font-mono font-semibold text-emerald-400">LIVE</span>
+            </div>
+            <div class="text-sm font-bold font-mono text-white leading-tight mt-0.5">sm_89</div>
+            <div class="text-[9px] text-emerald-300/80 uppercase tracking-wider">ACTIVE</div>
+          </div>
+          <div class="min-w-0">
+            <div class="text-[11px] font-mono text-slate-400 truncate">core/src/main.cpp &gt; optimizer.hpp &gt; ai.hpp</div>
+            <div id="headerSessionLabel" class="text-sm md:text-base font-bold text-sky-400 tracking-wide">
+              SESSION: BULK TRAINING RUNNING
+            </div>
+            <div id="headerSessionMeta" class="text-xs font-mono text-slate-300 mt-0.5">
+              Step 1,420 / 3,000 • Elapsed: 00:42:15 • ETA: 00:21:18
+            </div>
+          </div>
+        </div>
+        <div class="sm:text-right shrink-0 min-w-[130px]">
+          <div id="headerProgressPct" class="text-sm font-mono font-bold text-sky-400">47.3%</div>
+          <div class="w-full sm:w-32 h-2.5 bg-slate-900 rounded-full overflow-hidden border border-slate-700/80 mt-1">
+            <div id="headerProgressBar" class="h-full progress-stripes rounded-full transition-all duration-300" style="width: 47.3%"></div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN GRID -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+      <!-- LEFT SIDEBAR -->
+      <aside class="lg:col-span-3 space-y-4">
+        <!-- Navigation Modes -->
+        <div class="glass-panel rounded-xl p-3 space-y-1.5">
+          <div class="text-[10px] font-mono uppercase tracking-widest text-slate-500 px-2 pb-1">Execution Mode</div>
+          <button data-tab="bulk" class="nav-btn w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between transition-all glass-panel-active text-sky-300">
+            <span class="flex items-center gap-2.5 font-semibold text-sm">
+              <span class="w-2.5 h-2.5 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]"></span>
+              Bulk Training
+            </span>
+            <span class="text-[10px] font-mono opacity-80">--bulk</span>
+          </button>
+          <button data-tab="chat" class="nav-btn w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between transition-all hover:bg-slate-800/70 text-slate-300 border border-transparent">
+            <span class="flex items-center gap-2.5 font-medium text-sm">
+              <span class="w-2.5 h-2.5 rounded-full bg-slate-600"></span>
+              Chat &amp; Inference
+            </span>
+            <span class="text-[10px] font-mono text-slate-500">--chat</span>
+          </button>
+          <button data-tab="benchmark" class="nav-btn w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between transition-all hover:bg-slate-800/70 text-slate-300 border border-transparent">
+            <span class="flex items-center gap-2.5 font-medium text-sm">
+              <span class="w-2.5 h-2.5 rounded-full bg-slate-600"></span>
+              Hardware Benchmark
+            </span>
+            <span class="text-[10px] font-mono text-slate-500">--bench</span>
+          </button>
+          <button data-tab="tests" class="nav-btn w-full text-left px-3 py-2.5 rounded-lg flex items-center justify-between transition-all hover:bg-slate-800/70 text-slate-300 border border-transparent">
+            <span class="flex items-center gap-2.5 font-medium text-sm">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+              Test Suites (11/11)
+            </span>
+            <span class="text-[10px] font-mono text-emerald-400">--test</span>
+          </button>
+        </div>
+
+        <!-- Dataset & Ocean -->
+        <div class="glass-panel rounded-xl p-4 space-y-3">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200 border-b border-slate-800 pb-2">Dataset &amp; Ocean</h2>
+          <div class="space-y-1.5 text-xs">
+            <div class="flex justify-between"><span class="text-slate-400">Asset Folder</span><span class="font-mono text-slate-200">asset_sample/</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Files Processed</span><span class="font-mono text-slate-200">4,219</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Tokens Ingested</span><span class="font-mono text-sky-400">842M</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Token Ocean</span><span class="font-mono text-slate-200">embedded_data.bin</span></div>
+            <div class="flex justify-between"><span class="text-slate-400">Ocean Size</span><span class="font-mono text-slate-300">2.04 GB</span></div>
+          </div>
+        </div>
+
+        <!-- Hyperparameters -->
+        <div class="glass-panel rounded-xl p-4 space-y-3">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200 border-b border-slate-800 pb-2">Hyperparameters</h2>
+          <ul class="space-y-1.5 text-xs text-slate-300">
+            <li class="flex justify-between"><span class="text-slate-400">Arch</span><span class="font-mono">GQA Transformer</span></li>
+            <li class="flex justify-between"><span class="text-slate-400">Context Window</span><span class="font-mono text-sky-300">4096 tokens</span></li>
+            <li class="flex justify-between"><span class="text-slate-400">Layers / Dim</span><span class="font-mono">32L • D=2048</span></li>
+            <li class="flex justify-between"><span class="text-slate-400">FFN / Heads</span><span class="font-mono">5632 • H=32</span></li>
+            <li class="flex justify-between"><span class="text-slate-400">Learning Rate</span><span class="font-mono text-amber-300">1.25e-4 Cosine</span></li>
+            <li class="flex justify-between"><span class="text-slate-400">Grad Accum</span><span class="font-mono">16 steps</span></li>
+            <li class="flex justify-between"><span class="text-slate-400">Stop Target</span><span class="font-mono text-emerald-400">&lt;= 1.85</span></li>
+          </ul>
+        </div>
+
+        <!-- Hardware Status -->
+        <div class="glass-panel rounded-xl p-4 space-y-2.5">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200 border-b border-slate-800 pb-2">Hardware Status</h2>
+          <div class="text-xs space-y-1.5">
+            <div class="font-mono text-slate-200">NVIDIA RTX 4090 (sm_89)</div>
+            <div class="flex justify-between text-slate-400"><span>VRAM</span><span class="font-mono text-sky-300">21.4 / 24.0 GB</span></div>
+            <div class="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+              <div class="h-full bg-gradient-to-r from-sky-500 to-cyan-300" style="width: 89.2%"></div>
+            </div>
+            <div class="flex justify-between text-slate-400 pt-1"><span>Temp • Fan</span><span class="font-mono text-slate-200">67°C • 64%</span></div>
+            <div class="flex justify-between text-slate-400"><span>CUDA / CUTLASS</span><span class="font-mono text-slate-200">v12.6 • v4.8.0</span></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- MAIN CONTENT AREA -->
+      <main class="lg:col-span-9 space-y-4">
+
+        <!-- VIEW 1: BULK TRAINING -->
+        <section id="view-bulk" class="space-y-4">
+          <div class="glass-panel rounded-xl p-4 md:p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h2 class="text-sm md:text-base font-bold tracking-wider uppercase text-slate-100">
+                Training Ocean Telemetry &amp; Hardware HUD
+              </h2>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button id="btnToggleTrain" class="px-2.5 py-1 rounded-md text-xs font-mono bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 transition">
+                  Pause Loop
+                </button>
+                <button id="btnSaveCkpt" class="px-2.5 py-1 rounded-md text-xs font-mono bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition">
+                  [S] Save Checkpoint
+                </button>
+                <button id="btnResetBrain" class="px-2.5 py-1 rounded-md text-xs font-mono bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/35 transition">
+                  [R] Reset Brain
+                </button>
+              </div>
+            </div>
+
+            <!-- Loss Curve Chart -->
+            <div class="bg-[#0a101b] border border-[#1a2639] rounded-xl p-4">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div class="text-xs font-semibold text-slate-200">Loss Curve (Step vs. Cross-Entropy Loss)</div>
+                <div class="flex items-center gap-3 text-[11px] font-mono">
+                  <span class="flex items-center gap-1.5 text-sky-400"><span class="w-2.5 h-2.5 rounded-full bg-sky-400"></span> Train Loss</span>
+                  <span class="flex items-center gap-1.5 text-amber-400"><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span> Val Loss</span>
+                </div>
+              </div>
+              <div class="relative w-full h-[250px]">
+                <svg id="lossChart" viewBox="0 0 800 240" class="w-full h-full overflow-visible"></svg>
+                <div id="lossTooltip" class="absolute top-3 right-3 px-3 py-1.5 rounded-lg bg-[#111c2d]/95 border border-sky-500/45 shadow-lg text-center pointer-events-none">
+                  <div id="tooltipLoss" class="text-sm font-mono font-bold text-white">2.1432</div>
+                  <div id="tooltipDelta" class="text-[10px] font-mono text-sky-400">(-59.2% vs 1st)</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Terminal Log -->
+            <div class="bg-[#070b12] border border-[#1a2639] rounded-xl p-3.5 font-mono text-xs leading-relaxed">
+              <div class="flex items-center justify-between text-[10px] text-slate-500 pb-2 mb-2 border-b border-slate-800/80">
+                <span>LIVE STDOUT • app.exe --bulk</span>
+                <span class="text-emerald-400">PINNED WRITE-COMBINING STREAM ACTIVE</span>
+              </div>
+              <div id="terminalLog" class="h-[170px] overflow-y-auto scrollbar-thin space-y-1 text-slate-300"></div>
+            </div>
+          </div>
+
+          <!-- Bottom KPI Cards -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="glass-panel rounded-xl p-4">
+              <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Compute Saturation</div>
+              <div class="text-2xl font-bold font-mono text-white mt-1">192.4 <span class="text-sm text-sky-400 font-semibold">TFLOPs</span></div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Ada Lovelace sm_89 Tensor Cores</div>
+              <div class="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden mt-3">
+                <div class="h-full bg-sky-400 rounded-full" style="width: 74.2%"></div>
+              </div>
+              <div class="text-[10px] font-mono text-slate-400 mt-1.5">74.2% Peak MFU • 1000 sustained sweeps</div>
+            </div>
+
+            <div class="glass-panel rounded-xl p-4">
+              <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Memory Bandwidth</div>
+              <div class="text-2xl font-bold font-mono text-white mt-1">914.8 <span class="text-sm text-emerald-400 font-semibold">GB/s</span></div>
+              <div class="text-[11px] text-slate-400 mt-0.5">GDDR6X Vectorized Streaming</div>
+              <div class="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden mt-3">
+                <div class="h-full bg-emerald-400 rounded-full" style="width: 91.2%"></div>
+              </div>
+              <div class="text-[10px] font-mono text-slate-400 mt-1.5">91.2% Bus Width • 21.4 GB VRAM Allocated</div>
+            </div>
+
+            <div class="glass-panel rounded-xl p-4">
+              <div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Optimizer &amp; Loss</div>
+              <div id="kpiLossVal" class="text-2xl font-bold font-mono text-white mt-1">2.1432</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Rolling Loss (Target &lt;= 1.85)</div>
+              <div class="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden mt-3">
+                <div id="kpiLossBar" class="h-full bg-amber-400 rounded-full transition-all duration-300" style="width: 68%"></div>
+              </div>
+              <div id="kpiLossMeta" class="text-[10px] font-mono text-slate-400 mt-1.5">-59.2% vs first • LR: 8.42e-5</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: CHAT & INFERENCE -->
+        <section id="view-chat" class="hidden space-y-4">
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <!-- Sampling Controls -->
+            <div class="xl:col-span-4 glass-panel rounded-xl p-4 space-y-4">
+              <div>
+                <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200">Model Checkpoint</h2>
+                <div class="mt-2 p-3 rounded-lg bg-[#0a101b] border border-slate-800">
+                  <div class="text-xs font-mono font-semibold text-sky-400">weights.axiom</div>
+                  <div class="text-[11px] text-slate-400 mt-0.5">32-Layer Causal GQA Transformer • BF16</div>
+                  <div class="mt-2 flex justify-between text-[10px] font-mono text-slate-400">
+                    <span>Active Vocab: 48,210</span>
+                    <span class="text-emerald-400">Checksum OK</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-3 pt-1">
+                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-200 border-b border-slate-800 pb-1.5">Sampling Config</h3>
+                <div>
+                  <div class="flex justify-between text-xs mb-1">
+                    <span class="text-slate-400">Temperature</span>
+                    <span id="valTemp" class="font-mono text-sky-300">0.70</span>
+                  </div>
+                  <input id="rangeTemp" type="range" min="0" max="2" step="0.05" value="0.70" class="w-full" />
+                </div>
+                <div>
+                  <div class="flex justify-between text-xs mb-1">
+                    <span class="text-slate-400">Top-K</span>
+                    <span id="valTopK" class="font-mono text-sky-300">50</span>
+                  </div>
+                  <input id="rangeTopK" type="range" min="1" max="100" step="1" value="50" class="w-full" />
+                </div>
+                <div>
+                  <div class="flex justify-between text-xs mb-1">
+                    <span class="text-slate-400">Top-P (Nucleus)</span>
+                    <span id="valTopP" class="font-mono text-sky-300">0.90</span>
+                  </div>
+                  <input id="rangeTopP" type="range" min="0.1" max="1.0" step="0.05" value="0.90" class="w-full" />
+                </div>
+                <div>
+                  <div class="flex justify-between text-xs mb-1">
+                    <span class="text-slate-400">Max New Tokens</span>
+                    <span id="valMaxTok" class="font-mono text-sky-300">512</span>
+                  </div>
+                  <input id="rangeMaxTok" type="range" min="32" max="1024" step="32" value="512" class="w-full" />
+                </div>
+              </div>
+
+              <div class="pt-2">
+                <div class="flex justify-between text-[11px] font-mono mb-1">
+                  <span class="text-slate-400">KV Cache Window</span>
+                  <span id="kvUsageText" class="text-sky-300">384 / 4096</span>
+                </div>
+                <div class="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                  <div id="kvUsageBar" class="h-full bg-sky-400 transition-all duration-300" style="width: 9.4%"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Interactive Chat Console -->
+            <div class="xl:col-span-8 glass-panel rounded-xl flex flex-col h-[520px]">
+              <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                  <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  <span class="text-sm font-semibold text-slate-100">Interactive AI Chat (--chat)</span>
+                </div>
+                <button id="btnClearChat" class="text-[11px] font-mono px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition">
+                  Clear Context
+                </button>
+              </div>
+
+              <div id="chatMessages" class="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-3 text-sm">
+                <div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-400">
+                  <span class="text-sky-400">&lt;|im_start|&gt;system</span> Native C++23 CUDA GQA Transformer initialized on sm_89 with CUTLASS v4.8.0 Tensor Cores and GPU Argmax decoding.<span class="text-sky-400">&lt;|im_end|&gt;</span>
+                </div>
+                <div class="flex justify-end">
+                  <div class="max-w-[85%] rounded-xl rounded-tr-sm px-3.5 py-2.5 bg-sky-500/15 border border-sky-500/35 text-slate-100">
+                    Analyze CUTLASS kernel saturation on Ada sm_89 at batch=16 and M=2048, N=4096, K=4096.
+                  </div>
+                </div>
+                <div class="flex justify-start">
+                  <div class="max-w-[88%] rounded-xl rounded-tl-sm px-3.5 py-2.5 bg-[#0a101b] border border-slate-800 text-slate-200 space-y-1.5">
+                    <div class="text-[10px] font-mono text-emerald-400">Axiom ❯ TTFT: 42.1 ms | Speed: 148.6 t/s | Temp: 0.70</div>
+                    <p>On Ada Lovelace (sm_89), the CUTLASS v4.8.0 BF16 GEMM sweep sustains <strong>192.4 TFLOPs</strong> (74.2% Peak MFU) while vectorized GDDR6X memory streaming reaches <strong>914.8 GB/s</strong> (91.2% physical bus).</p>
+                    <p class="text-xs font-mono text-sky-300 bg-slate-900/90 p-2 rounded border border-slate-800">
+                      run_cutlass_saturation_benchmark(2048, 4096, 4096, 1000); // 68.7 GFLOPs/sweep
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <form id="chatForm" class="p-3 border-t border-slate-800 flex items-center gap-2">
+                <input id="chatInput" type="text" placeholder="Ask Axiom... (Enter to prompt)" class="flex-1 bg-[#0a101b] border border-slate-700/80 focus:border-sky-500 rounded-lg px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none" />
+                <button type="submit" class="px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition">
+                  Send
+                </button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: HARDWARE BENCHMARK -->
+        <section id="view-benchmark" class="hidden space-y-4">
+          <div class="glass-panel rounded-xl p-5 space-y-5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm md:text-base font-bold uppercase tracking-wider text-slate-100">
+                  Hardware Benchmark &amp; Saturation Sweep Dashboard
+                </h2>
+                <p class="text-xs text-slate-400 mt-0.5">NVIDIA RTX 4090 • sm_89 Ada Lovelace • 24 GB GDDR6X (2.0 GB OS Headroom)</p>
+              </div>
+              <button id="btnRunBench" class="px-3.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/40 text-xs font-mono font-semibold transition">
+                Re-run Saturation Sweep
+              </button>
+            </div>
+
+            <!-- 3 Benchmark Stages -->
+            <div class="space-y-3">
+              <div class="p-4 rounded-xl bg-[#0a101b] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div class="text-xs font-mono text-sky-400">STAGE 1 / 3</div>
+                  <div class="text-sm font-semibold text-slate-100">Micro-Dispatch Latency &amp; KV-Cached Decode Profile</div>
+                  <div class="text-xs text-slate-400">100 hardware-timed forward passes after 10 warmup passes</div>
+                </div>
+                <div class="flex items-center gap-6 font-mono text-right">
+                  <div><div class="text-lg font-bold text-white">0.42 ms</div><div class="text-[10px] text-slate-400">dispatch latency</div></div>
+                  <div><div class="text-lg font-bold text-sky-400">184.2</div><div class="text-[10px] text-slate-400">TFLOPs</div></div>
+                </div>
+              </div>
+
+              <div class="p-4 rounded-xl bg-[#0a101b] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div class="text-xs font-mono text-emerald-400">STAGE 2 / 3</div>
+                  <div class="text-sm font-semibold text-slate-100">High-Capacity VRAM Allocation &amp; Memory Bus Saturation</div>
+                  <div class="text-xs text-slate-400">100% GPU memory copy integrity verified; VRAM cleanly deallocated</div>
+                </div>
+                <div class="flex items-center gap-6 font-mono text-right">
+                  <div><div class="text-lg font-bold text-white">21.4 GB</div><div class="text-[10px] text-slate-400">allocated</div></div>
+                  <div><div class="text-lg font-bold text-emerald-400">914.8 GB/s</div><div class="text-[10px] text-slate-400">91.2% bus</div></div>
+                </div>
+              </div>
+
+              <div class="p-4 rounded-xl bg-[#0a101b] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div class="text-xs font-mono text-amber-400">STAGE 3 / 3</div>
+                  <div class="text-sm font-semibold text-slate-100">CUTLASS Tensor Core Saturation Sweep</div>
+                  <div class="text-xs text-slate-400">M=2048, N=4096, K=4096 • 1,000 sustained sweeps (68.7 GFLOPs/sweep)</div>
+                </div>
+                <div class="flex items-center gap-6 font-mono text-right">
+                  <div><div id="benchTflops" class="text-lg font-bold text-white">192.4</div><div class="text-[10px] text-slate-400">TFLOPs achieved</div></div>
+                  <div><div class="text-lg font-bold text-amber-400">74.2%</div><div class="text-[10px] text-slate-400">Peak MFU</div></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sweep Stability Bars -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="p-4 rounded-xl bg-[#0a101b] border border-slate-800 space-y-2">
+                <div class="flex justify-between text-xs font-mono">
+                  <span class="text-slate-400">P0 Boost Clock Stability</span>
+                  <span class="text-emerald-400">99.6%</span>
+                </div>
+                <div class="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden">
+                  <div class="h-full bg-gradient-to-r from-emerald-500 to-teal-300" style="width: 99.6%"></div>
+                </div>
+              </div>
+              <div class="p-4 rounded-xl bg-[#0a101b] border border-slate-800 space-y-2">
+                <div class="flex justify-between text-xs font-mono">
+                  <span class="text-slate-400">Thermal Headroom (67°C / 84°C Max)</span>
+                  <span class="text-amber-400">67°C</span>
+                </div>
+                <div class="w-full h-2.5 bg-slate-900 rounded-full overflow-hidden">
+                  <div class="h-full bg-gradient-to-r from-sky-400 via-amber-400 to-rose-400" style="width: 79%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: TEST SUITES -->
+        <section id="view-tests" class="hidden space-y-4">
+          <div class="glass-panel rounded-xl p-5 space-y-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <h2 class="text-sm md:text-base font-bold uppercase tracking-wider text-slate-100">Automated Test Suites (--test)</h2>
+                <p class="text-xs text-slate-400 mt-0.5">All 11 native C++23 / CUDA verification suites from <span class="font-mono text-slate-300">run_tests()</span></p>
+              </div>
+              <span class="px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-xs font-mono font-bold">
+                100% GREEN (11/11)
+              </span>
+            </div>
+            <div id="testSuitesGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <script>
+    // --- TAB NAVIGATION ---
+    const navBtns = document.querySelectorAll('.nav-btn');
+    const views = {
+      bulk: document.getElementById('view-bulk'),
+      chat: document.getElementById('view-chat'),
+      benchmark: document.getElementById('view-benchmark'),
+      tests: document.getElementById('view-tests')
+    };
+
+    const sessionLabels = {
+      bulk: 'SESSION: BULK TRAINING RUNNING',
+      chat: 'SESSION: INTERACTIVE CHAT ENGINE (--chat)',
+      benchmark: 'SESSION: HARDWARE SATURATION BENCHMARK',
+      tests: 'SESSION: TEST SUITES VERIFIED (11/11)'
+    };
+
+    navBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        navBtns.forEach(b => {
+          b.classList.remove('glass-panel-active', 'text-sky-300');
+          b.classList.add('text-slate-300', 'border-transparent');
+          b.querySelector('span span').classList.remove('bg-sky-400', 'shadow-[0_0_8px_#38bdf8]');
+          if (!b.dataset.tab.includes('tests')) {
+            b.querySelector('span span').classList.add('bg-slate-600');
+          }
+        });
+        btn.classList.add('glass-panel-active', 'text-sky-300');
+        btn.classList.remove('text-slate-300', 'border-transparent');
+        const dot = btn.querySelector('span span');
+        dot.classList.remove('bg-slate-600');
+        dot.classList.add('bg-sky-400', 'shadow-[0_0_8px_#38bdf8]');
+
+        Object.keys(views).forEach(k => views[k].classList.toggle('hidden', k !== target));
+        document.getElementById('headerSessionLabel').textContent = sessionLabels[target];
+      });
+    });
+
+    // --- LOSS CURVE & LIVE TRAINING SIMULATION ---
+    let step = 1420;
+    const maxSteps = 3000;
+    let firstLoss = 5.25;
+    let trainingRunning = true;
+    const trainPoints = [
+      { s: 0, l: 7.15 }, { s: 250, l: 4.55 }, { s: 500, l: 3.60 },
+      { s: 750, l: 3.08 }, { s: 1000, l: 2.68 }, { s: 1250, l: 2.34 }, { s: 1420, l: 2.1432 }
+    ];
+    const valPoints = [
+      { s: 0, l: 7.20 }, { s: 250, l: 4.70 }, { s: 500, l: 3.74 },
+      { s: 750, l: 3.22 }, { s: 1000, l: 2.81 }, { s: 1250, l: 2.48 }, { s: 1420, l: 2.2450 }
+    ];
+
+    function renderLossChart() {
+      const svg = document.getElementById('lossChart');
+      const W = 800, H = 240, padL = 42, padR = 16, padT = 16, padB = 28;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const xMap = s => padL + (s / maxSteps) * plotW;
+      const yMap = l => padT + (1 - (Math.min(7.5, Math.max(1.0, l)) - 1.0) / 6.5) * plotH;
+
+      let grid = '';
+      for (let y = 1; y <= 7; y++) {
+        const py = yMap(y);
+        grid += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="#192538" stroke-width="1" />`;
+        grid += `<text x="${padL - 8}" y="${py + 4}" fill="#64748b" font-size="11" font-family="monospace" text-anchor="end">${y}</text>`;
+      }
+      for (let x = 0; x <= 3000; x += 500) {
+        const px = xMap(x);
+        grid += `<line x1="${px}" y1="${padT}" x2="${px}" y2="${H - padB}" stroke="#141e2e" stroke-width="1" />`;
+        grid += `<text x="${px}" y="${H - 8}" fill="#64748b" font-size="11" font-family="monospace" text-anchor="middle">${x}</text>`;
+      }
+
+      const toPath = pts => pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${xMap(p.s).toFixed(1)} ${yMap(p.l).toFixed(1)}`).join(' ');
+      const trainPath = toPath(trainPoints);
+      const valPath = toPath(valPoints);
+      const areaPath = `${trainPath} L ${xMap(trainPoints[trainPoints.length - 1].s).toFixed(1)} ${H - padB} L ${padL} ${H - padB} Z`;
+
+      const lastTrain = trainPoints[trainPoints.length - 1];
+      const dots = trainPoints.map(p => `<circle cx="${xMap(p.s)}" cy="${yMap(p.l)}" r="3.5" fill="#38bdf8" />`).join('');
+      const vDots = valPoints.map(p => `<circle cx="${xMap(p.s)}" cy="${yMap(p.l)}" r="3" fill="#f59e0b" />`).join('');
+
+      svg.innerHTML = `
+        <defs>
+          <linearGradient id="cyanArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.0"/>
+          </linearGradient>
+        </defs>
+        ${grid}
+        <path d="${areaPath}" fill="url(#cyanArea)" />
+        <path d="${valPath}" fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5,4" />
+        <path d="${trainPath}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linejoin="round" />
+        ${vDots}
+        ${dots}
+        <circle cx="${xMap(lastTrain.s)}" cy="${yMap(lastTrain.l)}" r="6" fill="#38bdf8" fill-opacity="0.3" stroke="#38bdf8" stroke-width="2" />
+      `;
+    }
+
+    const terminalLog = document.getElementById('terminalLog');
+    function pushLog(msg, colorClass = 'text-slate-300') {
+      const line = document.createElement('div');
+      line.className = colorClass;
+      line.textContent = msg;
+      terminalLog.appendChild(line);
+      while (terminalLog.children.length > 40) terminalLog.removeChild(terminalLog.firstChild);
+      terminalLog.scrollTop = terminalLog.scrollHeight;
+    }
+
+    pushLog('[RAM] Engine Stream : 2048 MB Pool + 8192 MB Ring (10240 MB max)', 'text-slate-400');
+    pushLog('[GPU] Context Window: 4096 tokens (BF16 Tensor Gather)', 'text-slate-400');
+    pushLog('[CUTLASS] Sustained: 184.2 TFLOPs | Memory Bus: 894 GB/s', 'text-sky-400');
+    pushLog('Command: [S] Save | [R] Reset | [Q] Quit', 'text-slate-400');
+    pushLog('Streaming token validation preview: "predict_tokens" -> next token ID #18420 ("axiom")', 'text-emerald-400');
+    pushLog('[Step 1420/3000] loss 2.1432 (-59.2% vs first) | |G| 1.42 | Dead 4.1% | Val 2.2450');
+
+    setInterval(() => {
+      if (!trainingRunning || step >= maxSteps) return;
+      step = Math.min(maxSteps, step + 20);
+      const decay = 1.68 + (5.47) * Math.exp(-step / 560) + (Math.random() - 0.5) * 0.03;
+      const val = decay + 0.09 + (Math.random() - 0.5) * 0.025;
+      trainPoints.push({ s: step, l: decay });
+      valPoints.push({ s: step, l: val });
+      if (trainPoints.length > 26) { trainPoints.shift(); valPoints.shift(); }
+
+      const pct = ((step / maxSteps) * 100).toFixed(1);
+      const deltaPct = (((decay - firstLoss) / firstLoss) * 100).toFixed(1);
+      document.getElementById('headerProgressPct').textContent = `${pct}%`;
+      document.getElementById('headerProgressBar').style.width = `${pct}%`;
+      document.getElementById('headerSessionMeta').textContent = `Step ${step.toLocaleString()} / 3,000 • Elapsed: 00:42:15 • ETA: 00:${Math.max(1, Math.round((maxSteps - step) / 75)).toString().padStart(2, '0')}:18`;
+      document.getElementById('tooltipLoss').textContent = decay.toFixed(4);
+      document.getElementById('tooltipDelta').textContent = `(${deltaPct}% vs 1st)`;
+      document.getElementById('kpiLossVal').textContent = decay.toFixed(4);
+      document.getElementById('kpiLossMeta').textContent = `${deltaPct}% vs first • LR: ${(1.25e-4 * (1 - step / maxSteps * 0.7)).toExponential(2)}`;
+      document.getElementById('kpiLossBar').style.width = `${Math.min(100, Math.max(15, 100 - (decay - 1.5) * 18))}%`;
+
+      pushLog(`[Step ${step}/3000] loss ${decay.toFixed(4)} (${deltaPct}% vs first) | |G| ${(1.1 + Math.random() * 0.5).toFixed(2)} | Dead ${(3.8 + Math.random() * 0.6).toFixed(1)}% | Val ${val.toFixed(4)}`);
+      renderLossChart();
+    }, 2200);
+
+    document.getElementById('btnToggleTrain').addEventListener('click', e => {
+      trainingRunning = !trainingRunning;
+      e.target.textContent = trainingRunning ? 'Pause Loop' : 'Resume Loop';
+      pushLog(trainingRunning ? '[!] Resuming training loop...' : '[!] Training loop paused by operator.', 'text-amber-400');
+    });
+
+    document.getElementById('btnSaveCkpt').addEventListener('click', () => {
+      pushLog('[!] Manual Checkpoint Triggered! Flushing accumulated gradients...', 'text-amber-400');
+      pushLog('[OK] Model checkpoint saved to weights.axiom & vocab.axiom', 'text-emerald-400');
+    });
+
+    document.getElementById('btnResetBrain').addEventListener('click', () => {
+      step = 0;
+      trainPoints.length = 0; valPoints.length = 0;
+      trainPoints.push({ s: 0, l: 7.15 });
+      valPoints.push({ s: 0, l: 7.20 });
+      renderLossChart();
+      pushLog('[!] Manual Reset Triggered! Brain wiped to chaotic state & ocean rewound.', 'text-rose-400');
+    });
+
+    // --- CHAT INTERACTIONS ---
+    const rangeTemp = document.getElementById('rangeTemp');
+    const rangeTopK = document.getElementById('rangeTopK');
+    const rangeTopP = document.getElementById('rangeTopP');
+    const rangeMaxTok = document.getElementById('rangeMaxTok');
+    rangeTemp.addEventListener('input', () => document.getElementById('valTemp').textContent = parseFloat(rangeTemp.value).toFixed(2));
+    rangeTopK.addEventListener('input', () => document.getElementById('valTopK').textContent = rangeTopK.value);
+    rangeTopP.addEventListener('input', () => document.getElementById('valTopP').textContent = parseFloat(rangeTopP.value).toFixed(2));
+    rangeMaxTok.addEventListener('input', () => document.getElementById('valMaxTok').textContent = rangeMaxTok.value);
+
+    const chatMessages = document.getElementById('chatMessages');
+    let kvTokens = 384;
+    document.getElementById('chatForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const input = document.getElementById('chatInput');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+
+      const userBubble = document.createElement('div');
+      userBubble.className = 'flex justify-end';
+      userBubble.innerHTML = `<div class="max-w-[85%] rounded-xl rounded-tr-sm px-3.5 py-2.5 bg-sky-500/15 border border-sky-500/35 text-slate-100"></div>`;
+      userBubble.firstChild.textContent = text;
+      chatMessages.appendChild(userBubble);
+
+      kvTokens = Math.min(4096, kvTokens + Math.max(12, Math.round(text.length * 1.4)));
+      document.getElementById('kvUsageText').textContent = `${kvTokens} / 4096`;
+      document.getElementById('kvUsageBar').style.width = `${(kvTokens / 4096 * 100).toFixed(1)}%`;
+
+      setTimeout(() => {
+        const aiBubble = document.createElement('div');
+        aiBubble.className = 'flex justify-start';
+        aiBubble.innerHTML = `
+          <div class="max-w-[88%] rounded-xl rounded-tl-sm px-3.5 py-2.5 bg-[#0a101b] border border-slate-800 text-slate-200 space-y-1">
+            <div class="text-[10px] font-mono text-emerald-400">Axiom ❯ TTFT: ${(35 + Math.random() * 14).toFixed(1)} ms | Speed: ${(142 + Math.random() * 16).toFixed(1)} t/s | Temp: ${parseFloat(rangeTemp.value).toFixed(2)}</div>
+            <p class="text-sm">Processed prompt via GPU Argmax &amp; right-aligned BF16 context window. All transformer layers converged cleanly with zero NaN gradients.</p>
+          </div>
+        `;
+        chatMessages.appendChild(aiBubble);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+      }, 300);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+    });
+
+    document.getElementById('btnClearChat').addEventListener('click', () => {
+      kvTokens = 0;
+      document.getElementById('kvUsageText').textContent = '0 / 4096';
+      document.getElementById('kvUsageBar').style.width = '0%';
+      chatMessages.innerHTML = `<div class="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs font-mono text-amber-300">[Axiom] Context memory reset.</div>`;
+    });
+
+    // --- BENCHMARK ---
+    document.getElementById('btnRunBench').addEventListener('click', () => {
+      const el = document.getElementById('benchTflops');
+      el.textContent = '...';
+      setTimeout(() => {
+        el.textContent = (190.5 + Math.random() * 4.5).toFixed(1);
+      }, 650);
+    });
+
+    // --- TEST SUITES ---
+    const suites = [
+      'test_path', 'test_ifstream', 'test_embeddings',
+      'test_tokenization', 'test_optimizer', 'test_cuda_transfer',
+      'test_transfer', 'test_ai', 'test_inference',
+      'test_identifier', 'test_decompressor'
+    ];
+    document.getElementById('testSuitesGrid').innerHTML = suites.map(name => `
+      <div class="p-3.5 rounded-xl bg-[#0a101b] border border-emerald-500/25 flex items-center justify-between">
+        <div>
+          <div class="font-mono text-xs font-semibold text-slate-100">${name}()</div>
+          <div class="text-[10px] text-slate-500 mt-0.5">AXIOM_TEST_RUNNER</div>
+        </div>
+        <span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-bold border border-emerald-500/30">PASS</span>
+      </div>
+    `).join('');
+
+    renderLossChart();
+  </script>
+</body>
+</html>
