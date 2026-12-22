@@ -2219,13 +2219,15 @@ __global__ static void tensor_add_inplace_kernel(__nv_bfloat16* __restrict__ dst
 }
 
 extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
-						   const GpuWeights* gpu_weights,
-						   GpuActivations* gpu_activations,
-						   size_t sequence_length,
-						   size_t embedding_dim,
-						   size_t num_heads,
-						   size_t feedforward_network_dimension,
-						   void* stream) {
+                                                   const GpuWeights* gpu_weights,
+                                                   GpuActivations* gpu_activations,
+                                                   size_t sequence_length,
+                                                   size_t embedding_dim,
+                                                   size_t num_heads,
+                                                   size_t feedforward_network_dimension,
+                                                   void* stream)
+{
+	
 	if (!hidden_states || !gpu_weights || !gpu_activations || sequence_length == 0 ||
 	    embedding_dim == 0 || num_heads == 0 || feedforward_network_dimension == 0 ||
 	    (embedding_dim % num_heads != 0)) {
