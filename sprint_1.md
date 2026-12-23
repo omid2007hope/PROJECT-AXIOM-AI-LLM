@@ -35,7 +35,7 @@ Right now, trained `AI::generate` has **no prefix cache**. Every chat turn re-ru
 
    - If `prefix_match < cached_prefix_tokens.size()`, truncate `cached_prefix_tokens.resize(prefix_match)` and only prefill `history[prefix_match .. history.size() - 1]`. DONE
 
-3. **Add batched prefill `forward_trained_prefill(...)` in `forward_pass.cu`:**
+3. **Add batched prefill `forwa rd_trained_prefill(...)` in `forward_pass.cu`:**
    - Mirror `transformer_forward_block` (`forward_pass.cu:2221`), taking `(d_token_ids, start_pos, count, key_caches, value_caches, ...)`.
    - Run batched Tensor Core GEMMs (`M = count`) for Q/K/V/O/Gate/Up/Down so all `count` tokens share one weight read. NEEDS TO BE DONE
 
