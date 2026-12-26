@@ -108,6 +108,10 @@ struct Config
 	static constexpr uint32_t default_min_frequency = 3;
 	static constexpr size_t default_token_budget = 16384;
 	static constexpr double default_target_stop_loss = 2.2;
+	` static constexpr size_t ocean_batch_multiplier = 4;
+	static constexpr size_t tiny_corpus_multiplier = 8;
+	static constexpr size_t validation_split_divisor = 10;
+	static constexpr size_t max_validation_blocks = 10;
 
 	// Optimization for test
 	static constexpr size_t CHUNK_TOKENS = 65536;
@@ -225,6 +229,10 @@ constexpr size_t default_training_epochs = Config::default_training_epochs;
 constexpr uint32_t default_min_frequency = Config::default_min_frequency;
 constexpr size_t default_token_budget = Config::default_token_budget;
 constexpr double default_target_stop_loss = Config::default_target_stop_loss;
+constexpr size_t ocean_batch_multiplier = Config::ocean_batch_multiplier;
+constexpr size_t tiny_corpus_multiplier = Config::tiny_corpus_multiplier;
+constexpr size_t validation_split_divisor = Config::validation_split_divisor;
+constexpr size_t max_validation_blocks = Config::max_validation_blocks;
 
 // Streaming, buffering & progress display
 constexpr size_t chunk_tokens = Config::CHUNK_TOKENS;

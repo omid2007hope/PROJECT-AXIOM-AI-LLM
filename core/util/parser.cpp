@@ -88,6 +88,19 @@ std::vector<uint32_t> Parser::tokenization(Input& input, Test& test)
 // Embedding phase
 // *************
 
+// Deterministic hash embedding shared by embedding() and build_embedding_table()
+static void fill_hash_embedding(uint32_t id, float bound, std::vector<std::bfloat16_t>& out)
+{
+	for (size_t d = 0; d < config::token_dim; ++d)
+	{
+		uint32_t h = id * 0x45d9f3b + static_cast<uint32_t>(d + 1) * 0x119de1f3;
+		h = ((h >> 16) ^ h) * 0x45d9f3b;
+		h = ((h >> 16) ^ h);
+		const float norm = static_cast<float>(h) / static_cast<float>(0xFFFFFFFFU);
+		out[d] = static_cast<std::bfloat16_t>(-bound + 2.0f * bound * norm);
+	}
+}
+
 // EMBEDDINGS: Convert global token IDs to a flat dense vector
 // Streams directly to disk in fixed-size chunks to eliminate RAM saturation
 // and SSD page thrashing on massive datasets (hundreds of millions of tokens).
@@ -97,8 +110,10 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 	size_t tokens_written = Config::tokens_written;
 	size_t last_percentage = Config::last_percentage;
 
+	// 1. Build Embedding Table
 	build_embedding_table(input);
 
+	// 2. Open Output Stream
 	if (!embedded_path.parent_path().empty())
 	{
 		std::error_code ec;
@@ -114,6 +129,7 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 		return {};
 	}
 
+	// 3. Configure RAM & Chunk Buffers
 	// Keep embeddings in RAM only when within both token and byte budgets
 	const size_t total_embed_bytes =
 	    input.tokenized_data.size() * config::token_dim * sizeof(std::bfloat16_t);
@@ -133,8 +149,10 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 	std::vector<std::bfloat16_t> chunk(config::chunk_tokens * config::token_dim);
 	std::vector<std::bfloat16_t> current_vec(config::token_dim);
 
+	const float bound = 1.0f / std::sqrt(static_cast<float>(config::token_dim));
 	const bool show_progress = (input.tokenized_data.size() >= config::minimum_limit);
 
+	// 4. Synthesize & Stream Embeddings
 	for (size_t i = 0; i < input.tokenized_data.size(); ++i)
 	{
 		// each single token
@@ -151,15 +169,7 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 			}
 			else
 			{
-				float bound = 1.0f / std::sqrt(static_cast<float>(config::token_dim));
-				for (size_t d = 0; d < config::token_dim; ++d)
-				{
-					uint32_t h = id * 0x45d9f3b + static_cast<uint32_t>(d + 1) * 0x119de1f3;
-					h = ((h >> 16) ^ h) * 0x45d9f3b;
-					h = ((h >> 16) ^ h);
-					float norm = static_cast<float>(h) / static_cast<float>(0xFFFFFFFFU);
-					current_vec[d] = static_cast<std::bfloat16_t>(-bound + 2.0f * bound * norm);
-				}
+				fill_hash_embedding(id, bound, current_vec);
 			}
 		}
 
@@ -210,7 +220,7 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 		}
 	}
 
-	// std::ofstream out(embedded_path, std::ios::binary | std::ios::trunc)
+	// 5. Flush Remainder & Report
 	if (chunk_position > 0)
 	{
 		out.write(reinterpret_cast<const char*>(chunk.data()),
@@ -241,20 +251,13 @@ void Parser::build_embedding_table(Input& input)
 		input.embedding_table.reserve(total_unique);
 	}
 
-	float bound = 1.0f / std::sqrt(static_cast<float>(config::token_dim));
+	const float bound = 1.0f / std::sqrt(static_cast<float>(config::token_dim));
 	auto ensure_embedding = [&](uint32_t id)
 	{
 		if (input.embedding_table.find(id) == input.embedding_table.end())
 		{
 			std::vector<std::bfloat16_t> vec(config::token_dim);
-			for (uint32_t d = 0; d < config::token_dim; ++d)
-			{
-				uint32_t h = id * 0x45d9f3b + static_cast<uint32_t>(d + 1) * 0x119de1f3;
-				h = ((h >> 16) ^ h) * 0x45d9f3b;
-				h = ((h >> 16) ^ h);
-				float norm = static_cast<float>(h) / static_cast<float>(0xFFFFFFFFU);
-				vec[d] = static_cast<std::bfloat16_t>(-bound + 2.0f * bound * norm);
-			}
+			fill_hash_embedding(id, bound, vec);
 			input.embedding_table[id] = std::move(vec);
 		}
 	};
@@ -658,7 +661,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			bool in_archive = false;
 			for (const auto& part : rel)
 			{
-				if (part == "archive")
+				if (part == config::archive_folder)
 				{
 					in_archive = true;
 					break;
@@ -694,7 +697,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 	// Pass 1: ICU4C NFKC corpus word extraction + 256 base byte tokens (zero <UNK>, lossless UTF-8)
 	std::unordered_map<std::string, std::string> cached_document_texts;
 	size_t cached_text_bytes = 0;
-	constexpr size_t max_cached_text_bytes = 128ULL * 1024ULL * 1024ULL;
+	constexpr size_t max_cached_text_bytes = config::mmap_chunk_bytes;
 	bool has_documents = false;
 
 	{
@@ -783,7 +786,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			          << ocean_path.string() << "\n";
 			return 0;
 		}
-		active_ocean_buffer_.reserve(config::chunk_tokens * 4);
+		active_ocean_buffer_.reserve(config::chunk_tokens * config::ocean_batch_multiplier);
 		streaming_to_disk_ = true;
 		sink_guard.active = true;
 	}
@@ -812,7 +815,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			    (total_files > 0)
 			        ? std::min(100.0, (static_cast<double>(files_processed) * 100.0 / total_files))
 			        : 100.0;
-			constexpr int bar_w = 24;
+			constexpr int bar_w = config::progress_bar_width;
 			int filled = static_cast<int>((pct / 100.0) * bar_w);
 			if (filled > bar_w)
 				filled = bar_w;
@@ -1060,7 +1063,7 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 				return false;
 			}
 		}
-		const size_t target_tokens = context_window * 8;
+		const size_t target_tokens = context_window * config::tiny_corpus_multiplier;
 		std::vector<uint32_t> expanded;
 		expanded.reserve(target_tokens);
 		while (expanded.size() < target_tokens)
@@ -1091,7 +1094,7 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 		std::filesystem::remove(raw_train_path, rm_ec);
 	};
 
-	const size_t stream_batch_tokens = config::chunk_tokens * 4;
+	const size_t stream_batch_tokens = config::chunk_tokens * config::ocean_batch_multiplier;
 	std::vector<uint32_t> scratch(stream_batch_tokens);
 	const bool has_validation_corpus = (total_tokens >= context_window * 4);
 	size_t train_count = 0;
@@ -1100,11 +1103,14 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 	{
 		const size_t min_val_tokens = context_window + 1;
 		const size_t val_budget =
-		    std::max(min_val_tokens, std::min<size_t>(total_tokens / 10, pool_capacity));
+		    std::max(min_val_tokens,
+		             std::min<size_t>(total_tokens / config::validation_split_divisor,
+		                              pool_capacity));
 		if (total_tokens > val_budget + min_val_tokens)
 		{
 			const size_t max_blocks = total_tokens / (min_val_tokens * 2);
-			const size_t num_blocks = std::max<size_t>(1, std::min<size_t>(10, max_blocks));
+			const size_t num_blocks =
+			    std::max<size_t>(1, std::min<size_t>(config::max_validation_blocks, max_blocks));
 			const size_t seg_len = total_tokens / num_blocks;
 			const size_t separator_tokens = (num_blocks > 1) ? (num_blocks - 1) : 0;
 			const size_t usable_val_budget =
