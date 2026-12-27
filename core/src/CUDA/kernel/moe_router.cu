@@ -22,19 +22,28 @@
 #include "moe_router.cuh"
 
 // SiLU(x) = x / (1 + exp(-x)).
+//   x -> input scalar
 __device__ __forceinline__ float silu_activation(float x) {
 	return x / (1.0f + expf(-x));
 }
 
 // Derivative d/dx SiLU(x) = sig + x * sig * (1 - sig).
+//   x -> input scalar
 __device__ __forceinline__ float silu_derivative(float x) {
 	float sig = 1.0f / (1.0f + expf(-x));
 	return sig + x * sig * (1.0f - sig);
 }
 
 // Per-token Top-2 softmax router (up to 16 experts); renormalizes top-2 weights and updates expert_histogram.
+//   hidden_states    -> normalized_input (compute_mixture_experts)
+//   router_weights   -> gpu_weights->d_router_weights
 //   router_logits    -> d_router_logits (nullable, saved for backward)
+//   expert_first/sec -> d_expert_{first,second} (top-2 IDs)
+//   weight_first/sec -> d_weight_{first,second} (renormalized weights)
 //   expert_histogram -> d_expert_histogram (nullable, zeroed before launch)
+//   sequence_length  -> sequence_length
+//   hidden_dim       -> embedding_dim
+//   num_experts      -> gpu_weights->expert_count
 __global__ static void top2_router_kernel(const __nv_bfloat16* __restrict__ hidden_states,
 					  const __nv_bfloat16* __restrict__ router_weights,
 					  float* __restrict__ router_logits,
@@ -122,9 +131,15 @@ __global__ static void top2_router_kernel(const __nv_bfloat16* __restrict__ hidd
 }
 
 // Execute selected Top-2 SwiGLU experts per token (tiled over FFN dim) and write weighted sum to ffn_output.
-//   expert_{gate,up,down}   -> gpu_weights->d_expert_*
-//   expert_{first,second}   -> top-2 indices from top2_router_kernel
-//   weight_{first,second}   -> renormalized top-2 weights from top2_router_kernel
+//   hidden_states                 -> normalized_input (compute_mixture_experts)
+//   expert_{gate,up,down}         -> gpu_weights->d_expert_*
+//   expert_{first,second}         -> d_expert_{first,second}
+//   weight_{first,second}         -> d_weight_{first,second}
+//   ffn_output                    -> expert_output
+//   sequence_length               -> sequence_length
+//   hidden_dim                    -> embedding_dim
+//   feedforward_network_dimension -> feedforward_network_dimension
+//   num_experts                   -> gpu_weights->expert_count
 __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict__ hidden_states,
 						const __nv_bfloat16* __restrict__ expert_gate,
 						const __nv_bfloat16* __restrict__ expert_up,
@@ -241,8 +256,21 @@ __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict_
 }
 
 // Analytical Top-2 MoE backward: computes grad_in and atomicAdds expert & router grads scaled by gradient_scale.
-//   router_logits/grad -> saved logits from forward / gpu_weights->router_gradient (nullable)
-//   {gate,up,down}_grad -> gpu_weights->expert_*_gradient
+//   grad_out                      -> upstream_gradient (backward_mixture_experts)
+//   norm_in                       -> normalized_input
+//   router_weights                -> gpu_weights->d_router_weights
+//   expert_{gate,up,down}         -> gpu_weights->d_expert_*
+//   router_logits                 -> d_router_logits (nullable)
+//   expert_{first,second}         -> d_expert_{first,second}
+//   weight_{first,second}         -> d_weight_{first,second}
+//   grad_in                       -> input_gradient
+//   router_grad                   -> gpu_weights->router_gradient (nullable)
+//   {gate,up,down}_grad           -> gpu_weights->expert_*_gradient
+//   sequence_length               -> sequence_length
+//   hidden_dim                    -> embedding_dim
+//   feedforward_network_dimension -> feedforward_network_dimension
+//   num_experts                   -> gpu_weights->expert_count
+//   gradient_scale                -> gradient_scale
 __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_out,
 						const __nv_bfloat16* __restrict__ norm_in,
 						const __nv_bfloat16* __restrict__ router_weights,
@@ -436,6 +464,9 @@ __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_o
 }
 
 // In-place BF16 add (FP32 accum): dst[i] += src[i] (MoE residual add).
+//   dst            -> hidden_states (forward_mixture_experts)
+//   src            -> gpu_activations->d_ffn_output
+//   total_elements -> sequence_length * embedding_dim
 __global__ static void moe_tensor_add_inplace_kernel(__nv_bfloat16* __restrict__ dst,
 						     const __nv_bfloat16* __restrict__ src,
 						     size_t total_elements) {
@@ -450,6 +481,14 @@ __global__ static void moe_tensor_add_inplace_kernel(__nv_bfloat16* __restrict__
 
 // Allocate router buffers, reset histogram, run top2_router_kernel + moe_top2_dispatch_kernel -> expert_output.
 // Callers: forward_pass.cu (transformer_forward_block, forward_trained_step), forward_mixture_experts, test_ai.cpp.
+//   normalized_input              -> d_normalized_feedforward / hidden_states / d_in
+//   expert_output                 -> d_ffn_output / d_out
+//   gpu_weights                   -> &layer_weights[l] / &large_moe_ai.gpu_weights
+//   gpu_activations               -> &layer_activations[l] / scratch
+//   sequence_length               -> sequence_length / 1
+//   embedding_dim                 -> embedding_dim / hidden_dim
+//   feedforward_network_dimension -> ffn_dim
+//   stream                        -> s / stream
 extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
 						 void* expert_output,
 						 const GpuWeights* gpu_weights,
@@ -550,6 +589,13 @@ extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
 }
 
 // Run compute_mixture_experts and add result into hidden_states in-place. Caller: ai.cpp (AI::forward_mixture_experts).
+//   hidden_states                 -> device hidden buffer
+//   gpu_weights                   -> &layer_weights[l]
+//   gpu_activations               -> &layer_activations[l]
+//   sequence_length               -> sequence_length
+//   embedding_dim                 -> hidden_dim
+//   feedforward_network_dimension -> ffn_dim
+//   stream                        -> stream / 0
 extern "C" CUDA_API bool forward_mixture_experts(void* hidden_states,
 						 const GpuWeights* gpu_weights,
 						 GpuActivations* gpu_activations,
@@ -601,6 +647,16 @@ extern "C" CUDA_API bool forward_mixture_experts(void* hidden_states,
 }
 
 // Ensure FP32 expert/router grad buffers exist and launch moe_top2_backward_kernel. Callers: backward_pass.cu, test_ai.cpp.
+//   upstream_gradient             -> grad_output / d_up
+//   input_gradient                -> grad_input / d_dx
+//   normalized_input              -> d_normalized_feedforward / d_in
+//   gpu_weights                   -> gpu_weights
+//   gpu_activations               -> gpu_activations
+//   sequence_length               -> S / sequence_length
+//   embedding_dim                 -> D / hidden_dim
+//   feedforward_network_dimension -> F / ffn_dim
+//   gradient_scale                -> gradient_scale
+//   stream                        -> s / stream
 extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
 						  void* input_gradient,
 						  const void* normalized_input,
@@ -665,6 +721,9 @@ extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
 }
 
 // Copy d_expert_histogram [num_experts] from GPU to host. Caller: ai.cpp (AI::forward_mixture_experts).
+//   gpu_activations -> &layer_activations[l]
+//   h_histogram     -> host int32_t[num_experts]
+//   num_experts     -> expert_count
 extern "C" CUDA_API bool download_expert_counts(const GpuActivations* gpu_activations,
 						int32_t* h_histogram,
 						size_t num_experts) {
@@ -679,6 +738,9 @@ extern "C" CUDA_API bool download_expert_counts(const GpuActivations* gpu_activa
 }
 
 // Zero d_expert_histogram [num_experts] on stream (sync cudaMemset if stream == null).
+//   gpu_activations -> GpuActivations holding d_expert_histogram
+//   num_experts     -> expert_count
+//   stream          -> stream or nullptr
 extern "C" CUDA_API bool reset_expert_histogram(GpuActivations* gpu_activations,
 						size_t num_experts,
 						void* stream) {

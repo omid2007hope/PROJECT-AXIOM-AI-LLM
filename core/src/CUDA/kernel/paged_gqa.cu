@@ -19,6 +19,12 @@
 #include "paged_gqa.cuh"
 
 // Write one token's K/V heads into paged cache via d_block_table[token_pos / KV_PAGE_BLOCK_SIZE].
+//   d_k, d_v           -> input K/V vectors (launch_append_paged_kv)
+//   d_k_cache, d_v_cache -> paged K/V pool buffers
+//   d_block_table      -> logical-to-physical page table
+//   token_pos          -> sequence position
+//   num_kv_heads       -> KV head count (gridDim.x)
+//   head_dim           -> width per head (blockDim.x)
 __global__ void append_paged_kv_kernel(
 	const __nv_bfloat16* __restrict__ d_k,
 	const __nv_bfloat16* __restrict__ d_v,
@@ -45,6 +51,15 @@ __global__ void append_paged_kv_kernel(
 }
 
 // Single-token paged GQA decode attention (4 warps/head, online softmax merged in smem, head_dim <= 256).
+//   d_q                -> single-token query (launch_paged_gqa_decode)
+//   d_k_cache, d_v_cache -> paged K/V pool buffers
+//   d_block_table      -> logical-to-physical page table
+//   d_attn_out         -> output [num_q_heads * head_dim]
+//   seq_len            -> valid context length
+//   num_q_heads        -> query head count (gridDim.x)
+//   num_kv_heads       -> KV head count
+//   head_dim           -> width per head (<= 256)
+//   scale              -> 1/sqrt(head_dim)
 __global__ void paged_gqa_decode_kernel(
 	const __nv_bfloat16* __restrict__ d_q,
 	const __nv_bfloat16* __restrict__ d_k_cache,
@@ -153,6 +168,17 @@ __global__ void paged_gqa_decode_kernel(
 }
 
 // Causal paged MHA over block_table with online softmax (head_dim <= 64, 1 thread per query-head pair).
+//   query                    -> query [query_length * hidden_dimension] (paged_causal_attention)
+//   key_blocks, value_blocks -> cache->d_{key,value}_blocks
+//   block_table              -> d_block_table
+//   output                   -> output [query_length * hidden_dimension]
+//   query_length             -> number of query tokens
+//   context_length           -> total cached KV tokens
+//   block_size               -> cache->block_size
+//   hidden_dimension         -> hidden_dim
+//   num_heads                -> head count
+//   head_dimension           -> hidden_dim / num_heads (<= 64)
+//   scale                    -> 1.0f / sqrtf(head_dim)
 __global__ static void paged_causal_attention_kernel(
 	const __nv_bfloat16* __restrict__ query,
 	const __nv_bfloat16* __restrict__ key_blocks,
@@ -226,6 +252,13 @@ __global__ static void paged_causal_attention_kernel(
 }
 
 // Launch append_paged_kv_kernel with grid=num_kv_heads, block=head_dim.
+//   d_k, d_v             -> input K/V vectors
+//   d_k_cache, d_v_cache -> paged K/V pool buffers
+//   d_block_table        -> logical-to-physical page table
+//   token_pos            -> sequence position
+//   num_kv_heads         -> KV head count
+//   head_dim             -> width per head
+//   stream               -> CUDA stream
 extern "C" CUDA_API void launch_append_paged_kv(
 	const void* d_k,
 	const void* d_v,
@@ -250,6 +283,16 @@ extern "C" CUDA_API void launch_append_paged_kv(
 }
 
 // Launch paged_gqa_decode_kernel with grid=num_q_heads, block=128 (head_dim <= 256).
+//   d_q                  -> query vector
+//   d_k_cache, d_v_cache -> paged K/V pool buffers
+//   d_block_table        -> logical-to-physical page table
+//   d_attn_out           -> output buffer
+//   seq_len              -> valid context length
+//   num_q_heads          -> query head count
+//   num_kv_heads         -> KV head count
+//   head_dim             -> width per head (<= 256)
+//   scale                -> attention scale
+//   stream               -> CUDA stream
 extern "C" CUDA_API void launch_paged_gqa_decode(
 	const void* d_q,
 	const void* d_k_cache,
@@ -280,6 +323,11 @@ extern "C" CUDA_API void launch_paged_gqa_decode(
 }
 
 // Allocate zeroed K/V page blocks and block_table (filled with 0xFF). Caller: paged_cache.cpp.
+//   cache        -> &gpu_paged_cache
+//   total_blocks -> physical page count
+//   block_size   -> tokens per page
+//   hidden_dim   -> embedding width
+//   num_heads    -> head count
 extern "C" CUDA_API bool allocate_paged_cache(
 	GpuPagedCache* cache,
 	size_t total_blocks,
@@ -328,6 +376,7 @@ extern "C" CUDA_API bool allocate_paged_cache(
 }
 
 // Free K/V block buffers and block_table; zeroes metadata. Callers: paged_cache.cpp, allocate_paged_cache.
+//   cache -> &gpu_paged_cache
 extern "C" CUDA_API void free_paged_cache(GpuPagedCache* cache) {
 	if (!cache)
 		return;
@@ -352,6 +401,10 @@ extern "C" CUDA_API void free_paged_cache(GpuPagedCache* cache) {
 }
 
 // Async D2D copy of valid_tokens from src_block to dst_block in both K and V caches. Caller: paged_cache.cpp.
+//   cache              -> &gpu_paged_cache
+//   src_block/dst_block -> physical block indices
+//   valid_tokens       -> tokens to copy (clamped to block_size)
+//   stream             -> CUDA stream
 extern "C" CUDA_API bool copy_physical_block(
 	const GpuPagedCache* cache,
 	int src_block,
@@ -395,6 +448,11 @@ extern "C" CUDA_API bool copy_physical_block(
 }
 
 // Copy one token's K/V vectors (host or device ptr) into physical_block[block_offset]. Caller: paged_cache.cpp.
+//   cache          -> &gpu_paged_cache
+//   physical_block -> target physical block index
+//   block_offset   -> token slot within block
+//   key_vec/val_vec -> source K/V vector (host or device)
+//   stream         -> CUDA stream (nullable -> sync copy)
 extern "C" CUDA_API bool append_paged_kv(
 	const GpuPagedCache* cache,
 	int physical_block,
@@ -427,6 +485,15 @@ extern "C" CUDA_API bool append_paged_kv(
 }
 
 // Launch paged_causal_attention_kernel over cache (head_dim <= 64). Caller: paged_cache.cpp.
+//   query          -> d_q
+//   cache          -> &gpu_paged_cache
+//   d_block_table  -> logical-to-physical page table
+//   output         -> output buffer
+//   query_length   -> number of query tokens
+//   context_length -> total cached KV tokens
+//   hidden_dim     -> embedding width
+//   num_heads      -> head count
+//   stream         -> CUDA stream
 extern "C" CUDA_API bool paged_causal_attention(
 	const void* query,
 	const GpuPagedCache* cache,

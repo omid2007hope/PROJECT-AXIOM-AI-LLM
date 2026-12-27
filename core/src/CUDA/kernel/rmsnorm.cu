@@ -16,6 +16,7 @@
 #include "rmsnorm.cuh"
 
 // Butterfly warp-reduction sum across 32 lanes.
+//   val -> lane-local value
 __inline__ __device__ float warp_reduce_sum(float val) {
 	#pragma unroll
 	for (int offset = 16; offset > 0; offset >>= 1) {
@@ -25,6 +26,11 @@ __inline__ __device__ float warp_reduce_sum(float val) {
 }
 
 // Per-row BF16 RMSNorm: d_out = d_in * rsqrt(mean(x^2) + eps) * d_weight (1 block per token).
+//   d_in       -> input [num_tokens * hidden_dim] (launch_rmsnorm_bf16)
+//   d_weight   -> gamma scale [hidden_dim]
+//   d_out      -> output [num_tokens * hidden_dim]
+//   hidden_dim -> row width
+//   eps        -> numerical stabilizer
 __global__ void rmsnorm_bf16_kernel(
 	const __nv_bfloat16* __restrict__ d_in,
 	const __nv_bfloat16* __restrict__ d_weight,
@@ -70,6 +76,9 @@ __global__ void rmsnorm_bf16_kernel(
 }
 
 // In-place BF16 residual add (FP32 accum): d_residual[i] += d_proj[i].
+//   d_residual     -> d_residual_stream (launch_residual_add_bf16)
+//   d_proj         -> d_proj_tmp
+//   total_elements -> hidden_dim
 __global__ void residual_add_bf16_kernel(
 	__nv_bfloat16* __restrict__ d_residual,
 	const __nv_bfloat16* __restrict__ d_proj,
@@ -84,6 +93,11 @@ __global__ void residual_add_bf16_kernel(
 }
 
 // Launch rmsnorm_bf16_kernel (256 threads if hidden_dim >= 512, else 128).
+//   d_in, d_weight, d_out -> BF16 input, gamma, output
+//   num_tokens            -> gridDim.x
+//   hidden_dim            -> row width
+//   eps                   -> stabilizer
+//   stream                -> CUDA stream
 extern "C" CUDA_API void launch_rmsnorm_bf16(
 	const void* d_in,
 	const void* d_weight,
@@ -104,6 +118,10 @@ extern "C" CUDA_API void launch_rmsnorm_bf16(
 }
 
 // Launch residual_add_bf16_kernel over hidden_dim elements.
+//   d_residual_stream -> in/out BF16 residual buffer
+//   d_proj_tmp        -> BF16 delta to add
+//   hidden_dim        -> element count
+//   stream            -> CUDA stream
 extern "C" CUDA_API void launch_residual_add_bf16(
 	void* d_residual_stream,
 	const void* d_proj_tmp,

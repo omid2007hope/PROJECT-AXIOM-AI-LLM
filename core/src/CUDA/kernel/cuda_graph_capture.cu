@@ -23,6 +23,7 @@
 #include "forward_pass.cuh"
 
 // Increment graph-owned step counter in VRAM by 1 (runs inside captured CUDA graph).
+//   step_counter -> graph_engine->device_step_counter
 __global__ static void advance_graph_step(uint64_t* step_counter) {
 	if (threadIdx.x == 0 && blockIdx.x == 0 && step_counter != nullptr) {
 		*step_counter += 1ULL;
@@ -30,6 +31,8 @@ __global__ static void advance_graph_step(uint64_t* step_counter) {
 }
 
 // Write updated learning rate into device memory on stream without re-capturing graph.
+//   device_rate   -> graph_engine->device_learning_rate
+//   learning_rate -> updated LR from update_graph_schedule
 __global__ static void write_graph_rate(float* device_rate, float learning_rate) {
 	if (threadIdx.x == 0 && blockIdx.x == 0 && device_rate != nullptr) {
 		*device_rate = learning_rate;
@@ -37,6 +40,9 @@ __global__ static void write_graph_rate(float* device_rate, float learning_rate)
 }
 
 // Allocate and initialize device_step_counter and device_learning_rate on graph_engine.
+//   graph_engine -> &gpu_graph_execution
+//   initial_step -> gpu_weights->step_count / layer_weights[0].step_count
+//   initial_rate -> learning_rate
 static bool initialize_graph_scalars(GpuGraphExecution* graph_engine,
 				     uint64_t initial_step,
 				     float initial_rate) {
@@ -57,8 +63,15 @@ static bool initialize_graph_scalars(GpuGraphExecution* graph_engine,
 }
 
 // Warm up then capture a single-layer forward+backward step into a CUDA Graph. Caller: cuda_graph.cpp.
-//   graph_engine  -> &gpu_graph_execution (cuda_graph.cpp)
-//   buffer_index  -> 0 or 1
+//   graph_engine    -> &gpu_graph_execution
+//   gpu_portion     -> &gpu_portion
+//   gpu_embeddings  -> &gpu_embeddings (nullable)
+//   gpu_weights     -> &gpu_weights
+//   gpu_activations -> &gpu_activations
+//   input_dim       -> input_elements_x_total
+//   output_dim      -> target_elements_y_total
+//   learning_rate   -> learning_rate
+//   buffer_index    -> 0 or 1
 extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 					     const GpuPortion* gpu_portion,
 					     GpuEmbeddings* gpu_embeddings,
@@ -159,9 +172,17 @@ extern "C" CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 }
 
 // Warm up then capture gather -> L transformer layers -> readout -> backward -> scatter into a CUDA Graph. Caller: cuda_graph.cpp.
-//   graph_engine        -> &gpu_graph_execution
-//   layer_weights/acts  -> layer_weights / layer_activations arrays of length layer_count
-//   readout_activations -> &gpu_activations
+//   graph_engine          -> &gpu_graph_execution
+//   gpu_portion           -> &gpu_portion
+//   gpu_embeddings        -> &gpu_embeddings
+//   layer_weights/acts    -> layer_weights / layer_activations arrays
+//   layer_count           -> layer_weights.size()
+//   num_heads             -> layout.head_count
+//   feedforward_dimension -> layout.feedforward_dimension
+//   readout_activations   -> &gpu_activations
+//   input_dim/output_dim  -> input_elements_x_total / target_elements_y_total
+//   learning_rate         -> learning_rate
+//   buffer_index          -> 0 or 1
 extern "C" CUDA_API bool capture_transformer_graph(GpuGraphExecution* graph_engine,
 						   GpuPortion* gpu_portion,
 						   GpuEmbeddings* gpu_embeddings,
@@ -350,6 +371,9 @@ extern "C" CUDA_API bool capture_transformer_graph(GpuGraphExecution* graph_engi
 }
 
 // Update device_learning_rate in-place (async kernel if stream != null, else cudaMemcpy). Caller: test_ai.cpp.
+//   graph_engine  -> &xform_ai.gpu_graph_execution
+//   learning_rate -> new LR value
+//   stream        -> stream or nullptr
 extern "C" CUDA_API bool update_graph_schedule(GpuGraphExecution* graph_engine,
 					       float learning_rate,
 					       void* stream) {
@@ -368,6 +392,8 @@ extern "C" CUDA_API bool update_graph_schedule(GpuGraphExecution* graph_engine,
 }
 
 // Launch instantiated CUDA graph exec on stream (or graph_engine->stream if null). Caller: cuda_graph.cpp.
+//   graph_engine -> &gpu_graph_execution
+//   stream       -> stream or nullptr (defaults to graph_engine->stream)
 extern "C" CUDA_API bool launch_training_graph(GpuGraphExecution* graph_engine, void* stream) {
 	if (!graph_engine || !graph_engine->is_instantiated || !graph_engine->graph_exec) {
 		return false;
@@ -377,6 +403,7 @@ extern "C" CUDA_API bool launch_training_graph(GpuGraphExecution* graph_engine, 
 }
 
 // Destroy CUDA graph, graphExec, and device scalar buffers; resets flags. Callers: cuda_graph.cpp, capture_*.
+//   graph_engine -> &gpu_graph_execution
 extern "C" CUDA_API void free_training_graph(GpuGraphExecution* graph_engine) {
 	if (!graph_engine)
 		return;
@@ -402,6 +429,9 @@ extern "C" CUDA_API void free_training_graph(GpuGraphExecution* graph_engine) {
 }
 
 // Warm up and measure mean host dispatch latency (ms) over iterations graph launches. Caller: cuda_graph.cpp.
+//   graph_engine -> &gpu_graph_execution
+//   stream       -> nullptr (uses graph_engine->stream)
+//   iterations   -> timed launch count
 extern "C" CUDA_API float benchmark_graph_latency(GpuGraphExecution* graph_engine, void* stream, int iterations) {
 	if (!graph_engine || !graph_engine->is_instantiated || !graph_engine->graph_exec || iterations <= 0) {
 		return -1.0f;

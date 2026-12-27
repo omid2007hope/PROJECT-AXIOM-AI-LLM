@@ -18,27 +18,39 @@
 #include "rope.cuh"
 
 // Scalar load helper: BF16 -> FP32.
+//   p -> device BF16 pointer
 __device__ __forceinline__ float load_scalar(const __nv_bfloat16* p) {
 	return __bfloat162float(*p);
 }
 
 // Scalar load helper: FP32 passthrough.
+//   p -> device float pointer
 __device__ __forceinline__ float load_scalar(const float* p) {
 	return *p;
 }
 
 // Scalar store helper: FP32 -> BF16.
+//   p, val -> device BF16 dst, FP32 value
 __device__ __forceinline__ void store_scalar(__nv_bfloat16* p, float val) {
 	*p = __float2bfloat16(val);
 }
 
 // Scalar store helper: FP32 passthrough.
+//   p, val -> device float dst, FP32 value
 __device__ __forceinline__ void store_scalar(float* p, float val) {
 	*p = val;
 }
 
 // In-place RoPE rotation on Q and K (Sign=+1 forward, Sign=-1 inverse backward).
-//   d_pos -> per-token positions, or nullptr to use base_position + token_idx
+//   ScalarT, Sign -> (__nv_bfloat16, +1) fwd or (float, -1) bwd
+//   d_q, d_k      -> Q/K tensors (in-place)
+//   d_pos         -> per-token positions (nullable -> base_position + token_idx)
+//   base_position -> token_position (single) or 0 (sequence)
+//   num_tokens    -> gridDim.x
+//   num_q_heads   -> Q head count
+//   num_kv_heads  -> KV head count
+//   head_dim      -> even width per head (>= 2)
+//   rope_theta    -> RoPE base frequency
 template <typename ScalarT, int Sign>
 __global__ void rope_rotate_kernel(
 	ScalarT* __restrict__ d_q,
@@ -81,6 +93,14 @@ __global__ void rope_rotate_kernel(
 }
 
 // Launch forward BF16 RoPE with explicit per-token positions d_pos (nullable -> 0..num_tokens-1).
+//   d_q, d_k      -> BF16 Q/K buffers (in-place)
+//   d_pos         -> per-token int32 positions (nullable)
+//   num_tokens    -> token count
+//   num_q_heads   -> Q head count
+//   num_kv_heads  -> KV head count
+//   head_dim      -> even width per head (>= 2)
+//   rope_theta    -> AXIOM_ROPE_THETA
+//   stream        -> CUDA stream
 extern "C" CUDA_API void launch_rope_inplace_bf16(
 	void* d_q,
 	void* d_k,
@@ -110,6 +130,13 @@ extern "C" CUDA_API void launch_rope_inplace_bf16(
 }
 
 // Launch forward BF16 RoPE for 1 token at token_position. Caller: forward_pass.cu (forward_trained_step).
+//   d_q, d_k       -> scratch->d_{query,key}
+//   token_position -> token_pos
+//   num_q_heads    -> num_heads
+//   num_kv_heads   -> num_heads
+//   head_dim       -> head_dim
+//   rope_theta     -> AXIOM_ROPE_THETA
+//   stream         -> s
 extern "C" CUDA_API void rotate_single_position(
 	void* d_q,
 	void* d_k,
@@ -138,6 +165,12 @@ extern "C" CUDA_API void rotate_single_position(
 }
 
 // Launch forward BF16 RoPE for positions 0..num_tokens-1 (num_q == num_kv == num_heads). Caller: forward_pass.cu (transformer_forward_block).
+//   d_q, d_k   -> gpu_activations->d_{query,key}
+//   num_tokens -> S
+//   num_heads  -> num_heads
+//   head_dim   -> embedding_dim / num_heads
+//   rope_theta -> AXIOM_ROPE_THETA
+//   stream     -> s
 extern "C" CUDA_API void launch_rope_sequence(
 	void* d_q,
 	void* d_k,
@@ -152,6 +185,12 @@ extern "C" CUDA_API void launch_rope_sequence(
 }
 
 // Launch inverse FP32 RoPE (Sign=-1) on Q/K grads for positions 0..num_tokens-1. Caller: backward_pass.cu.
+//   d_grad_q, d_grad_k -> d_grad_{q,k}_float
+//   num_tokens         -> S
+//   num_heads          -> num_heads
+//   head_dim           -> embedding_dim / num_heads
+//   rope_theta         -> AXIOM_ROPE_THETA
+//   stream             -> s
 extern "C" CUDA_API void launch_rope_backward(
 	void* d_grad_q,
 	void* d_grad_k,

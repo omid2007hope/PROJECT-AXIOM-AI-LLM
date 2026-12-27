@@ -28,6 +28,7 @@
 #include "swiglu.cuh"
 
 // Return true if stream is currently capturing a CUDA graph (returns false on null/error).
+//   stream -> CUDA stream to query (nullable)
 static bool is_stream_capturing(cudaStream_t stream) {
 	if (!stream)
 		return false;
@@ -41,6 +42,8 @@ static bool is_stream_capturing(cudaStream_t stream) {
 }
 
 // Lazily create and record act->loss_event on stream (no-op during graph capture).
+//   act    -> GpuActivations owning loss_event
+//   stream -> compute stream to record on
 static bool record_loss_event(GpuActivations* act, cudaStream_t stream) {
 	if (!act || is_stream_capturing(stream))
 		return true;
@@ -58,6 +61,10 @@ static bool record_loss_event(GpuActivations* act, cudaStream_t stream) {
 }
 
 // Grow persistent device buffer *ptr via cudaFree/cudaMalloc if capacity < required_items.
+//   ptr            -> persistent device pointer slot (in/out)
+//   capacity       -> current allocated item count (in/out)
+//   required_items -> minimum item count needed
+//   item_bytes     -> byte size per item
 static bool ensure_device_buffer(void** ptr,
 				 size_t* capacity,
 				 size_t required_items,
@@ -87,14 +94,24 @@ static bool ensure_device_buffer(void** ptr,
 // =============================================================================
 
 // True for PAD (0), BOS (1 when vocab_size > 2), or out-of-range token IDs.
+//   tok_id     -> candidate target token ID
+//   vocab_size -> active vocabulary size
 __device__ __forceinline__ bool is_ignored_target(uint32_t tok_id, size_t vocab_size) {
 	return (tok_id == 0U || (vocab_size > 2U && tok_id == 1U) || tok_id >= vocab_size);
 }
 
 // Compute single-step CE (token) or clamped MSE (regression) loss, dz, and output telemetry.
-//   loss -> telemetry block (TelemetrySlot offsets)
-//   dz   -> non_const_act->d_dz (length out_dim)
-//   target -> uint32_t token ID when is_token_training, else BF16 vector
+//   probs             -> d_probs softmax output (nullable for regression)
+//   y                 -> d_output BF16 model output (length out_dim)
+//   target            -> uint32_t token ID when is_token_training, else BF16 vector
+//   emb_table         -> d_table tied embedding table (nullable)
+//   dz                -> non_const_act->d_dz output gradient (length out_dim)
+//   loss              -> telemetry block (TelemetrySlot offsets)
+//   out_dim           -> output vector width
+//   vocab_size        -> active vocabulary size
+//   emb_dim           -> embedding vector width
+//   is_token_training -> true for CE token loss, false for MSE
+//   inv_temp          -> 1 / temperature scale (default 1.0f)
 __global__ static void compute_loss_and_dz_kernel(
 	const float* __restrict__ probs, const __nv_bfloat16* __restrict__ y,
 	const __nv_bfloat16* __restrict__ target, const __nv_bfloat16* __restrict__ emb_table,
@@ -198,6 +215,10 @@ __global__ static void compute_loss_and_dz_kernel(
 }
 
 // Next-token target for position s: token_ids[s+1] when s+1 < S, else *(uint32_t*)target.
+//   s         -> sequence row index
+//   S         -> total sequence length
+//   token_ids -> d_token_ids[buf] (nullable)
+//   target    -> fallback uint32_t target token pointer (nullable)
 __device__ __forceinline__ uint32_t resolve_target_token(size_t s,
 							     size_t S,
 							     const uint32_t* token_ids,
@@ -208,7 +229,11 @@ __device__ __forceinline__ uint32_t resolve_target_token(size_t s,
 }
 
 // Block-wide online softmax reduction over row[start_v..vocab_size); returns scaled max.
-//   out_inv_sum -> 1 / sum(exp((x - max) * inv_temp)); out_argmax optional
+//   row         -> FP32 logits row (length vocab_size)
+//   vocab_size  -> row length (skips PAD index 0 when > 1)
+//   inv_temp    -> 1 / temperature logit scale
+//   out_inv_sum -> 1 / sum(exp((x - max) * inv_temp))
+//   out_argmax  -> optional argmax vocab index output (nullable)
 __device__ static float compute_softmax_stats(const float* row,
 					      size_t vocab_size,
 					      float inv_temp,
@@ -313,6 +338,10 @@ __device__ static float compute_softmax_stats(const float* row,
 }
 
 // Block-wide count of non-ignored target tokens across sequence positions 0..S-1.
+//   S          -> total sequence length
+//   vocab_size -> active vocabulary size
+//   token_ids  -> d_token_ids[buf] (nullable)
+//   target     -> fallback uint32_t target token pointer (nullable)
 __device__ static size_t count_valid_targets(size_t S,
 					     size_t vocab_size,
 					     const uint32_t* token_ids,
@@ -349,8 +378,18 @@ __device__ static size_t count_valid_targets(size_t S,
 }
 
 // Tiled sequence CE loss + scaled BF16 logit grads (1 block/row); writes last-row argmax to pred_id_out.
-//   tile_dz_bf16 -> scaled by seq_scale * inv_temp * loss_scale (unscaled by caller)
-//   loss         -> telemetry block (telemetry_loss, telemetry_nonfinite)
+//   tile_logits           -> FP32 logits tile [chunk_rows, vocab_size]
+//   tile_dz_bf16          -> output BF16 grads scaled by seq_scale * inv_temp * loss_scale
+//   token_ids             -> d_token_ids[buf] (nullable)
+//   target                -> fallback uint32_t target token pointer
+//   loss                  -> telemetry block (telemetry_loss, telemetry_nonfinite)
+//   pred_id_out           -> d_pred_id last-row argmax output (nullable)
+//   tile_start            -> starting global sequence index for this tile
+//   chunk_rows            -> rows in this tile
+//   total_sequence_length -> full sequence length S
+//   vocab_size            -> active vocabulary size
+//   inv_temp              -> 1 / temperature scale
+//   loss_scale            -> BF16 grad scaling factor (unscaled by caller)
 __global__ static void compute_ce_tile_kernel(
 	const float* __restrict__ tile_logits,
 	__nv_bfloat16* __restrict__ tile_dz_bf16,
@@ -442,7 +481,15 @@ __global__ static void compute_ce_tile_kernel(
 }
 
 // Tiled sequence CE loss evaluation (no grads); atomically accumulates [loss_sum, valid_count].
-//   out_sum_and_count -> 2-float device accumulator (evaluate_sequence_loss)
+//   tile_logits           -> FP32 logits tile [chunk_rows, vocab_size]
+//   token_ids             -> d_token_ids[buf] (nullable)
+//   target                -> fallback uint32_t target token pointer
+//   out_sum_and_count     -> 2-float device accumulator (evaluate_sequence_loss)
+//   tile_start            -> starting global sequence index for this tile
+//   chunk_rows            -> rows in this tile
+//   total_sequence_length -> full sequence length S
+//   vocab_size            -> active vocabulary size
+//   inv_temp              -> 1 / temperature scale
 __global__ static void evaluate_ce_tile_kernel(
 	const float* __restrict__ tile_logits,
 	const uint32_t* __restrict__ token_ids,
@@ -487,6 +534,9 @@ __global__ static void evaluate_ce_tile_kernel(
 }
 
 // Single-block reduction counting dead outputs (|y|<1e-6), y^2 sum, and non-finite entries in y.
+//   y       -> d_output BF16 output vector
+//   loss    -> telemetry block (dead_output, activation_square, nonfinite)
+//   out_dim -> length of y
 __global__ static void measure_output_telemetry_kernel(
 	const __nv_bfloat16* __restrict__ y,
 	float* __restrict__ loss,
@@ -543,6 +593,10 @@ __global__ static void measure_output_telemetry_kernel(
 }
 
 // Convert BF16 dh to FP32 dx with scale; non-finite results clamped to 0.
+//   dh             -> d_dh_bf16 source buffer
+//   dx             -> d_dx destination FP32 buffer
+//   total_elements -> element count to convert
+//   scale          -> multiplicative unscale factor (default 1.0f)
 __global__ static void scale_dh_to_dx_kernel(
 	const __nv_bfloat16* __restrict__ dh,
 	float* __restrict__ dx,
@@ -557,6 +611,13 @@ __global__ static void scale_dh_to_dx_kernel(
 }
 
 // SGD update for FP32 master + BF16 mirror of linear W and b, clamped to [-10, 10].
+//   W_master, W   -> FP32 master weights & BF16 mirror [out_dim, in_dim]
+//   b_master, b   -> FP32 master bias & BF16 mirror [out_dim]
+//   x             -> d_context_window BF16 input [in_dim]
+//   dz_vector     -> d_dz FP32 output gradient [out_dim]
+//   in_dim        -> input width
+//   out_dim       -> output width
+//   learning_rate -> SGD step size
 __global__ static void backward_pass_kernel(
 	float* __restrict__ W_master, __nv_bfloat16* __restrict__ W, float* __restrict__ b_master,
 	__nv_bfloat16* __restrict__ b, const __nv_bfloat16* __restrict__ x,
@@ -596,7 +657,21 @@ __global__ static void backward_pass_kernel(
 }
 
 // Fused AdamW (or weight-decay SGD if W_m/W_v null) update for linear W and b (master + BF16).
-//   device_step/device_rate -> optional GPU-side overrides for CUDA graph replay
+//   W_master, W      -> FP32 master weights & BF16 mirror [out_dim, in_dim]
+//   W_m, W_v         -> weight first/second moments (nullable -> SGD)
+//   b_master, b      -> FP32 master bias & BF16 mirror [out_dim]
+//   b_m, b_v         -> bias first/second moments
+//   x                -> d_context_window BF16 input [in_dim]
+//   dz_vector        -> d_dz FP32 output gradient [out_dim]
+//   in_dim, out_dim  -> layer input & output widths
+//   learning_rate    -> host fallback LR
+//   inverse_bias_one -> host 1 / (1 - beta1^t)
+//   inverse_bias_two -> host 1 / (1 - beta2^t)
+//   beta1, beta2     -> AdamW decay rates
+//   eps              -> AdamW stability epsilon
+//   weight_decay     -> decoupled weight decay factor
+//   device_step      -> optional GPU step override for CUDA graph replay
+//   device_rate      -> optional GPU LR override for CUDA graph replay
 __global__ static void backward_pass_adamw_kernel(
 	float* __restrict__ W_master, __nv_bfloat16* __restrict__ W, float* __restrict__ W_m,
 	float* __restrict__ W_v, float* __restrict__ b_master, __nv_bfloat16* __restrict__ b,
@@ -691,6 +766,10 @@ __global__ static void backward_pass_adamw_kernel(
 }
 
 // Compute dx[j] = sum_row dz[row] * W_master[row, j] for non-transformer linear path.
+//   W_master        -> FP32 master weights [out_dim, in_dim]
+//   dz_vector       -> d_dz FP32 output gradient [out_dim]
+//   dx_out          -> d_dx FP32 input gradient output [in_dim]
+//   in_dim, out_dim -> layer input & output widths
 __global__ static void compute_input_gradient(const float* __restrict__ W_master,
 											  const float* __restrict__ dz_vector,
 											  float* __restrict__ dx_out, size_t in_dim,
@@ -706,8 +785,13 @@ __global__ static void compute_input_gradient(const float* __restrict__ W_master
 }
 
 // In-place RMSNorm backward over S rows of width D; optionally accumulates gamma grad into scale_grad_accum.
-//   inv_rms_ptr   -> forward saved inv_rms per row (d_inv_rms / d_{attention,feedforward}_scale)
-//   scale_weights -> optional gamma (final_scale / {attention,feedforward}_scale)
+//   normalized_output -> forward RMSNorm output y [S, D]
+//   inv_rms_ptr       -> forward saved inv_rms per row (d_inv_rms / d_{attention,feedforward}_scale)
+//   dx_inout          -> incoming dy / outgoing dx buffer [S, D] (in-place)
+//   S, D              -> sequence length & hidden width
+//   scale_weights     -> optional gamma (final_scale / {attention,feedforward}_scale)
+//   scale_grad_accum  -> optional FP32 gamma gradient accumulator [D]
+//   scale_grad_factor -> scale applied to accumulated gamma grads (default 1.0f)
 __global__ static void backward_rms_norm(const __nv_bfloat16* __restrict__ normalized_output,
 										 const float* __restrict__ inv_rms_ptr,
 										 float* __restrict__ dx_inout,
@@ -776,6 +860,14 @@ __global__ static void backward_rms_norm(const __nv_bfloat16* __restrict__ norma
 }
 
 // Direct SGD+WD update of tied output-head embedding rows (1 block/vocab token, skips PAD 0).
+//   probs               -> d_probs softmax probabilities [vocab_size]
+//   y                   -> d_output BF16 hidden vector [emb_dim]
+//   target              -> uint32_t target token pointer
+//   table_master, table -> FP32 master embeddings & BF16 mirror [vocab_size, emb_dim]
+//   vocab_size          -> active vocabulary size
+//   emb_dim             -> embedding width
+//   learning_rate       -> base LR (scaled by 1 / sqrt(emb_dim))
+//   seq_scale           -> logit grad multiplier (default 1.0f)
 __global__ static void update_output_head(const float* __restrict__ probs,
 										  const __nv_bfloat16* __restrict__ y,
 										  const __nv_bfloat16* __restrict__ target,
@@ -852,6 +944,14 @@ __global__ static void update_output_head(const float* __restrict__ probs,
 }
 
 // Atomic recency-weighted (1/lag^1.5) scatter-subtract of dx_in into FP32 table_master (skips PAD 0).
+//   token_ids     -> d_token_ids[buf] [num_tokens]
+//   table_master  -> FP32 master embeddings [vocab_size, embedding_dim]
+//   dx_in         -> d_dx FP32 embedding input grads [num_tokens, embedding_dim]
+//   num_tokens    -> sequence token count
+//   embedding_dim -> embedding width
+//   vocab_size    -> vocabulary bounds check
+//   learning_rate -> base LR (scaled by rsqrt(embedding_dim))
+//   update_table  -> guard flag enabling table writes
 __global__ static void backward_scatter_embeddings_kernel(
 	const uint32_t* __restrict__ token_ids, float* __restrict__ table_master,
 	const float* __restrict__ dx_in, size_t num_tokens, size_t embedding_dim, size_t vocab_size,
@@ -881,6 +981,11 @@ __global__ static void backward_scatter_embeddings_kernel(
 }
 
 // Mirror touched non-PAD rows from FP32 table_master to BF16 table (clamps non-finite to 0).
+//   token_ids           -> d_token_ids[buf] [num_tokens]
+//   table_master, table -> FP32 master embeddings & BF16 mirror [vocab_size, embedding_dim]
+//   num_tokens          -> sequence token count
+//   embedding_dim       -> embedding width
+//   vocab_size          -> vocabulary bounds check
 __global__ static void sync_scattered_embeddings(const uint32_t* __restrict__ token_ids,
 												 float* __restrict__ table_master,
 												 __nv_bfloat16* __restrict__ table,
@@ -907,6 +1012,13 @@ __global__ static void sync_scattered_embeddings(const uint32_t* __restrict__ to
 }
 
 // Atomic scatter-add of dx_in * gradient_scale into FP32 grad_table (skips PAD 0).
+//   token_ids      -> d_token_ids[buf] [num_tokens]
+//   grad_table     -> d_grad_table FP32 accumulator [vocab_size, embedding_dim]
+//   dx_in          -> d_dx FP32 embedding input grads [num_tokens, embedding_dim]
+//   num_tokens     -> sequence token count
+//   embedding_dim  -> embedding width
+//   vocab_size     -> vocabulary bounds check
+//   gradient_scale -> gradient accumulation multiplier (default 1.0f)
 __global__ static void accumulate_scatter_grad_kernel(
 	const uint32_t* __restrict__ token_ids,
 	float* __restrict__ grad_table,
@@ -931,6 +1043,8 @@ __global__ static void accumulate_scatter_grad_kernel(
 }
 
 // Block-reduce g_sq (up to 8 warps) and atomicAdd total into telemetry_grad_sq if finite and > 0.
+//   g_sq              -> per-thread squared gradient partial sum
+//   telemetry_grad_sq -> destination FP32 accumulator (nullable)
 __device__ static void accumulate_block_grad_sq(float g_sq, float* __restrict__ telemetry_grad_sq) {
 	if (!telemetry_grad_sq)
 		return;
@@ -957,6 +1071,10 @@ __device__ static void accumulate_block_grad_sq(float g_sq, float* __restrict__ 
 }
 
 // Grid-stride sum of squared finite gradients from start_element..total_elements into norm_squared_out.
+//   grad_data        -> FP32 gradient tensor
+//   start_element    -> first element index (skips PAD row when > 0)
+//   total_elements   -> exclusive upper element bound
+//   norm_squared_out -> FP32 device accumulator for ||g||^2
 __global__ static void accumulate_norm_squared(const float* __restrict__ grad_data,
 					       size_t start_element,
 					       size_t total_elements,
@@ -974,6 +1092,8 @@ __global__ static void accumulate_norm_squared(const float* __restrict__ grad_da
 }
 
 // Single-thread atomicAdd of finite positive *src into *dst.
+//   dst -> target FP32 accumulator (nullable)
+//   src -> source FP32 scalar (nullable)
 __global__ static void add_scalar_value(float* __restrict__ dst, const float* __restrict__ src) {
 	if (threadIdx.x == 0 && blockIdx.x == 0 && dst != nullptr && src != nullptr) {
 		float v = *src;
@@ -984,6 +1104,11 @@ __global__ static void add_scalar_value(float* __restrict__ dst, const float* __
 }
 
 // Compute AdamW bias-correction reciprocals 1/(1 - beta^step), clamped to 1.0 when denom <= 1e-7.
+//   step             -> optimizer step count (clamped to >= 1)
+//   beta_one         -> AdamW first-moment decay
+//   beta_two         -> AdamW second-moment decay
+//   inverse_bias_one -> output 1 / (1 - beta_one^step)
+//   inverse_bias_two -> output 1 / (1 - beta_two^step)
 static void compute_bias_scales(uint64_t step,
 				float beta_one,
 				float beta_two,
@@ -999,8 +1124,22 @@ static void compute_bias_scales(uint64_t step,
 }
 
 // Grid-stride fused AdamW update for FP32 master + BF16 mirror with optional global norm clipping.
-//   device_step/device_rate -> optional GPU overrides for CUDA graph replay
-//   device_grad_norm_sq     -> optional global ||g||^2 used when max_grad_norm > 0
+//   W_master, W         -> FP32 master weights & BF16 mirror
+//   W_m, W_v            -> first/second moment buffers
+//   grad_W              -> FP32 gradient tensor
+//   total_elements      -> exclusive upper element bound
+//   learning_rate       -> host fallback LR
+//   inverse_bias_one    -> host 1 / (1 - beta1^t)
+//   inverse_bias_two    -> host 1 / (1 - beta2^t)
+//   beta1, beta2        -> AdamW decay rates
+//   eps                 -> AdamW stability epsilon
+//   weight_decay        -> decoupled weight decay factor
+//   start_element       -> first element index (default 0; emb_dim skips PAD row 0)
+//   telemetry_grad_sq   -> optional FP32 ||g||^2 telemetry slot
+//   device_step         -> optional GPU step override for CUDA graph replay
+//   device_rate         -> optional GPU LR override for CUDA graph replay
+//   device_grad_norm_sq -> optional global ||g||^2 used when max_grad_norm > 0
+//   max_grad_norm       -> clip threshold (disabled when <= 0)
 __global__ static void fused_matrix_adamw_kernel(
 	float* __restrict__ W_master, __nv_bfloat16* __restrict__ W, float* __restrict__ W_m,
 	float* __restrict__ W_v, const float* __restrict__ grad_W, size_t total_elements,
@@ -1066,6 +1205,17 @@ __global__ static void fused_matrix_adamw_kernel(
 }
 
 // Grid-stride weight-decay SGD (lr / sqrt(in_dim)) for FP32 master + BF16 mirror with optional norm clip.
+//   W_master, W         -> FP32 master weights & BF16 mirror
+//   grad_W              -> FP32 gradient tensor
+//   total_elements      -> exclusive upper element bound
+//   in_dim              -> fan-in width for rsqrt(in_dim) LR scaling
+//   learning_rate       -> host fallback LR
+//   weight_decay        -> weight decay factor
+//   start_element       -> first element index (default 0; emb_dim skips PAD row 0)
+//   telemetry_grad_sq   -> optional FP32 ||g||^2 telemetry slot
+//   device_rate         -> optional GPU LR override for CUDA graph replay
+//   device_grad_norm_sq -> optional global ||g||^2 used when max_grad_norm > 0
+//   max_grad_norm       -> clip threshold (disabled when <= 0)
 __global__ static void fused_matrix_sgd_kernel(
 	float* __restrict__ W_master, __nv_bfloat16* __restrict__ W, const float* __restrict__ grad_W,
 	size_t total_elements, size_t in_dim, float learning_rate, float weight_decay,
@@ -1108,6 +1258,18 @@ __global__ static void fused_matrix_sgd_kernel(
 }
 
 // Launch fused_matrix_adamw_kernel or fused_matrix_sgd_kernel on embeddings (skips PAD row 0).
+//   gpu_embeddings      -> table master/BF16 & AdamW state owner
+//   d_grad_E            -> FP32 embedding gradient buffer [vocab_sz, emb_dim]
+//   vocab_sz, emb_dim   -> active vocabulary & embedding dims
+//   learning_rate       -> host fallback LR
+//   step_count          -> optimizer step for bias correction
+//   use_adamw           -> true for AdamW (if d_m/d_v exist), false for SGD
+//   telemetry_grad_sq   -> optional FP32 ||g||^2 telemetry slot
+//   stream              -> CUDA launch stream
+//   device_step         -> optional GPU step override
+//   device_rate         -> optional GPU LR override
+//   device_grad_norm_sq -> optional global ||g||^2 for clipping
+//   max_grad_norm       -> clip threshold (default 0.0f)
 static bool apply_embedding_optimizer(GpuEmbeddings* gpu_embeddings,
 				      const float* d_grad_E,
 				      size_t vocab_sz,
@@ -1178,8 +1340,19 @@ static bool apply_embedding_optimizer(GpuEmbeddings* gpu_embeddings,
 
 // Scatter d_dx into embedding grads (AdamW/accum path) or directly into table_master+BF16 mirror.
 // Callers: training.cpp, cuda_graph_capture.cu, test_forward_backward.cu.
+//   gpu_portion     -> owns d_token_ids[buf], stream[buf], compute_done[buf]
+//   gpu_embeddings  -> embedding table master/BF16 & final_scale owner
+//   d_dx            -> FP32 input grads [num_tokens, embedding_dim]
+//   num_tokens      -> sequence token count
+//   embedding_dim   -> embedding width
+//   learning_rate   -> optimizer LR
+//   buffer_index    -> double-buffer slot (0 or 1)
+//   stream          -> optional CUDA stream override (defaults to portion stream)
+//   gpu_activations -> owns d_grad_table, d_loss, graph overrides, loss_event
 //   gpu_weights     -> needed for step_count when applying immediate AdamW
+//   apply_adamw     -> use AdamW update when !accumulate_only
 //   accumulate_only -> defer optimizer update to apply_global_adamw
+//   gradient_scale  -> scatter-add grad multiplier
 extern "C" CUDA_API bool backward_scatter_embeddings(
 	const GpuPortion* gpu_portion,
 	GpuEmbeddings* gpu_embeddings,
@@ -1318,6 +1491,10 @@ extern "C" CUDA_API bool backward_scatter_embeddings(
 }
 
 // Allocate/grow zero-initialized FP32 gradient buffer if capacity < elements.
+//   slot     -> device buffer pointer slot (in/out)
+//   capacity -> current element capacity (in/out)
+//   elements -> required FP32 element count
+//   stream   -> CUDA stream for async memset
 static bool ensure_gradient_slot(void** slot, size_t* capacity, size_t elements,
 								 cudaStream_t stream) {
 	if (!slot || !capacity || elements == 0 || elements > (SIZE_MAX / sizeof(float))) {
@@ -1345,9 +1522,18 @@ static bool ensure_gradient_slot(void** slot, size_t* capacity, size_t elements,
 
 // Backward pass for tied transformer readout (tiled FP32 CE + RMSNorm) or linear layer (CE/MSE + W/b update).
 // Callers: training.cpp, cuda_graph_capture.cu, test_forward_backward.cu, test_loss.cu, test_cuda_transfer.cpp.
+//   gpu_portion            -> owns context, target, token_ids, d_dx, stream, compute_done
+//   gpu_embeddings         -> tied embedding table & final_scale owner (nullable for linear)
 //   gpu_weights            -> readout mode when d_query_weights != null && input_dim > output_dim
+//   gpu_activations        -> owns d_output, d_probs, d_dz, d_loss, d_inv_rms, tile scratch
+//   input_dim, output_dim  -> flattened input & output dims
+//   learning_rate          -> optimizer LR
+//   buffer_index           -> double-buffer slot (0 or 1)
+//   use_adamw              -> true for AdamW, false for SGD
+//   scatter_embeddings     -> scatter d_dx into embeddings in non-transformer mode
 //   defer_embedding_update -> skip embedding optimizer & compute_done (caller finishes after layers)
 //   accumulate_existing    -> add into d_grad_table/final_scale_gradient instead of overwriting
+//   gradient_scale         -> grad accumulation multiplier
 extern "C" CUDA_API bool backward_pass_with_embeddings(
 	const GpuPortion* gpu_portion, GpuEmbeddings* gpu_embeddings, GpuWeights* gpu_weights,
 	const GpuActivations* gpu_activations, size_t input_dim, size_t output_dim, float learning_rate,
@@ -1789,6 +1975,12 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(
 
 // Backward pass wrapper for non-embedding linear layer (calls backward_pass_with_embeddings with SGD).
 // Callers: training.cpp, test_forward_backward.cu, test_cuda_transfer.cpp.
+//   gpu_portion           -> owns context, target, stream, compute_done
+//   gpu_weights           -> linear master/BF16 weights & bias
+//   gpu_activations       -> owns d_output, d_loss, d_dz
+//   input_dim, output_dim -> layer input & output widths
+//   learning_rate         -> SGD step size
+//   buffer_index          -> double-buffer slot (0 or 1)
 extern "C" CUDA_API bool backward_pass(const GpuPortion* gpu_portion, GpuWeights* gpu_weights,
 									   const GpuActivations* gpu_activations, size_t input_dim,
 									   size_t output_dim, float learning_rate, int buffer_index) {
@@ -1799,6 +1991,13 @@ extern "C" CUDA_API bool backward_pass(const GpuPortion* gpu_portion, GpuWeights
 
 // Compute mean sequence CE loss via tiled FP32 logits (no backward update); writes *out_loss on host.
 // Callers: training.cpp, test_forward_backward.cu, test_loss.cu.
+//   gpu_portion     -> owns context, token_ids, target, stream
+//   gpu_embeddings  -> tied embedding table & temperature
+//   gpu_activations -> owns reusable d_seq_logits tile buffer
+//   sequence_length -> sequence rows S
+//   embedding_dim   -> embedding width D
+//   buffer_index    -> double-buffer slot (0 or 1)
+//   out_loss        -> host output mean CE loss
 extern "C" CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 						const GpuEmbeddings* gpu_embeddings,
 						GpuActivations* gpu_activations,
@@ -1893,6 +2092,16 @@ extern "C" CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 // =============================================================================
 
 // Causal flash-attention backward for dQ (scalar fallback, head_dim <= 64); stores lse and delta per head/row.
+//   grad_output     -> BF16 dO [S, D]
+//   query, key      -> BF16 Q, K [S, D]
+//   value           -> BF16 V [S, D]
+//   grad_query      -> FP32 dQ output [S, D]
+//   log_sum_exp     -> FP32 lse output [num_heads, S]
+//   delta_buffer    -> FP32 softmax delta output [num_heads, S]
+//   sequence_length -> sequence rows S
+//   embedding_dim   -> model width D
+//   head_dim        -> per-head dim (<= 64)
+//   scale           -> 1 / sqrt(head_dim)
 __global__ static void attention_backward_query(
 	const __nv_bfloat16* __restrict__ grad_output,
 	const __nv_bfloat16* __restrict__ query,
@@ -2074,6 +2283,16 @@ __global__ static void attention_backward_query(
 }
 
 // Causal flash-attention backward for dK and dV (scalar fallback, head_dim <= 64) using saved lse/delta.
+//   grad_output          -> BF16 dO [S, D]
+//   query, key           -> BF16 Q, K [S, D]
+//   value                -> BF16 V [S, D]
+//   log_sum_exp          -> saved FP32 lse [num_heads, S]
+//   delta_buffer         -> saved FP32 delta [num_heads, S]
+//   grad_key, grad_value -> FP32 dK, dV outputs [S, D]
+//   sequence_length      -> sequence rows S
+//   embedding_dim        -> model width D
+//   head_dim             -> per-head dim (<= 64)
+//   scale                -> 1 / sqrt(head_dim)
 __global__ static void attention_backward_keys(
 	const __nv_bfloat16* __restrict__ grad_output,
 	const __nv_bfloat16* __restrict__ query,
@@ -2194,6 +2413,13 @@ __global__ static void attention_backward_keys(
 }
 
 // Vectorized uint4 copy of a head_dim=64 tile into padded [row_count][72] shared memory (zero-pads OOB rows).
+//   source          -> global BF16 Q/K/V/dO tensor [S, D]
+//   destination     -> shared tile [row_count][72]
+//   row_start       -> starting global sequence row
+//   row_count       -> tile row count to load
+//   sequence_length -> full sequence length S
+//   embedding_dim   -> global row stride D
+//   head_offset     -> head column offset (head_index * 64)
 __device__ __forceinline__ void load_head_tile(const __nv_bfloat16* __restrict__ source,
 					       __nv_bfloat16 destination[][72],
 					       size_t row_start,
@@ -2216,6 +2442,15 @@ __device__ __forceinline__ void load_head_tile(const __nv_bfloat16* __restrict__
 }
 
 // WMMA BF16 causal attention backward for dQ (SM80+, head_dim == 64); stores lse and delta per head/row.
+//   grad_output     -> BF16 dO [S, D]
+//   query, key      -> BF16 Q, K [S, D]
+//   value           -> BF16 V [S, D]
+//   grad_query      -> FP32 dQ output [S, D]
+//   log_sum_exp     -> FP32 lse output [num_heads, S]
+//   delta_buffer    -> FP32 softmax delta output [num_heads, S]
+//   sequence_length -> sequence rows S
+//   embedding_dim   -> model width D
+//   scale           -> 1 / sqrt(64)
 __global__ static void tensor_backward_query(const __nv_bfloat16* __restrict__ grad_output,
 					     const __nv_bfloat16* __restrict__ query,
 					     const __nv_bfloat16* __restrict__ key,
@@ -2475,6 +2710,15 @@ __global__ static void tensor_backward_query(const __nv_bfloat16* __restrict__ g
 }
 
 // WMMA BF16 causal attention backward for dK and dV (SM80+, head_dim == 64) using saved lse/delta.
+//   grad_output          -> BF16 dO [S, D]
+//   query, key           -> BF16 Q, K [S, D]
+//   value                -> BF16 V [S, D]
+//   log_sum_exp          -> saved FP32 lse [num_heads, S]
+//   delta_buffer         -> saved FP32 delta [num_heads, S]
+//   grad_key, grad_value -> FP32 dK, dV outputs [S, D]
+//   sequence_length      -> sequence rows S
+//   embedding_dim        -> model width D
+//   scale                -> 1 / sqrt(64)
 __global__ static void tensor_backward_keys(const __nv_bfloat16* __restrict__ grad_output,
 					    const __nv_bfloat16* __restrict__ query,
 					    const __nv_bfloat16* __restrict__ key,
@@ -2719,6 +2963,14 @@ static bool supports_tensor_backward() {
 
 // Launch causal flash-attention backward (WMMA path for head_dim==64/16B-aligned/SM80+, else scalar).
 // Callers: transformer_backward_block, test_forward_backward.cu.
+//   grad_output          -> BF16 dO [S, D]
+//   query, key, value    -> BF16 Q, K, V [S, D]
+//   grad_query           -> FP32 dQ output [S, D]
+//   grad_key, grad_value -> FP32 dK, dV outputs [S, D]
+//   sequence_length      -> sequence rows S
+//   embedding_dim        -> model width D
+//   num_heads            -> attention head count
+//   stream               -> CUDA launch stream
 extern "C" CUDA_API bool fused_causal_backward(const void* grad_output, const void* query,
 											   const void* key, const void* value, void* grad_query,
 											   void* grad_key, void* grad_value,
@@ -2822,11 +3074,15 @@ extern "C" CUDA_API bool fused_causal_backward(const void* grad_output, const vo
 }
 
 // Return value if finite, else 0.0f.
+//   value -> input FP32 gradient scalar
 __device__ __forceinline__ float clamp_finite_grad(float value) {
 	return isfinite(value) ? value : 0.0f;
 }
 
 // In-place d_target += d_source with non-finite entries clamped to 0.
+//   d_target       -> FP32 accumulator buffer (in/out)
+//   d_source       -> FP32 addend buffer
+//   total_elements -> element count
 __global__ static void add_residual_gradient(float* __restrict__ d_target,
 											 const float* __restrict__ d_source,
 											 size_t total_elements) {
@@ -2838,6 +3094,10 @@ __global__ static void add_residual_gradient(float* __restrict__ d_target,
 }
 
 // In-place target_and_first += second_source + third_source with non-finite entries clamped to 0.
+//   target_and_first -> FP32 accumulator/first term (in/out)
+//   second_source    -> FP32 second term
+//   third_source     -> FP32 third term
+//   total_elements   -> element count
 __global__ static void sum_three_gradients(float* __restrict__ target_and_first,
 										   const float* __restrict__ second_source,
 										   const float* __restrict__ third_source,
@@ -2852,6 +3112,10 @@ __global__ static void sum_three_gradients(float* __restrict__ target_and_first,
 }
 
 // Cast FP32 src to BF16 dst, replacing non-finite values with 0 (clamp_range unused).
+//   src            -> FP32 input buffer
+//   dst            -> BF16 output buffer
+//   total_elements -> element count
+//   clamp_range    -> unused flag
 __global__ static void float_to_bf16_grad_kernel(const float* __restrict__ src,
 												 __nv_bfloat16* __restrict__ dst,
 												 size_t total_elements,
@@ -2869,6 +3133,9 @@ __global__ static void float_to_bf16_grad_kernel(const float* __restrict__ src,
 
 #ifdef AXIOM_DEBUG_PROBES
 // Debug-only L1 norm reduction kernel (atomicAdd of finite |data[i]| into *out).
+//   data -> FP32 input array
+//   n    -> element count
+//   out  -> FP32 scalar L1 accumulator
 __global__ static void probe_l1_kernel(const float* __restrict__ data, size_t n, float* __restrict__ out) {
 	size_t idx = blockIdx.x * (size_t)blockDim.x + threadIdx.x;
 	float local_sum = 0.0f;
@@ -2885,6 +3152,9 @@ __global__ static void probe_l1_kernel(const float* __restrict__ data, size_t n,
 }
 
 // Debug-only host helper: launch probe_l1_kernel, sync stream, and return FP32 L1 norm.
+//   d_data -> device FP32 input array
+//   n      -> element count
+//   s      -> CUDA stream to run and sync on
 static float calc_l1_norm(const float* d_data, size_t n, cudaStream_t s) {
 	if (!d_data || n == 0) return 0.0f;
 	float* d_res = nullptr;
@@ -2901,9 +3171,22 @@ static float calc_l1_norm(const float* d_data, size_t n, cudaStream_t s) {
 
 // Full transformer layer backward: FFN/MoE -> Pre-Norm -> W_O -> causal attn -> RoPE -> W_QKV -> Pre-Norm.
 // Callers: training.cpp, cuda_graph_capture.cu, ai.cpp, test_forward_backward.cu.
+//   grad_output          -> incoming FP32 dY [S, D]
+//   grad_input           -> optional outgoing FP32 dX [S, D] (nullable)
+//   hidden_states        -> unused (retained for ABI signature)
+//   gpu_weights          -> layer weights, AdamW moments, norm scales & *_gradient slots
+//   gpu_activations      -> saved forward activations, d_loss, graph overrides
+//   sequence_length      -> sequence rows S
+//   embedding_dim        -> model width D
+//   num_heads            -> attention head count
+//   ffn_dim              -> SwiGLU / expert intermediate width F
+//   learning_rate        -> optimizer LR for immediate mode
+//   stream               -> CUDA launch stream
+//   advance_step         -> increment step_count when !accumulate_gradients
 //   scratch_owner        -> GpuActivations owning reusable d_bwd_scratch (defaults to gpu_activations)
 //   accumulate_gradients -> write into layer *_gradient slots instead of immediate AdamW update
 //   reset_accumulators   -> overwrite (beta=0) instead of add (beta=1) when accumulating
+//   gradient_scale       -> grad accumulation multiplier
 extern "C" CUDA_API bool transformer_backward_block(
 	const void* grad_output, void* grad_input, const void* hidden_states, GpuWeights* gpu_weights,
 	const GpuActivations* gpu_activations, size_t sequence_length, size_t embedding_dim,
@@ -3351,7 +3634,16 @@ extern "C" CUDA_API bool transformer_backward_block(
 
 // Two-pass global optimizer: reduce L2 grad norm across embeddings+layers, then apply clipped AdamW/SGD.
 // Caller: training.cpp.
-//   gpu_portion/buffer_index -> optional; records compute_done event when non-null and not capturing
+//   embeddings    -> optional tied embedding table & final_scale owner
+//   layers        -> transformer layer array [layer_count]
+//   layer_count   -> number of layers
+//   readout_act   -> owns d_grad_table, gradient_norm_squared, d_loss, graph overrides
+//   learning_rate -> host fallback LR
+//   max_grad_norm -> global L2 clip threshold (disabled when <= 0)
+//   use_adamw     -> true for AdamW, false for SGD
+//   stream        -> CUDA launch stream
+//   gpu_portion   -> optional; records compute_done[buffer_index] when not capturing
+//   buffer_index  -> double-buffer slot (0 or 1)
 extern "C" CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
 											GpuWeights* layers,
 											size_t layer_count,
