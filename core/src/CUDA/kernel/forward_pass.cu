@@ -303,6 +303,13 @@ using CutlassGemmNtFloatLarge = cutlass::gemm::device::GemmUniversal<
 
 } // namespace
 
+// Gather BF16 embeddings with recency weight (1 / lag^1.5); invalid IDs -> 1.
+//   token_ids      -> gpu_portion->d_token_ids[buf] (forward_pass_with_embeddings)
+//   table          -> gpu_embeddings->d_table
+//   context_window -> gpu_portion->d_context_window[buf]
+//   num_tokens     -> token_count or input_dim / emb_dim
+//   embedding_dim  -> gpu_embeddings->embedding_dim (or AXIOM_TOKEN_DIM)
+//   vocab_size     -> gpu_embeddings->vocab_size
 __global__ static void gather_embeddings_kernel(const uint32_t* __restrict__ token_ids,
 						const __nv_bfloat16* __restrict__ table,
 						__nv_bfloat16* __restrict__ context_window,
@@ -323,6 +330,7 @@ __global__ static void gather_embeddings_kernel(const uint32_t* __restrict__ tok
 	}
 }
 
+// Copy one BF16 embedding row; invalid ID -> 1 (or 0 if vocab_size <= 1). Launched by gather_single_token.
 __global__ static void gather_single_kernel(uint32_t token_id,
 					    const __nv_bfloat16* __restrict__ table,
 					    __nv_bfloat16* __restrict__ output,
@@ -335,6 +343,13 @@ __global__ static void gather_single_kernel(uint32_t token_id,
 	}
 }
 
+// Launch gather_single_kernel for one decoding token (called by forward_trained_step).
+//   token_id   -> AI::step_trained (ai.cpp)
+//   table      -> embeddings->d_table
+//   output     -> scratch->d_output
+//   hidden_dim -> embeddings->embedding_dim
+//   vocab_size -> embeddings->vocab_size
+//   stream     -> compute_stream_ (ai.cpp)
 extern "C" CUDA_API void gather_single_token(uint32_t token_id,
 					     const void* table,
 					     void* output,
@@ -354,6 +369,7 @@ extern "C" CUDA_API void gather_single_token(uint32_t token_id,
 		vocab_size);
 }
 
+// Gather BF16 embeddings for a batch [total_tokens x hidden_dim], no recency weight; invalid ID -> 1. Launched by launch_gather_embeddings_batched.
 __global__ static void gather_embeddings_batched_kernel(const uint32_t* __restrict__ d_token_ids,
 							const __nv_bfloat16* __restrict__ d_table,
 							__nv_bfloat16* __restrict__ d_output,
@@ -371,6 +387,14 @@ __global__ static void gather_embeddings_batched_kernel(const uint32_t* __restri
 	}
 }
 
+// Launch gather_embeddings_batched_kernel (32x8 block). Callers: training.cpp, interface.cpp, cuda_graph_capture.cu.
+//   d_token_ids  -> gpu_portion.d_token_ids[buf]
+//   d_table      -> gpu_embeddings.d_table
+//   d_output     -> gpu_portion.d_context_window[buf]
+//   batch_tokens -> sequence_length / window_size
+//   hidden_dim   -> model_dim
+//   vocab_size   -> vocab_size
+//   stream       -> gpu_portion.stream[buf]
 extern "C" CUDA_API void launch_gather_embeddings_batched(const uint32_t* d_token_ids,
 							  const void* d_table,
 							  void* d_output,
@@ -390,6 +414,7 @@ extern "C" CUDA_API void launch_gather_embeddings_batched(const uint32_t* d_toke
 		vocab_size);
 }
 
+// Warp-level BF16 dot product in FP32 (Vectorize=true uses uint4 loads). Returns sum on lane 0.
 template <bool Vectorize>
 __device__ __forceinline__ float warp_dot_bf16(const __nv_bfloat16* __restrict__ x_row,
 					       const __nv_bfloat16* __restrict__ w_row,
@@ -436,6 +461,7 @@ __device__ __forceinline__ float warp_dot_bf16(const __nv_bfloat16* __restrict__
 	return sum;
 }
 
+// Direct warp-reduction kernel (not CUTLASS MMA): Y[M,N] = X[M,K] * W[N,K]^T + B[N], FP32 accum -> BF16.
 template <bool Vectorize>
 __global__ static void cutlass_gemm_bf16_kernel(int M,
 						int N,
@@ -466,6 +492,7 @@ __global__ static void cutlass_gemm_bf16_kernel(int M,
 	}
 }
 
+// Launch cutlass_gemm_bf16_kernel (uint4 path if 16B aligned & K%8==0). d_b nullable. Caller: test_forward_backward.cu.
 extern "C" CUDA_API void launch_cutlass_gemm_bf16(int M,
 						  int N,
 						  int K,
@@ -506,6 +533,7 @@ extern "C" CUDA_API void launch_cutlass_gemm_bf16(int M,
 	}
 }
 
+// Tied LM-head logits [M, vocab_size] = X[M, D] * W[vocab_size, D]^T in FP32, one warp per output.
 template <bool Vectorize>
 __global__ static void tied_logits_bf16_kernel(const __nv_bfloat16* __restrict__ X,
 					       const __nv_bfloat16* __restrict__ W,
@@ -532,6 +560,7 @@ __global__ static void tied_logits_bf16_kernel(const __nv_bfloat16* __restrict__
 	}
 }
 
+// Launch tied_logits_bf16_kernel (uint4 path if 16B aligned & hidden_dim%8==0). Caller: test_forward_backward.cu.
 extern "C" CUDA_API void launch_tied_logits_bf16(const void* d_normed_x,
 						 const void* d_lm_head_weight,
 						 float* d_out_logits,
@@ -571,7 +600,11 @@ extern "C" CUDA_API void launch_tied_logits_bf16(const void* d_normed_x,
 	}
 }
 
-// Milestone 3: RMSNorm Forward Kernel (per-token normalization across S blocks)
+// Per-token RMSNorm over S rows of width D with non-finite clamp. Callers: forward_pass_with_embeddings, transformer_forward_block, forward_trained_step.
+//   source/dest   -> ctx_buf / hidden_states / d_normalized_{attention,feedforward} / scratch->d_output
+//   inv_rms_out   -> d_inv_rms / d_{attention,feedforward}_scale (nullable)
+//   eps           -> AXIOM_NORM_EPSILON
+//   scale_weights -> final_scale / {attention,feedforward}_scale (nullable)
 __global__ static void normalize_tokens_out(const __nv_bfloat16* __restrict__ source,
 					    __nv_bfloat16* __restrict__ destination,
 					    float* __restrict__ inv_rms_out,
@@ -635,6 +668,7 @@ __global__ static void normalize_tokens_out(const __nv_bfloat16* __restrict__ so
 	}
 }
 
+// Fill FP32 array with constant (used to reset d_inv_rms to 1.0f when embeddings are absent).
 __global__ static void fill_float_array(float* __restrict__ target, size_t count, float value) {
 	size_t idx = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
 	if (idx < count) {
@@ -642,7 +676,11 @@ __global__ static void fill_float_array(float* __restrict__ target, size_t count
 	}
 }
 
-// Milestone 3: Tied Logit Projection Kernel (Warp-Vectorized uint4 Y * E^T)
+// Single-token tied logits = (y . table[v]) * inv_temp, one warp per vocab row (uint4 if aligned).
+//   y        -> d_output (forward_pass_with_embeddings) or d_normalized_attention (forward_trained_step)
+//   table    -> gpu_embeddings->d_table / embeddings->d_table
+//   logits   -> d_probs / out_logits
+//   inv_temp -> 1.0f / temperature (1.0f if <= 1e-4f)
 __global__ static void compute_tied_logits_kernel(const __nv_bfloat16* __restrict__ y,
 						  const __nv_bfloat16* __restrict__ table,
 						  float* __restrict__ logits,
@@ -694,6 +732,7 @@ __global__ static void compute_tied_logits_kernel(const __nv_bfloat16* __restric
 	}
 }
 
+// Cast n BF16 elements to FP32 (used when forward_pass_with_embeddings has no embedding table).
 __global__ static void copy_bf16_to_float_kernel(const __nv_bfloat16* __restrict__ src,
 						 float* __restrict__ dst,
 						 size_t n) {
@@ -703,7 +742,7 @@ __global__ static void copy_bf16_to_float_kernel(const __nv_bfloat16* __restrict
 	}
 }
 
-// Milestone 3: Fused Softmax & Argmax Kernel on GPU
+// Single-block in-place softmax + argmax over logits_and_probs[0..n-1]; exclude_pad skips index 0. pred_id nullable.
 __global__ static void softmax_argmax_kernel(float* __restrict__ logits_and_probs,
 					     uint32_t* __restrict__ pred_id,
 					     size_t n,
@@ -810,6 +849,7 @@ __global__ static void softmax_argmax_kernel(float* __restrict__ logits_and_prob
 	}
 }
 
+// Launch softmax_argmax_kernel (1x1024). Caller: test_forward_backward.cu.
 extern "C" CUDA_API void launch_softmax_argmax(float* d_logits_and_probs,
 					       uint32_t* d_pred_id,
 					       size_t n,
@@ -819,6 +859,13 @@ extern "C" CUDA_API void launch_softmax_argmax(float* d_logits_and_probs,
 		d_logits_and_probs, d_pred_id, n, exclude_pad);
 }
 
+// Double-buffered forward step: sync prev buffer -> gather -> RMSNorm -> readout copy or CUTLASS y=Wx+b -> optional logits+softmax.
+// Callers: training.cpp, interface.cpp, cuda_graph_capture.cu, forward_pass.
+//   gpu_embeddings       -> &gpu_embeddings or nullptr (if absent, skips norm/gather)
+//   gpu_weights          -> &gpu_weights or &layer_weights[0] (readout mode if d_query_weights != null && in > out)
+//   buffer_index         -> 0 or 1
+//   gather_embeddings    -> false in transformer readout
+//   compute_output_probs -> false during S-token sequence training
 extern "C" CUDA_API bool forward_pass_with_embeddings(const GpuPortion* gpu_portion,
 						      const GpuEmbeddings* gpu_embeddings,
 						      const GpuWeights* gpu_weights,
@@ -1113,6 +1160,7 @@ extern "C" CUDA_API bool forward_pass_with_embeddings(const GpuPortion* gpu_port
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// Linear-only wrapper around forward_pass_with_embeddings (gpu_embeddings = nullptr). Callers: training.cpp, test_cuda_transfer.cpp.
 extern "C" CUDA_API bool forward_pass(const GpuPortion* gpu_portion,
 				      const GpuWeights* gpu_weights,
 				      GpuActivations* gpu_activations,
@@ -1129,6 +1177,8 @@ extern "C" CUDA_API bool forward_pass(const GpuPortion* gpu_portion,
 					    true);
 }
 
+// Benchmark fused CUTLASS BF16 GEMM (K must be multiple of 8). Caller: main.cpp (M=2048, N=4096, K=4096, iters=1000).
+// Out ptrs nullable; out_stability_pct = % batches within +-15% of median.
 extern "C" CUDA_API bool run_cutlass_saturation_benchmark(int M,
 							  int N,
 							  int K,
@@ -1321,6 +1371,7 @@ extern "C" CUDA_API bool run_cutlass_saturation_benchmark(int M,
 	return true;
 }
 
+// Grid-stride uint4 copy for VRAM bandwidth benchmark (called by run_vram_saturation_benchmark).
 __global__ void vram_saturation_kernel(const uint4* __restrict__ src,
 				       uint4* __restrict__ dst,
 				       size_t num_elements) {
@@ -1331,6 +1382,7 @@ __global__ void vram_saturation_kernel(const uint4* __restrict__ src,
 	}
 }
 
+// Grid-stride uint4 compare; atomicAdds mismatches to mismatch_count (called by run_vram_saturation_benchmark).
 __global__ static void verify_vram_copy(const uint4* __restrict__ src,
 					const uint4* __restrict__ dst,
 					size_t num_elements,
@@ -1350,6 +1402,8 @@ __global__ static void verify_vram_copy(const uint4* __restrict__ src,
 	}
 }
 
+// Allocate 2 VRAM buffers (up to 3 GB each, leaving safety_headroom_bytes), time 15 copies, verify integrity.
+// Caller: main.cpp (SAFETY_HEADROOM_BYTES = 2 GB). Out ptrs nullable.
 extern "C" CUDA_API bool run_vram_saturation_benchmark(size_t safety_headroom_bytes,
 						       size_t* out_allocated_bytes,
 						       double* out_bandwidth_gb_s,
@@ -1466,6 +1520,7 @@ extern "C" CUDA_API bool run_vram_saturation_benchmark(size_t safety_headroom_by
 // Phase 3: Multi-Head Attention, SwiGLU & Transformer Block Implementations
 // =============================================================================
 
+// 16x16 shared-memory tiled fallback GEMM: C[M,N] = op(A) * op(B), FP32 accum -> BF16.
 __global__ static void batched_gemm_multiply_kernel(const __nv_bfloat16* __restrict__ A,
 						    const __nv_bfloat16* __restrict__ B,
 						    __nv_bfloat16* __restrict__ C,
@@ -1517,6 +1572,8 @@ __global__ static void batched_gemm_multiply_kernel(const __nv_bfloat16* __restr
 	}
 }
 
+// BF16 GEMM C = op(A) * op(B); CUTLASS Tensor Cores for NN/NT when aligned, else batched_gemm_multiply_kernel.
+// Callers: transformer_forward_block, forward_trained_step (Q/K/V/O/FFN), backward_pass.cu (d_tile_dz_bf16 * emb_tbl).
 extern "C" CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 					       const void* matrix_b,
 					       void* matrix_c,
@@ -1615,6 +1672,7 @@ extern "C" CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// 16x16 tiled fallback: FP32 C = alpha * A^T * B + beta * C with non-finite clamp.
 __global__ static void fallback_transpose_left(const __nv_bfloat16* __restrict__ matrix_a,
 					       const __nv_bfloat16* __restrict__ matrix_b,
 					       float* __restrict__ matrix_c,
@@ -1660,6 +1718,7 @@ __global__ static void fallback_transpose_left(const __nv_bfloat16* __restrict__
 	}
 }
 
+// 16x16 tiled fallback: FP32 C = A * B^T with non-finite clamp.
 __global__ static void fallback_transpose_right(const __nv_bfloat16* __restrict__ matrix_a,
 						const __nv_bfloat16* __restrict__ matrix_b,
 						float* __restrict__ matrix_c,
@@ -1697,6 +1756,11 @@ __global__ static void fallback_transpose_right(const __nv_bfloat16* __restrict_
 	}
 }
 
+// FP32 C = alpha * A^T * B + beta * C (CUTLASS TN, else fallback_transpose_left). Weight grads from backward_pass.cu.
+//   matrix_a -> activations or d_tile_dz_bf16
+//   matrix_b -> x_tile or d_grad_bf16_temp
+//   matrix_c -> d_grad_table or layer grad buffer
+//   alpha/beta -> gradient_scale / (0.0 overwrite, 1.0 accum)
 extern "C" CUDA_API bool accumulate_transpose_left(const void* matrix_a,
 						   const void* matrix_b,
 						   float* matrix_c,
@@ -1759,6 +1823,7 @@ extern "C" CUDA_API bool accumulate_transpose_left(const void* matrix_a,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// FP32 C = A^T * B (forwards to accumulate_transpose_left with alpha=1, beta=0).
 extern "C" CUDA_API bool multiply_transpose_left(const void* matrix_a,
 						 const void* matrix_b,
 						 float* matrix_c,
@@ -1770,6 +1835,10 @@ extern "C" CUDA_API bool multiply_transpose_left(const void* matrix_a,
 		matrix_a, matrix_b, matrix_c, rows_out, cols_out, common_dim, 1.0f, 0.0f, stream);
 }
 
+// FP32 C = A * B^T (CUTLASS NT, else fallback_transpose_right). Logits & input grads from backward_pass.cu.
+//   matrix_a -> x_tile / ctx_base / d_grad_bf16_temp
+//   matrix_b -> emb_tbl / layer weight matrix
+//   matrix_c -> d_tile_logits_f32 / d_grad_{gate,mid}_float
 extern "C" CUDA_API bool multiply_transpose_right(const void* matrix_a,
 						  const void* matrix_b,
 						  float* matrix_c,
@@ -1828,6 +1897,7 @@ extern "C" CUDA_API bool multiply_transpose_right(const void* matrix_a,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// Tiled causal attention with online softmax (head_dim <= 64, 4Q x 32KV tiles). Fallback when tensor_attention_forward isn't used.
 __global__ static void flash_attention_forward(const __nv_bfloat16* __restrict__ query,
 					       const __nv_bfloat16* __restrict__ key,
 					       const __nv_bfloat16* __restrict__ value,
@@ -1942,6 +2012,7 @@ __global__ static void flash_attention_forward(const __nv_bfloat16* __restrict__
 	}
 }
 
+// Load [row_count x 64] BF16 head tile into padded smem[row][72] via uint4 (zero-pads past sequence_length).
 __device__ __forceinline__ void load_head_tile(const __nv_bfloat16* __restrict__ source,
 					       __nv_bfloat16 destination[][72],
 					       size_t row_start,
@@ -1963,6 +2034,7 @@ __device__ __forceinline__ void load_head_tile(const __nv_bfloat16* __restrict__
 	}
 }
 
+// WMMA causal FlashAttention for head_dim == 64 on sm_80+ (64Q x 32KV tiles, online softmax).
 __global__ static void tensor_attention_forward(const __nv_bfloat16* __restrict__ query,
 						const __nv_bfloat16* __restrict__ key,
 						const __nv_bfloat16* __restrict__ value,
@@ -2132,6 +2204,7 @@ __global__ static void tensor_attention_forward(const __nv_bfloat16* __restrict_
 #endif
 }
 
+// Cached check: true if active GPU compute capability >= 8.0 (Ampere+).
 static bool supports_tensor_attention() {
 	static int cached_major = -1;
 	if (cached_major < 0) {
@@ -2149,6 +2222,8 @@ static bool supports_tensor_attention() {
 	return cached_major >= 8;
 }
 
+// Fused causal MHA: dispatches tensor_attention_forward (aligned head_dim==64, sm_80+), else flash_attention_forward.
+// Callers: transformer_forward_block (d_query/d_key/d_value -> d_attention_output), test_ai.cpp.
 extern "C" CUDA_API bool fused_causal_attention(const void* query,
 						const void* key,
 						const void* value,
@@ -2206,6 +2281,7 @@ extern "C" CUDA_API bool fused_causal_attention(const void* query,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// In-place BF16 add with FP32 accum: dst[i] += src[i] (residual connections).
 __global__ static void tensor_add_inplace_kernel(__nv_bfloat16* __restrict__ dst,
 						 const __nv_bfloat16* __restrict__ src,
 						 size_t total_elements) {
@@ -2218,6 +2294,11 @@ __global__ static void tensor_add_inplace_kernel(__nv_bfloat16* __restrict__ dst
 	}
 }
 
+// One Pre-Norm transformer block in-place: Norm -> QKV -> RoPE -> Attn -> O+Res -> Norm -> MoE/SwiGLU+Res.
+// Callers: training.cpp, interface.cpp, cuda_graph_capture.cu, ai.cpp.
+//   hidden_states -> d_context_window[buf] / d_temp
+//   gpu_weights   -> &layer_weights[l]
+//   gpu_activations -> &layer_activations[l]
 extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
                                                    const GpuWeights* gpu_weights,
                                                    GpuActivations* gpu_activations,
@@ -2455,6 +2536,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// Single-token causal attention over KV cache [0..context_length-1], 1 warp/head (head_dim <= 256).
 __global__ static void cached_attention_step(const __nv_bfloat16* __restrict__ query,
 					     const __nv_bfloat16* __restrict__ key_cache,
 					     const __nv_bfloat16* __restrict__ value_cache,
@@ -2516,6 +2598,12 @@ __global__ static void cached_attention_step(const __nv_bfloat16* __restrict__ q
 	}
 }
 
+// Single-token KV-cached decode step through all layers; writes optional final logits. Caller: ai.cpp (AI::step_trained).
+//   key_caches/value_caches -> cached_attention_{keys,values}.data()
+//   max_sequence_length     -> trained_cache_capacity
+//   scratch                 -> &gpu_activations
+//   out_logits              -> trained_logits_buffer (nullable)
+//   stream                  -> compute_stream_
 extern "C" CUDA_API bool forward_trained_step(uint32_t token_id,
 					      int token_pos,
 					      const GpuEmbeddings* embeddings,

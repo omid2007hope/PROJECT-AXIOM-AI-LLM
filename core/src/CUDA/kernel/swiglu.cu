@@ -16,6 +16,7 @@
 #include <cmath>
 #include "swiglu.cuh"
 
+// BF16 SwiGLU forward: d_out[i] = SiLU(d_gate[i]) * d_up[i] (FP32 compute).
 __global__ void swiglu_bf16_kernel(
 	const __nv_bfloat16* __restrict__ d_gate,
 	const __nv_bfloat16* __restrict__ d_up,
@@ -31,6 +32,7 @@ __global__ void swiglu_bf16_kernel(
 	}
 }
 
+// SwiGLU backward: writes FP32 grad_up = dh * swish and grad_gate = dh * up * swish'(gate).
 __global__ static void swiglu_backward_kernel(
 	const __nv_bfloat16* __restrict__ grad_output,
 	const __nv_bfloat16* __restrict__ gate,
@@ -54,6 +56,7 @@ __global__ static void swiglu_backward_kernel(
 	}
 }
 
+// Launch swiglu_bf16_kernel (unchecked void wrapper).
 extern "C" CUDA_API void launch_swiglu_bf16(
 	const void* d_gate,
 	const void* d_up,
@@ -71,6 +74,7 @@ extern "C" CUDA_API void launch_swiglu_bf16(
 	);
 }
 
+// Checked launcher for swiglu_bf16_kernel. Callers: forward_pass.cu, test_ai.cpp, test_forward_backward.cu.
 extern "C" CUDA_API bool swiglu_forward(
 	const void* gate,
 	const void* up,
@@ -96,6 +100,7 @@ extern "C" CUDA_API bool swiglu_forward(
 	return cudaGetLastError() == cudaSuccess;
 }
 
+// Checked launcher for swiglu_backward_kernel. Callers: backward_pass.cu, test_ai.cpp, test_loss.cu, test_forward_backward.cu.
 extern "C" CUDA_API bool swiglu_backward(
 	const void* grad_output,
 	const void* gate,

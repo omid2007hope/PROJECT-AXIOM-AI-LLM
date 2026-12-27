@@ -24,6 +24,7 @@
 extern "C" {
 #endif
 
+// Capture a single-layer forward+backward step into a CUDA Graph (caller: cuda_graph.cpp).
 CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 				     const GpuPortion* gpu_portion,
 				     GpuEmbeddings* gpu_embeddings,
@@ -34,6 +35,7 @@ CUDA_API bool capture_training_graph(GpuGraphExecution* graph_engine,
 				     float learning_rate,
 				     int buffer_index);
 
+// Capture gather -> L transformer layers -> readout -> backward -> scatter into a CUDA Graph (caller: cuda_graph.cpp).
 CUDA_API bool capture_transformer_graph(GpuGraphExecution* graph_engine,
 					GpuPortion* gpu_portion,
 					GpuEmbeddings* gpu_embeddings,
@@ -48,14 +50,18 @@ CUDA_API bool capture_transformer_graph(GpuGraphExecution* graph_engine,
 					float learning_rate,
 					int buffer_index);
 
+// Update device learning rate without re-capturing graph (caller: test_ai.cpp).
 CUDA_API bool update_graph_schedule(GpuGraphExecution* graph_engine,
 				    float learning_rate,
 				    void* stream);
 
+// Launch instantiated CUDA Graph exec on stream (caller: cuda_graph.cpp).
 CUDA_API bool launch_training_graph(GpuGraphExecution* graph_engine, void* stream);
 
+// Destroy CUDA Graph, exec handle, and device scalars (caller: cuda_graph.cpp).
 CUDA_API void free_training_graph(GpuGraphExecution* graph_engine);
 
+// Measure mean host dispatch latency (ms) over iterations launches (caller: cuda_graph.cpp).
 CUDA_API float benchmark_graph_latency(GpuGraphExecution* graph_engine, void* stream, int iterations);
 
 #ifdef __cplusplus

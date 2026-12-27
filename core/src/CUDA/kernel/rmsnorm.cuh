@@ -24,6 +24,7 @@
 extern "C" {
 #endif
 
+// Per-row BF16 RMSNorm: d_out = d_in * rsqrt(mean(x^2) + eps) * d_weight.
 CUDA_API void launch_rmsnorm_bf16(
 	const void* d_in,
 	const void* d_weight,
@@ -34,6 +35,7 @@ CUDA_API void launch_rmsnorm_bf16(
 	void* stream
 );
 
+// In-place BF16 residual add: d_residual_stream[i] += d_proj_tmp[i].
 CUDA_API void launch_residual_add_bf16(
 	void* d_residual_stream,
 	const void* d_proj_tmp,

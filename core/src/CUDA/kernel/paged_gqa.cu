@@ -18,6 +18,7 @@
 #include "../util/cuda_utils.cuh"
 #include "paged_gqa.cuh"
 
+// Write one token's K/V heads into paged cache via d_block_table[token_pos / KV_PAGE_BLOCK_SIZE].
 __global__ void append_paged_kv_kernel(
 	const __nv_bfloat16* __restrict__ d_k,
 	const __nv_bfloat16* __restrict__ d_v,
@@ -43,6 +44,7 @@ __global__ void append_paged_kv_kernel(
 	d_v_cache[cache_idx] = d_v[src_idx];
 }
 
+// Single-token paged GQA decode attention (4 warps/head, online softmax merged in smem, head_dim <= 256).
 __global__ void paged_gqa_decode_kernel(
 	const __nv_bfloat16* __restrict__ d_q,
 	const __nv_bfloat16* __restrict__ d_k_cache,
@@ -150,6 +152,7 @@ __global__ void paged_gqa_decode_kernel(
 	}
 }
 
+// Causal paged MHA over block_table with online softmax (head_dim <= 64, 1 thread per query-head pair).
 __global__ static void paged_causal_attention_kernel(
 	const __nv_bfloat16* __restrict__ query,
 	const __nv_bfloat16* __restrict__ key_blocks,
@@ -222,6 +225,7 @@ __global__ static void paged_causal_attention_kernel(
 	}
 }
 
+// Launch append_paged_kv_kernel with grid=num_kv_heads, block=head_dim.
 extern "C" CUDA_API void launch_append_paged_kv(
 	const void* d_k,
 	const void* d_v,
@@ -245,6 +249,7 @@ extern "C" CUDA_API void launch_append_paged_kv(
 	);
 }
 
+// Launch paged_gqa_decode_kernel with grid=num_q_heads, block=128 (head_dim <= 256).
 extern "C" CUDA_API void launch_paged_gqa_decode(
 	const void* d_q,
 	const void* d_k_cache,
@@ -274,6 +279,7 @@ extern "C" CUDA_API void launch_paged_gqa_decode(
 	);
 }
 
+// Allocate zeroed K/V page blocks and block_table (filled with 0xFF). Caller: paged_cache.cpp.
 extern "C" CUDA_API bool allocate_paged_cache(
 	GpuPagedCache* cache,
 	size_t total_blocks,
@@ -321,6 +327,7 @@ extern "C" CUDA_API bool allocate_paged_cache(
 	return true;
 }
 
+// Free K/V block buffers and block_table; zeroes metadata. Callers: paged_cache.cpp, allocate_paged_cache.
 extern "C" CUDA_API void free_paged_cache(GpuPagedCache* cache) {
 	if (!cache)
 		return;
@@ -344,6 +351,7 @@ extern "C" CUDA_API void free_paged_cache(GpuPagedCache* cache) {
 	cache->num_heads = 0;
 }
 
+// Async D2D copy of valid_tokens from src_block to dst_block in both K and V caches. Caller: paged_cache.cpp.
 extern "C" CUDA_API bool copy_physical_block(
 	const GpuPagedCache* cache,
 	int src_block,
@@ -386,6 +394,7 @@ extern "C" CUDA_API bool copy_physical_block(
 	return true;
 }
 
+// Copy one token's K/V vectors (host or device ptr) into physical_block[block_offset]. Caller: paged_cache.cpp.
 extern "C" CUDA_API bool append_paged_kv(
 	const GpuPagedCache* cache,
 	int physical_block,
@@ -417,6 +426,7 @@ extern "C" CUDA_API bool append_paged_kv(
 	       CUDA_CHECK(cudaMemcpy(v_base + element_offset, val_vec, copy_bytes, cudaMemcpyDefault));
 }
 
+// Launch paged_causal_attention_kernel over cache (head_dim <= 64). Caller: paged_cache.cpp.
 extern "C" CUDA_API bool paged_causal_attention(
 	const void* query,
 	const GpuPagedCache* cache,

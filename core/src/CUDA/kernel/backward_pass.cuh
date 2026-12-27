@@ -20,6 +20,7 @@
 extern "C" {
 #endif
 
+// Linear-only backward pass (no embeddings).
 CUDA_API bool backward_pass(const GpuPortion* gpu_portion,
 			    GpuWeights* gpu_weights,
 			    const GpuActivations* gpu_activations,
@@ -28,6 +29,7 @@ CUDA_API bool backward_pass(const GpuPortion* gpu_portion,
 			    float learning_rate,
 			    int buffer_index);
 
+// Backward pass with optional tied-embedding CE loss, scatter, and deferred/accumulated updates.
 CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_portion,
 					    GpuEmbeddings* gpu_embeddings,
 					    GpuWeights* gpu_weights,
@@ -42,6 +44,7 @@ CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_portion,
 					    bool accumulate_existing = false,
 					    float gradient_scale = 1.0f);
 
+// Scatter input grads d_dx back to embedding rows (with optional AdamW or accumulate-only mode).
 CUDA_API bool backward_scatter_embeddings(const GpuPortion* gpu_portion,
 					  GpuEmbeddings* gpu_embeddings,
 					  const void* d_dx,
@@ -56,6 +59,7 @@ CUDA_API bool backward_scatter_embeddings(const GpuPortion* gpu_portion,
 					  bool accumulate_only = false,
 					  float gradient_scale = 1.0f);
 
+// Compute mean cross-entropy loss across sequence_length tokens without updating weights.
 CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 				     const GpuEmbeddings* gpu_embeddings,
 				     GpuActivations* gpu_activations,
@@ -64,7 +68,7 @@ CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 				     int buffer_index,
 				     double* out_loss);
 
-// Phase 3: Multi-Head Attention, SwiGLU & Transformer Backward Block
+// Causal multi-head self-attention backward pass (produces grad_query, grad_key, grad_value).
 CUDA_API bool fused_causal_backward(const void* grad_output,
 				    const void* query,
 				    const void* key,
@@ -77,6 +81,7 @@ CUDA_API bool fused_causal_backward(const void* grad_output,
 				    size_t num_heads,
 				    void* stream);
 
+// SwiGLU backward: FP32 grad_gate and grad_up from BF16 grad_output/gate/up.
 CUDA_API bool swiglu_backward(const void* grad_output,
 			      const void* gate,
 			      const void* up,
@@ -85,6 +90,7 @@ CUDA_API bool swiglu_backward(const void* grad_output,
 			      size_t total_elements,
 			      void* stream);
 
+// One Pre-Norm transformer block backward pass (supports grad accumulation and optional step advance).
 CUDA_API bool transformer_backward_block(const void* grad_output,
 					 void* grad_input,
 					 const void* hidden_states,
@@ -102,6 +108,7 @@ CUDA_API bool transformer_backward_block(const void* grad_output,
 					 bool reset_accumulators = false,
 					 float gradient_scale = 1.0f);
 
+// Global L2-clipped AdamW step across embeddings and all transformer layers.
 CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
 				 GpuWeights* layers,
 				 size_t layer_count,

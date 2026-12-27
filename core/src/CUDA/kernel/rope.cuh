@@ -25,6 +25,7 @@
 extern "C" {
 #endif
 
+// Forward in-place BF16 RoPE with explicit per-token positions d_pos (nullable -> 0..num_tokens-1).
 CUDA_API void launch_rope_inplace_bf16(
 	void* d_q,
 	void* d_k,
@@ -37,6 +38,7 @@ CUDA_API void launch_rope_inplace_bf16(
 	void* stream
 );
 
+// Forward in-place BF16 RoPE for 1 token at token_position (caller: forward_pass.cu).
 CUDA_API void rotate_single_position(
 	void* d_q,
 	void* d_k,
@@ -48,7 +50,7 @@ CUDA_API void rotate_single_position(
 	void* stream
 );
 
-// Sequence-parallel RoPE forward (positions 0..num_tokens-1) and inverse backward on Q/K
+// Forward in-place BF16 RoPE for positions 0..num_tokens-1 (caller: forward_pass.cu).
 CUDA_API void launch_rope_sequence(
 	void* d_q,
 	void* d_k,
@@ -59,6 +61,7 @@ CUDA_API void launch_rope_sequence(
 	void* stream
 );
 
+// Inverse in-place FP32 RoPE on Q/K grads for positions 0..num_tokens-1 (caller: backward_pass.cu).
 CUDA_API void launch_rope_backward(
 	void* d_grad_q,
 	void* d_grad_k,

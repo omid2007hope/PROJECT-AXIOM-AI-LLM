@@ -21,15 +21,20 @@
 #include "../util/cuda_utils.cuh"
 #include "moe_router.cuh"
 
+// SiLU(x) = x / (1 + exp(-x)).
 __device__ __forceinline__ float silu_activation(float x) {
 	return x / (1.0f + expf(-x));
 }
 
+// Derivative d/dx SiLU(x) = sig + x * sig * (1 - sig).
 __device__ __forceinline__ float silu_derivative(float x) {
 	float sig = 1.0f / (1.0f + expf(-x));
 	return sig + x * sig * (1.0f - sig);
 }
 
+// Per-token Top-2 softmax router (up to 16 experts); renormalizes top-2 weights and updates expert_histogram.
+//   router_logits    -> d_router_logits (nullable, saved for backward)
+//   expert_histogram -> d_expert_histogram (nullable, zeroed before launch)
 __global__ static void top2_router_kernel(const __nv_bfloat16* __restrict__ hidden_states,
 					  const __nv_bfloat16* __restrict__ router_weights,
 					  float* __restrict__ router_logits,
@@ -116,6 +121,10 @@ __global__ static void top2_router_kernel(const __nv_bfloat16* __restrict__ hidd
 	}
 }
 
+// Execute selected Top-2 SwiGLU experts per token (tiled over FFN dim) and write weighted sum to ffn_output.
+//   expert_{gate,up,down}   -> gpu_weights->d_expert_*
+//   expert_{first,second}   -> top-2 indices from top2_router_kernel
+//   weight_{first,second}   -> renormalized top-2 weights from top2_router_kernel
 __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict__ hidden_states,
 						const __nv_bfloat16* __restrict__ expert_gate,
 						const __nv_bfloat16* __restrict__ expert_up,
@@ -231,6 +240,9 @@ __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict_
 	}
 }
 
+// Analytical Top-2 MoE backward: computes grad_in and atomicAdds expert & router grads scaled by gradient_scale.
+//   router_logits/grad -> saved logits from forward / gpu_weights->router_gradient (nullable)
+//   {gate,up,down}_grad -> gpu_weights->expert_*_gradient
 __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_out,
 						const __nv_bfloat16* __restrict__ norm_in,
 						const __nv_bfloat16* __restrict__ router_weights,
@@ -423,6 +435,7 @@ __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_o
 	}
 }
 
+// In-place BF16 add (FP32 accum): dst[i] += src[i] (MoE residual add).
 __global__ static void moe_tensor_add_inplace_kernel(__nv_bfloat16* __restrict__ dst,
 						     const __nv_bfloat16* __restrict__ src,
 						     size_t total_elements) {
@@ -435,6 +448,8 @@ __global__ static void moe_tensor_add_inplace_kernel(__nv_bfloat16* __restrict__
 	}
 }
 
+// Allocate router buffers, reset histogram, run top2_router_kernel + moe_top2_dispatch_kernel -> expert_output.
+// Callers: forward_pass.cu (transformer_forward_block, forward_trained_step), forward_mixture_experts, test_ai.cpp.
 extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
 						 void* expert_output,
 						 const GpuWeights* gpu_weights,
@@ -534,6 +549,7 @@ extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// Run compute_mixture_experts and add result into hidden_states in-place. Caller: ai.cpp (AI::forward_mixture_experts).
 extern "C" CUDA_API bool forward_mixture_experts(void* hidden_states,
 						 const GpuWeights* gpu_weights,
 						 GpuActivations* gpu_activations,
@@ -584,6 +600,7 @@ extern "C" CUDA_API bool forward_mixture_experts(void* hidden_states,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// Ensure FP32 expert/router grad buffers exist and launch moe_top2_backward_kernel. Callers: backward_pass.cu, test_ai.cpp.
 extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
 						  void* input_gradient,
 						  const void* normalized_input,
@@ -647,6 +664,7 @@ extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// Copy d_expert_histogram [num_experts] from GPU to host. Caller: ai.cpp (AI::forward_mixture_experts).
 extern "C" CUDA_API bool download_expert_counts(const GpuActivations* gpu_activations,
 						int32_t* h_histogram,
 						size_t num_experts) {
@@ -660,6 +678,7 @@ extern "C" CUDA_API bool download_expert_counts(const GpuActivations* gpu_activa
 				     cudaMemcpyDeviceToHost));
 }
 
+// Zero d_expert_histogram [num_experts] on stream (sync cudaMemset if stream == null).
 extern "C" CUDA_API bool reset_expert_histogram(GpuActivations* gpu_activations,
 						size_t num_experts,
 						void* stream) {

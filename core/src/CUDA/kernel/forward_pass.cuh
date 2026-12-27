@@ -23,6 +23,7 @@
 extern "C" {
 #endif
 
+// Linear-only forward pass (no embeddings). Callers: training.cpp, test_cuda_transfer.cpp.
 CUDA_API bool forward_pass(const GpuPortion* gpu_portion,
 			   const GpuWeights* gpu_weights,
 			   GpuActivations* gpu_activations,
@@ -30,6 +31,7 @@ CUDA_API bool forward_pass(const GpuPortion* gpu_portion,
 			   size_t output_dim,
 			   int buffer_index);
 
+// Double-buffered forward pass: optional gather + RMSNorm + readout/CUTLASS y=Wx+b + optional logits/softmax.
 CUDA_API bool forward_pass_with_embeddings(const GpuPortion* gpu_portion,
 					   const GpuEmbeddings* gpu_embeddings,
 					   const GpuWeights* gpu_weights,
@@ -40,6 +42,7 @@ CUDA_API bool forward_pass_with_embeddings(const GpuPortion* gpu_portion,
 					   bool gather_embeddings = true,
 					   bool compute_output_probs = true);
 
+// Benchmark fused CUTLASS BF16 GEMM (K multiple of 8). Caller: main.cpp.
 CUDA_API bool run_cutlass_saturation_benchmark(int M,
 					       int N,
 					       int K,
@@ -49,13 +52,14 @@ CUDA_API bool run_cutlass_saturation_benchmark(int M,
 					       float* out_avg_ms,
 					       double* out_stability_pct = nullptr);
 
+// Benchmark VRAM copy bandwidth + integrity within free-VRAM safety headroom. Caller: main.cpp.
 CUDA_API bool run_vram_saturation_benchmark(size_t safety_headroom_bytes,
 					    size_t* out_allocated_bytes,
 					    double* out_bandwidth_gb_s,
 					    float* out_elapsed_ms,
 					    size_t* out_remaining_bytes = nullptr);
 
-// Phase 3: Multi-Head Attention, SwiGLU & Transformer Forward Block
+// BF16 GEMM C = op(A) * op(B); CUTLASS Tensor Cores when aligned, else tiled fallback.
 CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 				    const void* matrix_b,
 				    void* matrix_c,
@@ -66,6 +70,7 @@ CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 				    bool transpose_b,
 				    void* stream);
 
+// FP32 C = alpha * A^T * B + beta * C (CUTLASS TN, else tiled fallback).
 CUDA_API bool accumulate_transpose_left(const void* matrix_a,
 					const void* matrix_b,
 					float* matrix_c,
@@ -76,6 +81,7 @@ CUDA_API bool accumulate_transpose_left(const void* matrix_a,
 					float beta,
 					void* stream);
 
+// FP32 C = A^T * B (alpha=1, beta=0).
 CUDA_API bool multiply_transpose_left(const void* matrix_a,
 				      const void* matrix_b,
 				      float* matrix_c,
@@ -84,6 +90,7 @@ CUDA_API bool multiply_transpose_left(const void* matrix_a,
 				      int common_dim,
 				      void* stream);
 
+// FP32 C = A * B^T (CUTLASS NT, else tiled fallback).
 CUDA_API bool multiply_transpose_right(const void* matrix_a,
 				       const void* matrix_b,
 				       float* matrix_c,
@@ -92,6 +99,7 @@ CUDA_API bool multiply_transpose_right(const void* matrix_a,
 				       int common_dim,
 				       void* stream);
 
+// Fused causal MHA (WMMA on sm_80+ for aligned head_dim==64, else warp FlashAttention).
 CUDA_API bool fused_causal_attention(const void* query,
 				     const void* key,
 				     const void* value,
@@ -101,9 +109,11 @@ CUDA_API bool fused_causal_attention(const void* query,
 				     size_t num_heads,
 				     void* stream);
 
+// BF16 SwiGLU forward: output = SiLU(gate) * up.
 CUDA_API bool swiglu_forward(
 	const void* gate, const void* up, void* output, size_t total_elements, void* stream);
 
+// One Pre-Norm transformer block in-place on hidden_states.
 CUDA_API bool transformer_forward_block(void* hidden_states,
 					const GpuWeights* gpu_weights,
 					GpuActivations* gpu_activations,
@@ -114,6 +124,7 @@ CUDA_API bool transformer_forward_block(void* hidden_states,
 					void* stream);
 
 
+// Copy one token's BF16 embedding row into output (caller: forward_trained_step).
 CUDA_API void gather_single_token(uint32_t token_id,
 				  const void* table,
 				  void* output,
@@ -121,6 +132,7 @@ CUDA_API void gather_single_token(uint32_t token_id,
 				  uint32_t vocab_size,
 				  void* stream);
 
+// Single-token KV-cached decode through all layers; writes optional final logits (caller: ai.cpp).
 CUDA_API bool forward_trained_step(uint32_t token_id,
 				   int token_pos,
 				   const GpuEmbeddings* embeddings,
@@ -135,6 +147,7 @@ CUDA_API bool forward_trained_step(uint32_t token_id,
 				   float* out_logits,
 				   void* stream);
 
+// Batched BF16 embedding lookup [batch_tokens x hidden_dim]. Callers: training.cpp, interface.cpp, cuda_graph_capture.cu.
 CUDA_API void launch_gather_embeddings_batched(const uint32_t* d_token_ids,
 					       const void* d_table,
 					       void* d_output,
@@ -143,6 +156,7 @@ CUDA_API void launch_gather_embeddings_batched(const uint32_t* d_token_ids,
 					       uint32_t vocab_size,
 					       void* stream);
 
+// Direct warp-reduction BF16 linear Y = X * W^T + B (optional bias d_b).
 CUDA_API void launch_cutlass_gemm_bf16(int M,
 				       int N,
 				       int K,
@@ -152,6 +166,7 @@ CUDA_API void launch_cutlass_gemm_bf16(int M,
 				       void* d_y,
 				       void* stream);
 
+// Batched tied LM-head logits [M x vocab_size] = X * W^T in FP32.
 CUDA_API void launch_tied_logits_bf16(const void* d_normed_x,
 				      const void* d_lm_head_weight,
 				      float* d_out_logits,
@@ -160,6 +175,7 @@ CUDA_API void launch_tied_logits_bf16(const void* d_normed_x,
 				      int hidden_dim,
 				      void* stream);
 
+// In-place FP32 softmax + argmax token ID (exclude_pad skips index 0).
 CUDA_API void launch_softmax_argmax(float* d_logits_and_probs,
 				    uint32_t* d_pred_id,
 				    size_t n,
