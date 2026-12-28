@@ -731,6 +731,7 @@ bool AI::generate(const std::string& prompt,
 
 		std::vector<float> logits(vocab_sz, 0.0f);
 
+		//! Chat -> step_chat_transformer(ai.cpp) -> transformer_forward_block_chat(forwardpass.cu)
 		if (!step_chat_transformer(history.data() + prefix_match,
 		                           history.size() - prefix_match,
 		                           prefix_match,
@@ -738,15 +739,18 @@ bool AI::generate(const std::string& prompt,
 		{
 			return false;
 		}
+		//! **************************************************
 
 		for (size_t pos = prefix_match; pos < history.size(); ++pos)
 		{
 			std::vector<float>* target_logits = (pos + 1 == history.size()) ? &logits : nullptr;
 
+			//! Training -> step_trained_transformer(ai.cpp) -> transformer_forward_block(forwardpass.cu)
 			if (!step_trained_transformer(history[pos], pos, target_logits))
 			{
 				return false;
 			}
+			//! ***********************************************
 
 			cached_prefix_tokens.push_back(history[pos]);
 		}
