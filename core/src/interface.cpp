@@ -730,17 +730,29 @@ bool AI::generate(const std::string& prompt,
 		}
 
 		std::vector<float> logits(vocab_sz, 0.0f);
+
+		if (!step_chat_transformer(history.data() + prefix_match,
+		                           history.size() - prefix_match,
+		                           prefix_match,
+		                           &logits))
+		{
+			return false;
+		}
+
 		for (size_t pos = prefix_match; pos < history.size(); ++pos)
 		{
 			std::vector<float>* target_logits = (pos + 1 == history.size()) ? &logits : nullptr;
+
 			if (!step_trained_transformer(history[pos], pos, target_logits))
 			{
 				return false;
 			}
+
 			cached_prefix_tokens.push_back(history[pos]);
 		}
 
 		size_t current_pos = history.size();
+
 		for (size_t step = 0; step < max_new_tokens; ++step)
 		{
 			std::unordered_set<uint32_t> recent_tokens;

@@ -533,9 +533,9 @@ bool AI::ensure_trained_cache(size_t max_seq_len)
 		return false;
 	}
 
-	const bool kv_ready =
-	    (cached_attention_keys.size() == layer_count && cached_attention_values.size() == layer_count &&
-		 trained_cache_capacity >= max_seq_len && trained_cache_dim == dim);
+	const bool kv_ready = (cached_attention_keys.size() == layer_count &&
+	                       cached_attention_values.size() == layer_count &&
+	                       trained_cache_capacity >= max_seq_len && trained_cache_dim == dim);
 
 	if (!kv_ready)
 	{
@@ -612,20 +612,22 @@ void AI::release_trained_cache()
 	}
 }
 
+// Single-token KV-cached decode via forward_trained_step; downloads FP32 logits if out_logits != nullptr. Callers: interface.cpp, main.cpp.
+//   token_id   -> history[pos] / token_id / vocab::TEXT_START_ID+i
+//   token_pos  -> pos / current_pos / i (0-based KV cache slot, < trained_cache_capacity)
+//   out_logits -> target_logits / &logits / &bench_logits (nullable; resized to vocab_bound)
 bool AI::step_trained_transformer(uint32_t token_id,
                                   size_t token_pos,
                                   std::vector<float>* out_logits)
 {
-	if (!enable_transformer || layer_weights.empty() || gpu_embeddings.d_table == nullptr)
-	{
-		return false;
-	}
-	if (token_pos >= trained_cache_capacity)
+	if (!token_id || !token_pos || !out_logits || !enable_transformer || layer_weights.empty() ||
+	    gpu_embeddings.d_table == nullptr || token_pos >= trained_cache_capacity)
 	{
 		return false;
 	}
 
 	const TransformerLayout layout = resolve_transformer_layout();
+
 	const size_t vocab_bound =
 	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
 	gpu_embeddings.active_vocab_size = vocab_bound;
@@ -667,6 +669,18 @@ bool AI::step_trained_transformer(uint32_t token_id,
 	return true;
 }
 
+bool AI::step_chat_transformer(uint32_t token_id,
+                               size_t token_pos,
+                               std::vector<float>* out_logits = nullptr)
+{
+	if (!transformer_forward_block_chat(
+
+	        ))
+	{
+		return false;
+	}
+}
+
 bool AI::verify_weight_checksum(const std::string& path,
                                 uint64_t expected_vocabulary_checksum,
                                 uint64_t* file_vocabulary_checksum)
@@ -693,8 +707,7 @@ bool AI::verify_weight_checksum(const std::string& path,
 
 	if (std::memcmp(header.magic, "AXIOM_V2", 8) != 0)
 	{
-		std::cerr << "[AI Brain] Invalid magic header in " << path
-		          << " (expected 'AXIOM_V2')\n";
+		std::cerr << "[AI Brain] Invalid magic header in " << path << " (expected 'AXIOM_V2')\n";
 		return false;
 	}
 
@@ -735,8 +748,7 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 
 	if (std::memcmp(header.magic, "AXIOM_V2", 8) != 0)
 	{
-		std::cerr << "[AI Brain] Invalid magic header in " << path
-		          << " (expected 'AXIOM_V2')\n";
+		std::cerr << "[AI Brain] Invalid magic header in " << path << " (expected 'AXIOM_V2')\n";
 		return false;
 	}
 

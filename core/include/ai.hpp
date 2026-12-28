@@ -157,9 +157,19 @@ public:
 	bool ensure_trained_cache(size_t max_seq_len);
 	void clear_attention_cache();
 	void release_trained_cache();
+
+	// Single-token KV-cached decode via forward_trained_step; downloads FP32 logits if out_logits != nullptr. Callers: interface.cpp, main.cpp.
+	//   token_id   -> history[pos] / token_id / vocab::TEXT_START_ID+i
+	//   token_pos  -> pos / current_pos / i (0-based KV cache slot, < trained_cache_capacity)
+	//   out_logits -> target_logits / &logits / &bench_logits (nullable; resized to vocab_bound)
 	bool step_trained_transformer(uint32_t token_id,
 	                              size_t token_pos,
 	                              std::vector<float>* out_logits = nullptr);
+
+	bool step_chat_transformer(const uint32_t* token_ids,
+	                           size_t token_count,
+	                           size_t start_pos,
+	                           std::vector<float>* out_logits = nullptr);
 
 	// Method to reset all parameters/weights back to chaotic state
 	void reset_weights(Elements& elements);

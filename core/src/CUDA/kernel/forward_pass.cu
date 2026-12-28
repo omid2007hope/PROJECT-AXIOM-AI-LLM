@@ -2677,6 +2677,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 
 	return CUDA_CHECK(cudaGetLastError());
 }
+ 
 
 // Single-token causal attention over KV cache [0..context_length-1], 1 warp/head (head_dim <= 256).
 //   query          -> scratch->d_query (forward_trained_step)

@@ -123,6 +123,7 @@ CUDA_API bool transformer_forward_block(void* hidden_states,
 					size_t feedforward_network_dimension,
 					void* stream);
 
+CUDA_API bool transformer_forward_block_chat();
 
 // Copy one token's BF16 embedding row into output (caller: forward_trained_step).
 CUDA_API void gather_single_token(uint32_t token_id,
