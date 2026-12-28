@@ -620,9 +620,10 @@ bool AI::step_trained_transformer(uint32_t token_id,
                                   size_t token_pos,
                                   std::vector<float>* out_logits)
 {
-	if (!token_id || !token_pos || !out_logits || !enable_transformer || layer_weights.empty() ||
-	    gpu_embeddings.d_table == nullptr || token_pos >= trained_cache_capacity)
+	if (!enable_transformer || layer_weights.empty() || gpu_embeddings.d_table == nullptr ||
+	    token_pos >= trained_cache_capacity)
 	{
+		std::cerr << "Invalid state/args in step_trained_transformer()\n";
 		return false;
 	}
 
@@ -630,12 +631,15 @@ bool AI::step_trained_transformer(uint32_t token_id,
 
 	const size_t vocab_bound =
 	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
+
 	gpu_embeddings.active_vocab_size = vocab_bound;
 	gpu_embeddings.temperature = config::default_gpu_embedding_temperature;
 
 	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
+
 	if (out_logits && (!logits_ptr || trained_logits_capacity < vocab_bound))
 	{
+		std::cerr << "Logits buffer not ready in step_trained_transformer()\n";
 		return false;
 	}
 
@@ -653,6 +657,7 @@ bool AI::step_trained_transformer(uint32_t token_id,
 	                          logits_ptr,
 	                          compute_stream_))
 	{
+		std::cerr << "forward_trained_step() failed\n";
 		return false;
 	}
 
@@ -663,22 +668,95 @@ bool AI::step_trained_transformer(uint32_t token_id,
 		if (!download_device_buffer(
 		        out_logits->data(), trained_logits_buffer, vocab_bound * sizeof(float)))
 		{
+			std::cerr << "Logits download failed in step_trained_transformer()\n";
 			return false;
 		}
 	}
 	return true;
 }
 
-bool AI::step_chat_transformer(uint32_t token_id,
-                               size_t token_pos,
-                               std::vector<float>* out_logits = nullptr)
+// Batched KV-cached prompt prefill via transformer_forward_block_chat; downloads FP32 logits if out_logits != nullptr. Caller: interface.cpp.
+//   token_ids   -> history.data() + prefix_match (CPU const uint32_t* slice of new prompt token IDs)
+//   token_count -> history.size() - prefix_match (number of tokens to prefill)
+//   start_pos   -> prefix_match (0-based KV cache slot offset, size_t)
+//   out_logits  -> &logits (nullable CPU std::vector<float>*; resized to vocab_bound)
+bool AI::step_chat_transformer(const uint32_t* token_ids,
+                               size_t token_count,
+                               size_t start_pos,
+                               std::vector<float>* out_logits)
 {
-	if (!transformer_forward_block_chat(
-
-	        ))
+	if (!enable_transformer || !token_ids || token_count == 0 || layer_weights.empty() ||
+	    !gpu_embeddings.d_table || start_pos + token_count > trained_cache_capacity)
 	{
+		std::cerr << "Missing parameters, step_chat_transformer()\n";
 		return false;
 	}
+
+	const TransformerLayout layout = resolve_transformer_layout();
+
+	const size_t vocab_bound =
+	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
+
+	gpu_embeddings.active_vocab_size = vocab_bound;
+	gpu_embeddings.temperature = config::default_gpu_embedding_temperature;
+
+	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
+
+	if (out_logits && (!logits_ptr || trained_logits_capacity < vocab_bound))
+	{
+		std::cerr << "Logits buffer not ready in step_chat_transformer()\n";
+		return false;
+	}
+
+	const size_t token_bytes = token_count * sizeof(uint32_t);
+	void* d_token_ids = allocate_device_memory(token_bytes);
+	if (!d_token_ids)
+	{
+		std::cerr << "VRAM alloc failed for token_ids in step_chat_transformer()\n";
+		return false;
+	}
+	if (!upload_device_buffer(d_token_ids, token_ids, token_bytes))
+	{
+		std::cerr << "token_ids upload failed in step_chat_transformer()\n";
+		free_device_memory(d_token_ids);
+		return false;
+	}
+
+	const bool ok = transformer_forward_block_chat(d_token_ids,
+	                                               start_pos,
+	                                               token_count,
+	                                               &gpu_embeddings,
+	                                               layer_weights.data(),
+	                                               layer_weights.size(),
+	                                               layout.head_count,
+	                                               layout.feedforward_dimension,
+	                                               cached_attention_keys.data(),
+	                                               cached_attention_values.data(),
+	                                               trained_cache_capacity,
+	                                               &gpu_activations,
+	                                               logits_ptr,
+	                                               compute_stream_);
+
+	sync_cuda_stream(compute_stream_);
+	free_device_memory(d_token_ids);
+	if (!ok)
+	{
+		std::cerr << "transformer_forward_block_chat() failed\n";
+		return false;
+	}
+
+	if (out_logits)
+	{
+		out_logits->resize(vocab_bound);
+		if (!download_device_buffer(
+		        out_logits->data(), trained_logits_buffer, vocab_bound * sizeof(float)))
+		{
+			std::cerr << "Logits download failed in step_chat_transformer()\n";
+			return false;
+		}
+	}
+
+	return true;
 }
 
 bool AI::verify_weight_checksum(const std::string& path,

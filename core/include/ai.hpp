@@ -102,6 +102,8 @@ public:
 	GpuPortion gpu_portion; // Reused across iterations to prevent reallocation
 	GpuEmbeddings gpu_embeddings;
 	GpuPagedCache gpu_paged_cache;
+	// CPU-side owning smart pointer to PagedBlockManager (type: std::unique_ptr<PagedBlockManager>).
+	// Origin: created in AI::build_paged_cache (paged_cache.cpp), reset in AI::free_paged_cache_memory.
 	std::unique_ptr<PagedBlockManager> block_manager;
 	GpuGraphExecution gpu_graph_execution;
 
@@ -153,6 +155,8 @@ public:
 
 	size_t trained_logits_capacity = 0;
 
+	// GPU output logits buffer [vocab_bound]; opaque device pointer (underlying: float*).
+	// Origin: allocated in AI::ensure_trained_cache (ai.cpp), written by forward_trained_step (forward_pass.cu), freed in AI::release_trained_cache.
 	void* trained_logits_buffer = nullptr;
 	bool ensure_trained_cache(size_t max_seq_len);
 	void clear_attention_cache();
@@ -166,6 +170,11 @@ public:
 	                              size_t token_pos,
 	                              std::vector<float>* out_logits = nullptr);
 
+	// Batched KV-cached prompt prefill via transformer_forward_block_chat; downloads FP32 logits if out_logits != nullptr. Caller: interface.cpp.
+	//   token_ids  -> history.data() + prefix_match (CPU const uint32_t* slice of new prompt token IDs)
+	//   token_count -> history.size() - prefix_match (number of tokens to prefill)
+	//   start_pos  -> prefix_match (0-based KV cache slot offset)
+	//   out_logits -> &logits (nullable CPU std::vector<float>*; resized to vocab_bound)
 	bool step_chat_transformer(const uint32_t* token_ids,
 	                           size_t token_count,
 	                           size_t start_pos,
@@ -200,6 +209,7 @@ public:
 	bool load_weights(const std::string& path = config::weights_file,
 	                  uint64_t expected_vocabulary_checksum = 0);
 
+	// file_vocabulary_checksum -> nullable CPU uint64_t* output receiving the checksum stored in the checkpoint header.
 	static bool verify_weight_checksum(const std::string& path,
 	                                   uint64_t expected_vocabulary_checksum,
 	                                   uint64_t* file_vocabulary_checksum = nullptr);
@@ -271,6 +281,8 @@ public:
 	                            size_t total_tokens,
 	                            size_t num_experts = config::default_num_experts);
 
+	// Opaque CUDA stream handle for ordering AI compute/transfers (underlying: cudaStream_t).
+	// Origin: created via create_cuda_stream() in AI constructors (ai.cpp), destroyed via destroy_cuda_stream() in ~AI.
 	void* compute_stream_ = nullptr;
 	mutable std::mutex inference_mutex_;
 };
