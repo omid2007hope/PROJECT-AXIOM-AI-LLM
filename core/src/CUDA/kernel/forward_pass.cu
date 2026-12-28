@@ -2454,6 +2454,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 	
 	if (!hidden_states || !gpu_weights || !gpu_activations || sequence_length == 0 ||
 	    embedding_dim == 0 || num_heads == 0 || feedforward_network_dimension == 0 || !stream || (embedding_dim % num_heads != 0)) {
+		fprintf(stderr, "transformer_forward_block: invalid arguments\n");
 		return false;
 	}
 
@@ -2514,6 +2515,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 	    !gpu_activations->d_ffn_output || !gpu_activations->d_normalized_attention ||
 	    !gpu_activations->d_normalized_feedforward || !gpu_activations->d_attention_scale ||
 	    !gpu_activations->d_feedforward_scale) {
+		fprintf(stderr, "transformer_forward_block: activation VRAM allocation failed\n");
 		return false;
 	}
 
@@ -2581,6 +2583,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 				    embedding_dim,
 				    num_heads,
 				    s)) {
+		fprintf(stderr, "transformer_forward_block: attention forward failed\n");
 		return false;
 	}
 
@@ -2623,6 +2626,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 					     embedding_dim,
 					     feedforward_network_dimension,
 					     s)) {
+			fprintf(stderr, "transformer_forward_block: MoE forward failed\n");
 			return false;
 		}
 		tensor_add_inplace_kernel<<<add_blocks, add_threads, 0, s>>>(
@@ -2678,11 +2682,117 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
-extern "C" CUDA_API bool transformer_forward_block_chat(
-
-
-)
+extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
+							size_t start_pos,
+							size_t token_count,
+							const GpuEmbeddings* embeddings,
+							const GpuWeights* layers,
+							size_t layer_count,
+							size_t num_heads,
+							size_t ffn_dim,
+							void* const* key_caches,
+							void* const* value_caches,
+							size_t max_sequence_length,
+							GpuActivations* scratch,
+							float* out_logits,
+							void* stream)
 {
+
+	if (!d_token_ids || token_count == 0 || !embeddings || !embeddings->d_table ||
+	    embeddings->embedding_dim == 0 || !layers || layer_count == 0 || num_heads == 0 ||
+	    ffn_dim == 0 || !key_caches || !value_caches || !scratch ||
+	    (embeddings->embedding_dim % num_heads) != 0 ||
+	    start_pos + token_count > max_sequence_length) {
+		fprintf(stderr, "transformer_forward_block_chat: invalid arguments\n");
+		return false;
+	}
+
+	const size_t hidden_dim = embeddings->embedding_dim;
+	const size_t head_dim = hidden_dim / num_heads;
+
+	if (head_dim == 0 || head_dim > 256) {
+		fprintf(stderr, "transformer_forward_block_chat: invalid head_dim\n");
+		return false;
+	}
+
+	cudaStream_t s = static_cast<cudaStream_t>(stream);
+
+	const size_t total_seq_dim = token_count * hidden_dim;
+
+	const size_t total_seq_ffn = token_count * ffn_dim;
+
+	if (!scratch->d_output || scratch->output_elements < total_seq_dim) {
+		if (scratch->d_output) {
+			free_vram(scratch->d_output, s);
+			scratch->d_output = nullptr;
+		}
+
+		scratch->d_output = allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+
+		if (!scratch->d_output) {
+			fprintf(stderr, "transformer_forward_block_chat: d_output VRAM allocation failed\n");
+			return false;
+		}
+
+		scratch->output_elements = total_seq_dim;
+	}
+
+	if (!scratch->d_query || scratch->xform_seq_elements < total_seq_dim ||
+	    scratch->xform_ffn_elements < total_seq_ffn) {
+		void** slots[] = {&scratch->d_query,
+				  &scratch->d_key,
+				  &scratch->d_value,
+				  &scratch->d_attention_output,
+				  &scratch->d_intermediate_gate,
+				  &scratch->d_intermediate_up,
+				  &scratch->d_intermediate_swiglu,
+				  &scratch->d_ffn_output,
+				  &scratch->d_normalized_attention,
+				  &scratch->d_normalized_feedforward};
+		for (void** ptr : slots) {
+			if (*ptr) {
+				free_vram(*ptr, s);
+				*ptr = nullptr;
+			}
+		}
+		scratch->d_query = allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+		scratch->d_key = allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+		scratch->d_value = allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+		scratch->d_attention_output =
+			allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+		scratch->d_intermediate_gate =
+			allocate_vram(total_seq_ffn * sizeof(__nv_bfloat16), s);
+		scratch->d_intermediate_up =
+			allocate_vram(total_seq_ffn * sizeof(__nv_bfloat16), s);
+		scratch->d_intermediate_swiglu =
+			allocate_vram(total_seq_ffn * sizeof(__nv_bfloat16), s);
+		scratch->d_ffn_output = allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+		scratch->d_normalized_attention =
+			allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+		scratch->d_normalized_feedforward =
+			allocate_vram(total_seq_dim * sizeof(__nv_bfloat16), s);
+		scratch->xform_seq_elements = total_seq_dim;
+		scratch->xform_ffn_elements = total_seq_ffn;
+	}
+
+	if (!scratch->d_query || !scratch->d_key || !scratch->d_value ||
+	    !scratch->d_attention_output || !scratch->d_intermediate_gate ||
+	    !scratch->d_intermediate_up || !scratch->d_intermediate_swiglu ||
+	    !scratch->d_ffn_output || !scratch->d_normalized_attention ||
+	    !scratch->d_normalized_feedforward) {
+		fprintf(stderr, "transformer_forward_block_chat: scratch VRAM allocation failed\n");
+		return false;
+	}
+
+	launch_gather_embeddings_batched(static_cast<const uint32_t*>(d_token_ids),
+					 embeddings->d_table,
+					 scratch->d_output,
+					 static_cast<uint32_t>(token_count),
+					 static_cast<uint32_t>(hidden_dim),
+					 static_cast<uint32_t>(embeddings->vocab_size),
+					 stream);
+
+
 	
 }
 
@@ -2792,21 +2902,31 @@ extern "C" CUDA_API bool forward_trained_step(uint32_t token_id,
 	}
 
 	const size_t hidden_dim = embeddings->embedding_dim;
+
 	const size_t head_dim = hidden_dim / num_heads;
-	if (head_dim == 0 || head_dim > 256) {
+
+	if (head_dim == 0 || head_dim > 256)
+	{
+		std::cerr << "head_dim within invalid range";
 		return false;
 	}
 
 	cudaStream_t s = static_cast<cudaStream_t>(stream);
-	if (!scratch->d_output || scratch->output_elements < hidden_dim) {
+
+	if (!scratch->d_output || scratch->output_elements < hidden_dim)
+	{
+		
 		if (scratch->d_output) {
 			free_vram(scratch->d_output, s);
 			scratch->d_output = nullptr;
 		}
+
 		scratch->d_output = allocate_vram(hidden_dim * sizeof(__nv_bfloat16), s);
+
 		if (!scratch->d_output) {
 			return false;
 		}
+
 		scratch->output_elements = hidden_dim;
 	}
 

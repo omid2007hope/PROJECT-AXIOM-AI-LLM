@@ -123,7 +123,20 @@ CUDA_API bool transformer_forward_block(void* hidden_states,
 					size_t feedforward_network_dimension,
 					void* stream);
 
-CUDA_API bool transformer_forward_block_chat();
+CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
+					     size_t start_pos,
+					     size_t token_count,
+					     const GpuEmbeddings* embeddings,
+					     const GpuWeights* layers,
+					     size_t layer_count,
+					     size_t num_heads,
+					     size_t ffn_dim,
+					     void* const* key_caches,
+					     void* const* value_caches,
+					     size_t max_sequence_length,
+					     GpuActivations* scratch,
+					     float* out_logits,
+					     void* stream);
 
 // Copy one token's BF16 embedding row into output (caller: forward_trained_step).
 CUDA_API void gather_single_token(uint32_t token_id,
