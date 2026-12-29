@@ -11,11 +11,13 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#include "test_header.hpp"
-#include "../include/config.hpp"
 #include <filesystem>
 
-bool test_path() {
+#include "../include/config.hpp"
+#include "test_header.hpp"
+
+bool test_path()
+{
 	std::cout << "\n=== Path Resolution Test Suite ===\n";
 	int s_pass = 0, s_fail = 0;
 
@@ -26,16 +28,23 @@ bool test_path() {
 
 	std::filesystem::path asset_dir = core_dir / c.asset_folder;
 	test_check(std::filesystem::exists(asset_dir) && std::filesystem::is_directory(asset_dir),
-		   (std::string(c.asset_folder) + " folder exists").c_str(), s_pass, s_fail);
+	           (std::string(c.asset_folder) + " folder exists").c_str(),
+	           s_pass,
+	           s_fail);
 
 	std::filesystem::path models_dir = core_dir / c.models_folder;
 	test_check(std::filesystem::exists(models_dir) && std::filesystem::is_directory(models_dir),
-		   (std::string(c.models_folder) + " folder exists").c_str(), s_pass, s_fail);
+	           (std::string(c.models_folder) + " folder exists").c_str(),
+	           s_pass,
+	           s_fail);
 
 	std::filesystem::path training_dir = core_dir / c.training_folder;
 	test_check(std::filesystem::exists(training_dir) && std::filesystem::is_directory(training_dir),
-		   (std::string(c.training_folder) + " folder exists").c_str(), s_pass, s_fail);
+	           (std::string(c.training_folder) + " folder exists").c_str(),
+	           s_pass,
+	           s_fail);
 
-	std::cout << "=== Path Resolution Test Suite: " << s_pass << " passed, " << s_fail << " failed ===\n";
+	std::cout << "=== Path Resolution Test Suite: " << s_pass << " passed, " << s_fail
+	          << " failed ===\n";
 	return s_fail == 0;
 }

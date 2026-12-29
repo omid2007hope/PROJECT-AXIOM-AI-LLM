@@ -18,17 +18,20 @@
 #include <filesystem>
 #include <vector>
 
-struct DecodedAudio {
+struct DecodedAudio
+{
 	int sample_rate = 0;
 	int channels = 0;
 	int bits_per_sample = 16;
 	double duration_seconds = 0.0;
 	bool compressed_bitstream = false;
-	std::vector<uint8_t> pcm_bytes {}; // Raw PCM samples (WAV) or compressed audio payload (OGG/MP3)
+	std::vector<uint8_t>
+	    pcm_bytes {}; // Raw PCM samples (WAV) or compressed audio payload (OGG/MP3)
 	bool is_valid = false;
 };
 
-class DecompressAudio {
+class DecompressAudio
+{
 public:
 	// Master audio decoder
 	static DecodedAudio decode_audio(const std::filesystem::path& file_path);

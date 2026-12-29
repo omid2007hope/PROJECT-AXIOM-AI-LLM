@@ -17,7 +17,8 @@
 #include <filesystem>
 #include <string>
 
-class DecompressDocument {
+class DecompressDocument
+{
 public:
 	// Master text extractor: inspects format and extracts clean UTF-8 text & math
 	static std::string extract_text(const std::filesystem::path& file_path);

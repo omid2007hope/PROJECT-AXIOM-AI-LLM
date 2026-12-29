@@ -1,0 +1,15 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Clang-Format: Verify (Dry-Run)",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/format-all.ps1 -Check"
+    },
+    {
+      "label": "Clang-Format: Format All",
+      "type": "shell",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/format-all.ps1; git diff --stat"
+    }
+  ]
+}

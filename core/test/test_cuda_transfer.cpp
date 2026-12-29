@@ -34,21 +34,29 @@
 static int s_pass = 0, s_fail = 0;
 
 template <typename A, typename B>
-static void check_eq(A actual, B expected, const char* label) {
-	if (static_cast<B>(actual) == expected) {
+static void check_eq(A actual, B expected, const char* label)
+{
+	if (static_cast<B>(actual) == expected)
+	{
 		std::cout << "  PASS [" << label << "]: " << actual << "\n";
 		++s_pass;
-	} else {
+	}
+	else
+	{
 		std::cerr << "  FAIL [" << label << "]: got " << actual << ", expected " << expected
-			  << "\n";
+		          << "\n";
 		++s_fail;
 	}
 }
-static void check(bool cond, const char* label) {
-	if (cond) {
+static void check(bool cond, const char* label)
+{
+	if (cond)
+	{
 		std::cout << "  PASS [" << label << "]\n";
 		++s_pass;
-	} else {
+	}
+	else
+	{
 		std::cerr << "  FAIL [" << label << "]\n";
 		++s_fail;
 	}
@@ -58,13 +66,15 @@ static void check(bool cond, const char* label) {
 // Section 1 — CPU-side bfloat16 guarantees
 // ─────────────────────────────────────────────────────────────────────────────
 
-static void test_bf16_type_size() {
+static void test_bf16_type_size()
+{
 	// std::bfloat16_t and __nv_bfloat16 both use the same 16-bit BF16 layout.
 	// If sizeof != 2 the raw pointer cast in upload_to_gpu() is undefined behaviour.
 	check_eq(sizeof(std::bfloat16_t), size_t {2}, "sizeof(std::bfloat16_t) == 2 bytes");
 }
 
-static void test_bf16_precision() {
+static void test_bf16_precision()
+{
 	// BF16 keeps 8 bits of exponent (same as float32) and 7 mantissa bits.
 	// Precision: ~2–3 significant decimal digits.
 
@@ -84,7 +94,8 @@ static void test_bf16_precision() {
 	check_eq(static_cast<double>(zero), 0.0, "BF16(0.0) exact");
 }
 
-static void test_bf16_memory_layout() {
+static void test_bf16_memory_layout()
+{
 	// Verify that std::bfloat16_t has the same binary layout as a 2-byte integer
 	// (no padding, trivially copyable). This guarantees that reading BF16 values
 	// written by the CPU with cudaMemcpy on the GPU is valid.
@@ -94,20 +105,21 @@ static void test_bf16_memory_layout() {
 
 	// Verify a vector of BF16 values is contiguous in memory.
 	std::bfloat16_t arr[4] = {
-		static_cast<std::bfloat16_t>(1.0f),
-		static_cast<std::bfloat16_t>(2.0f),
-		static_cast<std::bfloat16_t>(3.0f),
-		static_cast<std::bfloat16_t>(4.0f),
+	    static_cast<std::bfloat16_t>(1.0f),
+	    static_cast<std::bfloat16_t>(2.0f),
+	    static_cast<std::bfloat16_t>(3.0f),
+	    static_cast<std::bfloat16_t>(4.0f),
 	};
 	const char* p0 = reinterpret_cast<const char*>(&arr[0]);
 	const char* p1 = reinterpret_cast<const char*>(&arr[1]);
-	check_eq(
-		p1 - p0, ptrdiff_t {2}, "consecutive BF16 elements are 2 bytes apart (contiguous)");
+	check_eq(p1 - p0, ptrdiff_t {2}, "consecutive BF16 elements are 2 bytes apart (contiguous)");
 }
 
-static void test_gpu_portion_mock() {
+static void test_gpu_portion_mock()
+{
 	// CPU mock of GpuPortion — verifies default init (no CUDA needed).
-	struct MockGpuPortion {
+	struct MockGpuPortion
+	{
 		void* d_context_window[2] = {nullptr, nullptr};
 		void* d_target[2] = {nullptr, nullptr};
 		size_t context_elements = 0;
@@ -123,8 +135,8 @@ static void test_gpu_portion_mock() {
 	// Simulate context window for 128 tokens * 4 dim
 	const size_t context_bytes = 128 * 4 * sizeof(std::bfloat16_t);
 	check_eq(context_bytes,
-		 size_t {1024},
-		 "context window byte size == 1024 (128 tokens * 4 dim * 2 bytes)");
+	         size_t {1024},
+	         "context window byte size == 1024 (128 tokens * 4 dim * 2 bytes)");
 
 	// Simulate target for 1 token * 4 dim
 	const size_t target_bytes = 1 * 4 * sizeof(std::bfloat16_t);
@@ -138,30 +150,33 @@ static void test_gpu_portion_mock() {
 
 #include "../src/CUDA/transfer.cuh"
 
-static void test_gpu_roundtrip() {
+static void test_gpu_roundtrip()
+{
 	GpuPortion gpu {};
 
 	// Create CPU context data (128 tokens * 4 dim = 512 elements)
 	const size_t context_elements = 512;
 	std::vector<std::bfloat16_t> host_context_input(context_elements);
-	for (size_t i = 0; i < context_elements; ++i) {
+	for (size_t i = 0; i < context_elements; ++i)
+	{
 		host_context_input[i] = static_cast<std::bfloat16_t>(i * 0.5f);
 	}
 
 	// Create CPU target data (1 token * 4 dim = 4 elements)
 	const size_t target_elements = 4;
 	std::vector<std::bfloat16_t> host_target_input(target_elements);
-	for (size_t i = 0; i < target_elements; ++i) {
+	for (size_t i = 0; i < target_elements; ++i)
+	{
 		host_target_input[i] = static_cast<std::bfloat16_t>(i * 0.1f);
 	}
 
 	// 1. First call: cudaMalloc + cudaMemcpy
 	bool up1 = upload_to_gpu(host_context_input.data(),
-				 context_elements,
-				 host_target_input.data(),
-				 target_elements,
-				 &gpu,
-				 0);
+	                         context_elements,
+	                         host_target_input.data(),
+	                         target_elements,
+	                         &gpu,
+	                         0);
 	check(up1, "upload_to_gpu() — first call allocates and copies");
 	check(gpu.d_context_window[0] != nullptr, "gpu.d_context_window is not null");
 	check(gpu.d_target[0] != nullptr, "gpu.d_target is not null");
@@ -174,11 +189,11 @@ static void test_gpu_roundtrip() {
 
 	// 2. Second call same size: reuse buffer
 	bool up2 = upload_to_gpu(host_context_input.data(),
-				 context_elements,
-				 host_target_input.data(),
-				 target_elements,
-				 &gpu,
-				 0);
+	                         context_elements,
+	                         host_target_input.data(),
+	                         target_elements,
+	                         &gpu,
+	                         0);
 	check(up2, "upload_to_gpu() — second call succeeds");
 	check(gpu.d_context_window[0] == old_context_pointer,
 	      "d_context_window pointer reused (no realloc)");
@@ -186,27 +201,29 @@ static void test_gpu_roundtrip() {
 
 	// 3. Verify H→D values match by downloading back (D→H)
 	std::vector<std::bfloat16_t> host_context_output(context_elements,
-							 static_cast<std::bfloat16_t>(0.0f));
+	                                                 static_cast<std::bfloat16_t>(0.0f));
 	std::vector<std::bfloat16_t> host_target_output(target_elements,
-							static_cast<std::bfloat16_t>(0.0f));
+	                                                static_cast<std::bfloat16_t>(0.0f));
 
 	bool down = download_from_gpu(host_context_output.data(),
-				      context_elements,
-				      host_target_output.data(),
-				      target_elements,
-				      &gpu,
-				      0);
+	                              context_elements,
+	                              host_target_output.data(),
+	                              target_elements,
+	                              &gpu,
+	                              0);
 	check(down, "download_from_gpu() succeeds");
 
 	bool context_match = true;
-	for (size_t i = 0; i < context_elements; ++i) {
+	for (size_t i = 0; i < context_elements; ++i)
+	{
 		if (host_context_input[i] != host_context_output[i])
 			context_match = false;
 	}
 	check(context_match, "upload_to_gpu() — verify H→D→H context values match precisely");
 
 	bool target_match = true;
-	for (size_t i = 0; i < target_elements; ++i) {
+	for (size_t i = 0; i < target_elements; ++i)
+	{
 		if (host_target_input[i] != host_target_output[i])
 			target_match = false;
 	}
@@ -215,18 +232,17 @@ static void test_gpu_roundtrip() {
 	// 4. Size change: free + realloc
 	const size_t new_context_elements = 1024;
 	std::vector<std::bfloat16_t> new_host_context_input(new_context_elements,
-							    static_cast<std::bfloat16_t>(1.0f));
+	                                                    static_cast<std::bfloat16_t>(1.0f));
 	bool up3 = upload_to_gpu(new_host_context_input.data(),
-				 new_context_elements,
-				 host_target_input.data(),
-				 target_elements,
-				 &gpu,
-				 0);
+	                         new_context_elements,
+	                         host_target_input.data(),
+	                         target_elements,
+	                         &gpu,
+	                         0);
 	check(up3, "upload_to_gpu() — size change succeeds");
 	check(gpu.d_context_window[0] != old_context_pointer,
 	      "d_context_window reallocated for new size");
-	check_eq(
-		gpu.context_elements, new_context_elements, "context_elements updated to new size");
+	check_eq(gpu.context_elements, new_context_elements, "context_elements updated to new size");
 
 	// 5. Free GPU
 	free_gpu(&gpu);
@@ -240,7 +256,8 @@ static void test_gpu_roundtrip() {
 	check(true, "free_gpu() safe to call twice (no double-free)");
 }
 
-static void test_cutlass_forward_pass_evt() {
+static void test_cutlass_forward_pass_evt()
+{
 	const size_t in_dim = 512; // 128 tokens * 4 dim
 	const size_t out_dim = 4;
 
@@ -249,7 +266,8 @@ static void test_cutlass_forward_pass_evt() {
 	GpuActivations acts {};
 
 	std::vector<std::bfloat16_t> h_ctx(in_dim);
-	for (size_t i = 0; i < in_dim; ++i) {
+	for (size_t i = 0; i < in_dim; ++i)
+	{
 		h_ctx[i] = static_cast<std::bfloat16_t>((static_cast<int>(i % 7) - 3) * 0.25f);
 	}
 	std::vector<std::bfloat16_t> h_tgt(out_dim, static_cast<std::bfloat16_t>(1.0f));
@@ -258,7 +276,8 @@ static void test_cutlass_forward_pass_evt() {
 	check(up_data, "upload_to_gpu() for CUTLASS forward test");
 
 	std::vector<float> h_w(in_dim * out_dim);
-	for (size_t i = 0; i < h_w.size(); ++i) {
+	for (size_t i = 0; i < h_w.size(); ++i)
+	{
 		h_w[i] = (static_cast<float>(i % 11) - 5.0f) * 0.05f;
 	}
 	std::vector<float> h_b = {0.1f, -0.5f, 0.2f, -0.1f};
@@ -276,18 +295,20 @@ static void test_cutlass_forward_pass_evt() {
 
 	// Compute CPU reference: W * x + b (linear output layer)
 	bool matched = true;
-	for (size_t row = 0; row < out_dim; ++row) {
+	for (size_t row = 0; row < out_dim; ++row)
+	{
 		float sum = h_b[row];
-		for (size_t col = 0; col < in_dim; ++col) {
+		for (size_t col = 0; col < in_dim; ++col)
+		{
 			float x_val = static_cast<float>(h_ctx[col]);
 			float w_val = h_w[row * in_dim + col];
 			sum += w_val * x_val;
 		}
 		float actual = static_cast<float>(h_out[row]);
-		if (std::abs(actual - sum) > 0.15f) {
+		if (std::abs(actual - sum) > 0.15f)
+		{
 			matched = false;
-			std::cerr << "Mismatch row " << row << ": actual=" << actual
-				  << " ref=" << sum << "\n";
+			std::cerr << "Mismatch row " << row << ": actual=" << actual << " ref=" << sum << "\n";
 		}
 	}
 	check(matched, "CUTLASS EVT output matches CPU reference (Wx + b)");
@@ -297,7 +318,8 @@ static void test_cutlass_forward_pass_evt() {
 	free_gpu_activations(&acts);
 }
 
-static void test_backward_pass_and_loss_drop() {
+static void test_backward_pass_and_loss_drop()
+{
 	const size_t in_dim = 512;
 	const size_t out_dim = 4;
 	const float lr = 0.01f;
@@ -307,11 +329,13 @@ static void test_backward_pass_and_loss_drop() {
 	GpuActivations acts {};
 
 	std::vector<std::bfloat16_t> h_ctx(in_dim);
-	for (size_t i = 0; i < in_dim; ++i) {
+	for (size_t i = 0; i < in_dim; ++i)
+	{
 		h_ctx[i] = static_cast<std::bfloat16_t>(0.1f * ((i % 5) + 1));
 	}
 	std::vector<std::bfloat16_t> h_tgt(out_dim);
-	for (size_t i = 0; i < out_dim; ++i) {
+	for (size_t i = 0; i < out_dim; ++i)
+	{
 		h_tgt[i] = static_cast<std::bfloat16_t>(1.0f + 0.5f * i);
 	}
 
@@ -319,8 +343,7 @@ static void test_backward_pass_and_loss_drop() {
 
 	std::vector<float> h_w_init(in_dim * out_dim, 0.01f);
 	std::vector<float> h_b_init(out_dim, 0.0f);
-	upload_ai_weights(
-		h_w_init.data(), h_w_init.size(), h_b_init.data(), h_b_init.size(), &weights);
+	upload_ai_weights(h_w_init.data(), h_w_init.size(), h_b_init.data(), h_b_init.size(), &weights);
 
 	// 1. Initial step
 	forward_pass(&gpu, &weights, &acts, in_dim, out_dim, 0);
@@ -334,11 +357,13 @@ static void test_backward_pass_and_loss_drop() {
 	std::vector<float> h_w_after(in_dim * out_dim);
 	std::vector<float> h_b_after(out_dim);
 	download_ai_weights(
-		&weights, h_w_after.data(), h_w_after.size(), h_b_after.data(), h_b_after.size());
+	    &weights, h_w_after.data(), h_w_after.size(), h_b_after.data(), h_b_after.size());
 
 	bool weights_changed = false;
-	for (size_t i = 0; i < h_w_after.size(); ++i) {
-		if (h_w_after[i] != h_w_init[i]) {
+	for (size_t i = 0; i < h_w_after.size(); ++i)
+	{
+		if (h_w_after[i] != h_w_init[i])
+		{
 			weights_changed = true;
 			break;
 		}
@@ -346,7 +371,8 @@ static void test_backward_pass_and_loss_drop() {
 	check(weights_changed, "backward_pass physically updated weights in VRAM");
 
 	// 3. Train for 50 steps on this pattern to verify loss drops
-	for (int step = 0; step < 50; ++step) {
+	for (int step = 0; step < 50; ++step)
+	{
 		forward_pass(&gpu, &weights, &acts, in_dim, out_dim, 0);
 		backward_pass(&gpu, &weights, &acts, in_dim, out_dim, lr, 0);
 	}
@@ -360,15 +386,15 @@ static void test_backward_pass_and_loss_drop() {
 	download_loss(&acts, &eval_loss);
 
 	std::cout << "  Initial loss: " << init_loss << " -> Final loss: " << eval_loss << "\n";
-	check(eval_loss < init_loss * 0.1f,
-	      "Loss dropped by > 90% (Network is learning sequences)");
+	check(eval_loss < init_loss * 0.1f, "Loss dropped by > 90% (Network is learning sequences)");
 
 	free_gpu(&gpu);
 	free_gpu_weights(&weights);
 	free_gpu_activations(&acts);
 }
 
-static void test_learnable_embeddings_and_adamw() {
+static void test_learnable_embeddings_and_adamw()
+{
 	GpuPortion gpu {};
 	GpuWeights weights {};
 	GpuActivations acts {};
@@ -391,15 +417,19 @@ static void test_learnable_embeddings_and_adamw() {
 	float bound = 1.0f / std::sqrt(static_cast<float>(embedding_dimension));
 	bool bounds_ok = true;
 	bool pad_row_zero = true;
-	for (size_t d = 0; d < embedding_dimension; ++d) {
-		if (host_embeddings[d] != 0.0f) {
+	for (size_t d = 0; d < embedding_dimension; ++d)
+	{
+		if (host_embeddings[d] != 0.0f)
+		{
 			pad_row_zero = false;
 			break;
 		}
 	}
-	for (size_t i = 0; i < host_embeddings.size(); ++i) {
+	for (size_t i = 0; i < host_embeddings.size(); ++i)
+	{
 		if (!std::isfinite(host_embeddings[i]) || host_embeddings[i] < -bound ||
-		    host_embeddings[i] > bound) {
+		    host_embeddings[i] > bound)
+		{
 			bounds_ok = false;
 			break;
 		}
@@ -410,64 +440,59 @@ static void test_learnable_embeddings_and_adamw() {
 	// 3. Setup weights
 	std::vector<float> host_weights(input_elements_x_total * target_elements_y_total, 0.05f);
 	std::vector<float> host_bias(target_elements_y_total, 0.0f);
-	upload_ai_weights(host_weights.data(),
-			  host_weights.size(),
-			  host_bias.data(),
-			  host_bias.size(),
-			  &weights);
+	upload_ai_weights(
+	    host_weights.data(), host_weights.size(), host_bias.data(), host_bias.size(), &weights);
 
 	// 4. Upload 128 uint32_t token IDs across PCIe
 	std::vector<uint32_t> token_ids(num_tokens);
-	for (size_t i = 0; i < num_tokens; ++i) {
+	for (size_t i = 0; i < num_tokens; ++i)
+	{
 		token_ids[i] = static_cast<uint32_t>(10 + (i % 30));
 	}
 	std::vector<std::bfloat16_t> host_target(target_elements_y_total,
-						 static_cast<std::bfloat16_t>(0.0f));
+	                                         static_cast<std::bfloat16_t>(0.0f));
 	const uint32_t target_token_id = 42U;
 	std::memcpy(host_target.data(), &target_token_id, sizeof(uint32_t));
 	bool upload_tokens_success = upload_tokens_to_gpu(
-		token_ids.data(), num_tokens, host_target.data(), target_elements_y_total, &gpu, 0);
+	    token_ids.data(), num_tokens, host_target.data(), target_elements_y_total, &gpu, 0);
 	check(upload_tokens_success, "upload_tokens_to_gpu uploads 128 token IDs across PCIe");
 
 	// 5. Forward pass with embeddings gather
-	bool fwd_ok = forward_pass_with_embeddings(&gpu,
-						   &embeddings,
-						   &weights,
-						   &acts,
-						   input_elements_x_total,
-						   target_elements_y_total,
-						   0);
-	check(fwd_ok,
-	      "forward_pass_with_embeddings gathers from d_table and executes CUTLASS GEMM");
+	bool fwd_ok = forward_pass_with_embeddings(
+	    &gpu, &embeddings, &weights, &acts, input_elements_x_total, target_elements_y_total, 0);
+	check(fwd_ok, "forward_pass_with_embeddings gathers from d_table and executes CUTLASS GEMM");
 
 	// 6. Backward pass with AdamW + scatter into master embedding table
 	uint32_t tracked_id = token_ids[0];
 	std::vector<float> tracked_row_before(embedding_dimension);
-	for (size_t d = 0; d < embedding_dimension; ++d) {
+	for (size_t d = 0; d < embedding_dimension; ++d)
+	{
 		tracked_row_before[d] = host_embeddings[tracked_id * embedding_dimension + d];
 	}
 	bool bwd_ok = backward_pass_with_embeddings(&gpu,
-						    &embeddings,
-						    &weights,
-						    &acts,
-						    input_elements_x_total,
-						    target_elements_y_total,
-						    0.01f,
-						    0,
-						    true);
-	check(bwd_ok,
-	      "backward_pass_with_embeddings executes AdamW and scatters into embedding table");
+	                                            &embeddings,
+	                                            &weights,
+	                                            &acts,
+	                                            input_elements_x_total,
+	                                            target_elements_y_total,
+	                                            0.01f,
+	                                            0,
+	                                            true);
+	check(bwd_ok, "backward_pass_with_embeddings executes AdamW and scatters into embedding table");
 
 	// Verify tracked embedding row physically mutated and remains strictly finite
 	download_embeddings(host_embeddings.data(), &embeddings);
 	bool tracked_finite = true;
 	bool tracked_mutated = false;
-	for (size_t d = 0; d < embedding_dimension; ++d) {
+	for (size_t d = 0; d < embedding_dimension; ++d)
+	{
 		float after_val = host_embeddings[tracked_id * embedding_dimension + d];
-		if (!std::isfinite(after_val)) {
+		if (!std::isfinite(after_val))
+		{
 			tracked_finite = false;
 		}
-		if (after_val != tracked_row_before[d]) {
+		if (after_val != tracked_row_before[d])
+		{
 			tracked_mutated = true;
 		}
 	}
@@ -481,7 +506,8 @@ static void test_learnable_embeddings_and_adamw() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-bool test_cuda_transfer() {
+bool test_cuda_transfer()
+{
 	std::cout << "\n=== CUDA Transfer Test Suite ===\n";
 
 	std::cout << "\n[1] BF16 type size\n";
@@ -533,7 +559,7 @@ bool test_cuda_transfer() {
 	free_gpu_activations(&test_act);
 
 	std::cout << "=== CUDA Transfer Test Suite: " << s_pass << " passed, " << s_fail
-		  << " failed ===\n";
+	          << " failed ===\n";
 	int fails = s_fail;
 	s_pass = s_fail = 0;
 	return fails == 0;

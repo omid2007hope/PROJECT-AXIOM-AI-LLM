@@ -43,9 +43,8 @@ extern "C" CUDA_API void pinned_free(void* ptr);
 // Architecture principle: Storage drives are hyper-optimized for sequential
 // forward reads.
 
-struct Portion {
-
-
+struct Portion
+{
 	int buffer_index = 0;
 
 	// =========================================================================
@@ -99,7 +98,9 @@ struct Portion {
 	      token_dim(token_dim),
 	      context_window_size(context_window_size),
 	      all_elements(context_window_size * token_dim),
-	      target_elements(1 * token_dim) {}
+	      target_elements(1 * token_dim)
+	{
+	}
 
 	// =========================================================================
 	// UPGRADED: pageable std::vector → cudaHostAllocWriteCombined pinned memory
@@ -140,30 +141,34 @@ struct Portion {
 	uint32_t shuffle_seed = config::random_seed;
 	std::mt19937 shuffle_engine {config::random_seed};
 
-	void seed_shuffle(uint32_t seed) {
+	void seed_shuffle(uint32_t seed)
+	{
 		shuffle_seed = seed;
 		shuffle_engine.seed(seed);
 	}
 
 	// Allocate the pinned buffers. Must be called once before the training loop.
 	// Returns false if the CUDA DLL reports an allocation failure.
-	bool allocate_pinned() {
-		if (context_window_tokens[0] || target_tokens[0] || context_token_ids[0]) {
+	bool allocate_pinned()
+	{
+		if (context_window_tokens[0] || target_tokens[0] || context_token_ids[0])
+		{
 			return true; // already allocated
 		}
 
-		for (int i = 0; i < 2; ++i) {
-			context_window_tokens[i] = static_cast<std::bfloat16_t*>(
-				pinned_alloc(all_elements * sizeof(std::bfloat16_t)));
+		for (int i = 0; i < 2; ++i)
+		{
+			context_window_tokens[i] =
+			    static_cast<std::bfloat16_t*>(pinned_alloc(all_elements * sizeof(std::bfloat16_t)));
 
-			context_token_ids[i] = static_cast<uint32_t*>(
-				pinned_alloc(context_window_size * sizeof(uint32_t)));
+			context_token_ids[i] =
+			    static_cast<uint32_t*>(pinned_alloc(context_window_size * sizeof(uint32_t)));
 
-			target_tokens[i] = static_cast<std::bfloat16_t*>(pinned_alloc(std::max(
-				target_elements * sizeof(std::bfloat16_t), sizeof(uint32_t))));
+			target_tokens[i] = static_cast<std::bfloat16_t*>(pinned_alloc(
+			    std::max(target_elements * sizeof(std::bfloat16_t), sizeof(uint32_t))));
 
-			if (!context_window_tokens[i] || !context_token_ids[i] ||
-			    !target_tokens[i]) {
+			if (!context_window_tokens[i] || !context_token_ids[i] || !target_tokens[i])
+			{
 				std::cerr << "[Portion] pinned_alloc failed\n";
 				free_pinned();
 				return false;
@@ -176,25 +181,31 @@ struct Portion {
 	Portion(const Portion&) = delete;
 	Portion& operator=(const Portion&) = delete;
 
-	~Portion() {
+	~Portion()
+	{
 		free_pinned();
 	}
 
 	// Release pinned host memory. Safe to call even if allocate_pinned() was
 	// never called (pinned_free checks for nullptr internally).
-	void free_pinned() {
-		for (int i = 0; i < 2; ++i) {
-			if (context_window_tokens[i]) {
+	void free_pinned()
+	{
+		for (int i = 0; i < 2; ++i)
+		{
+			if (context_window_tokens[i])
+			{
 				pinned_free(context_window_tokens[i]);
 				context_window_tokens[i] = nullptr;
 			}
 
-			if (context_token_ids[i]) {
+			if (context_token_ids[i])
+			{
 				pinned_free(context_token_ids[i]);
 				context_token_ids[i] = nullptr;
 			}
 
-			if (target_tokens[i]) {
+			if (target_tokens[i])
+			{
 				pinned_free(target_tokens[i]);
 				target_tokens[i] = nullptr;
 			}
@@ -205,7 +216,8 @@ struct Portion {
 // -----------------------------------------------------------------------------
 // Lock-free Single-Producer Single-Consumer (SPSC) Chunk Ring Buffer
 // -----------------------------------------------------------------------------
-struct ChunkSlot {
+struct ChunkSlot
+{
 	std::vector<std::bfloat16_t> tokens {};
 	std::vector<uint32_t> token_values {};
 	size_t elements = 0;
@@ -213,53 +225,63 @@ struct ChunkSlot {
 };
 
 template <size_t Capacity = 4>
-class ChunkRingBuffer {
+class ChunkRingBuffer
+{
 private:
 	ChunkSlot slots[Capacity];
 	alignas(64) std::atomic<size_t> write_index {0};
 	alignas(64) std::atomic<size_t> read_index {0};
 
 public:
-	bool can_produce() const {
+	bool can_produce() const
+	{
 		size_t w = write_index.load(std::memory_order_relaxed);
 		size_t r = read_index.load(std::memory_order_acquire);
 		return (w - r) < Capacity;
 	}
 
-	bool can_consume() const {
+	bool can_consume() const
+	{
 		size_t w = write_index.load(std::memory_order_acquire);
 		size_t r = read_index.load(std::memory_order_relaxed);
 		return r < w;
 	}
 
-	size_t available_chunks() const {
+	size_t available_chunks() const
+	{
 		size_t w = write_index.load(std::memory_order_acquire);
 		size_t r = read_index.load(std::memory_order_relaxed);
 		return (w >= r) ? (w - r) : 0;
 	}
 
-	ChunkSlot& get_producer_slot() {
+	ChunkSlot& get_producer_slot()
+	{
 		size_t w = write_index.load(std::memory_order_relaxed);
 		return slots[w % Capacity];
 	}
 
-	void push_produced() {
+	void push_produced()
+	{
 		write_index.fetch_add(1, std::memory_order_release);
 	}
 
-	ChunkSlot& get_consumer_slot() {
+	ChunkSlot& get_consumer_slot()
+	{
 		size_t r = read_index.load(std::memory_order_relaxed);
 		return slots[r % Capacity];
 	}
 
-	void pop_consumed() {
+	void pop_consumed()
+	{
 		read_index.fetch_add(1, std::memory_order_release);
 	}
 
-	void clear() {
+	void clear()
+	{
 		read_index.store(0, std::memory_order_relaxed);
 		write_index.store(0, std::memory_order_relaxed);
-		for (size_t i = 0; i < Capacity; ++i) {
+		for (size_t i = 0; i < Capacity; ++i)
+		{
 			slots[i].tokens.clear();
 			slots[i].token_values.clear();
 			slots[i].elements = 0;
@@ -268,7 +290,8 @@ public:
 	}
 };
 
-class Optimizer {
+class Optimizer
+{
 private:
 	// Kept permanently open: ~8KB OS buffer cost, zero syscall overhead per
 	// chunk.
@@ -284,13 +307,13 @@ private:
 
 	void prefetch_loop(size_t chunk_size, size_t context_size, size_t dim);
 	void read_chunk_into(std::vector<std::bfloat16_t>& buffer,
-			     size_t chunk_size,
-			     size_t context_size,
-			     size_t dim);
+	                     size_t chunk_size,
+	                     size_t context_size,
+	                     size_t dim);
 	void read_token_chunk(std::vector<uint32_t>& buffer,
-			      size_t chunk_size,
-			      size_t context_size,
-			      bool& at_epoch_end);
+	                      size_t chunk_size,
+	                      size_t context_size,
+	                      bool& at_epoch_end);
 
 public:
 	// Path to the binary ocean file (uint32_t token IDs or legacy BF16 embeddings).
@@ -301,26 +324,33 @@ public:
 	float learning_rate;
 
 	Optimizer(std::filesystem::path data_path, float learning_rate)
-	    : data_path(std::move(data_path)), learning_rate(learning_rate) {}
+	    : data_path(std::move(data_path)), learning_rate(learning_rate)
+	{
+	}
 
-	~Optimizer() {
+	~Optimizer()
+	{
 		stop_prefetch();
 		close_stream();
 	}
 
-	void set_token_mode(bool enabled) {
+	void set_token_mode(bool enabled)
+	{
 		stop_prefetch();
 		close_stream();
 		token_stream_mode = enabled;
 	}
 
-	bool is_token_mode() const {
+	bool is_token_mode() const
+	{
 		return token_stream_mode;
 	}
 
-	void close_stream() {
+	void close_stream()
+	{
 		stop_prefetch();
-		if (file_stream.is_open()) {
+		if (file_stream.is_open())
+		{
 			file_stream.close();
 		}
 		seam_carry.clear();
@@ -329,10 +359,12 @@ public:
 
 	void start_prefetch(const Portion& portion);
 	void stop_prefetch();
-	bool is_prefetch_running() const {
+	bool is_prefetch_running() const
+	{
 		return prefetch_active.load(std::memory_order_acquire);
 	}
-	size_t get_prefetched_chunks() const {
+	size_t get_prefetched_chunks() const
+	{
 		return chunk_buffer.available_chunks();
 	}
 
@@ -344,7 +376,8 @@ public:
 };
 
 template <typename T, size_t Capacity>
-class LockFreeSPSCRingBuffer {
+class LockFreeSPSCRingBuffer
+{
 	static_assert((Capacity & (Capacity - 1)) == 0, "Capacity must be a power of 2");
 
 private:
@@ -353,7 +386,8 @@ private:
 	alignas(64) T buffer_[Capacity];
 
 public:
-	bool try_push(const T& item) noexcept {
+	bool try_push(const T& item) noexcept
+	{
 		const size_t w = write_idx_.load(std::memory_order_relaxed);
 		const size_t next_w = (w + 1) & (Capacity - 1);
 		if (next_w == read_idx_.load(std::memory_order_acquire))
@@ -363,7 +397,8 @@ public:
 		return true;
 	}
 
-	bool try_pop(T& out_item) noexcept {
+	bool try_pop(T& out_item) noexcept
+	{
 		const size_t r = read_idx_.load(std::memory_order_relaxed);
 		if (r == write_idx_.load(std::memory_order_acquire))
 			return false;

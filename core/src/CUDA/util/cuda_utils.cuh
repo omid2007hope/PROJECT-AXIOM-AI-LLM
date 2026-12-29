@@ -17,8 +17,10 @@
 #include <cstdio>
 #include <cuda_runtime.h>
 
-inline static bool cuda_check(cudaError_t err, const char* file, int line) {
-	if (err != cudaSuccess) {
+inline static bool cuda_check(cudaError_t err, const char* file, int line)
+{
+	if (err != cudaSuccess)
+	{
 		fprintf(stderr, "CUDA error at %s:%d — %s\n", file, line, cudaGetErrorString(err));
 		return false;
 	}

@@ -18,16 +18,19 @@
 #include <filesystem>
 #include <vector>
 
-struct DecodedImage {
+struct DecodedImage
+{
 	int width = 0;
 	int height = 0;
-	int channels = 0;               // 3 = RGB, 1 = Grayscale, 4 = RGBA
+	int channels = 0; // 3 = RGB, 1 = Grayscale, 4 = RGBA
 	bool compressed_bitstream = false;
-	std::vector<uint8_t> pixels {}; // Raw RGB pixel bytes (BMP/PNG) or compressed bitstream (JPEG/WEBP)
+	std::vector<uint8_t>
+	    pixels {}; // Raw RGB pixel bytes (BMP/PNG) or compressed bitstream (JPEG/WEBP)
 	bool is_valid = false;
 };
 
-class DecompressImage {
+class DecompressImage
+{
 public:
 	// Master image decoder
 	static DecodedImage decode_image(const std::filesystem::path& file_path);

@@ -20,26 +20,35 @@
 
 #include "../../include/config.hpp"
 
-namespace {
-void write_little_u16(uint8_t* destination, uint16_t value) {
+namespace
+{
+void write_little_u16(uint8_t* destination, uint16_t value)
+{
 	std::memcpy(destination, &value, sizeof(uint16_t));
 }
-void write_little_u32(uint8_t* destination, uint32_t value) {
+void write_little_u32(uint8_t* destination, uint32_t value)
+{
 	std::memcpy(destination, &value, sizeof(uint32_t));
 }
-void write_little_i32(uint8_t* destination, int32_t value) {
+void write_little_i32(uint8_t* destination, int32_t value)
+{
 	std::memcpy(destination, &value, sizeof(int32_t));
 }
 } // namespace
 
-std::vector<uint8_t> CompressImage::tokens_to_pixels(const std::vector<uint32_t>& tokens) {
+std::vector<uint8_t> CompressImage::tokens_to_pixels(const std::vector<uint32_t>& tokens)
+{
 	std::vector<uint8_t> pixels;
 	pixels.reserve(tokens.size());
 
-	for (uint32_t tok_id : tokens) {
-		if (tok_id >= vocab::VISUAL_START_ID && tok_id <= vocab::VISUAL_END_ID) {
+	for (uint32_t tok_id : tokens)
+	{
+		if (tok_id >= vocab::VISUAL_START_ID && tok_id <= vocab::VISUAL_END_ID)
+		{
 			pixels.push_back(static_cast<uint8_t>(tok_id - vocab::VISUAL_START_ID));
-		} else {
+		}
+		else
+		{
 			pixels.push_back(0);
 		}
 	}
@@ -47,11 +56,13 @@ std::vector<uint8_t> CompressImage::tokens_to_pixels(const std::vector<uint32_t>
 	return pixels;
 }
 
-std::vector<uint32_t> CompressImage::pixels_to_tokens(const std::vector<uint8_t>& pixels) {
+std::vector<uint32_t> CompressImage::pixels_to_tokens(const std::vector<uint8_t>& pixels)
+{
 	std::vector<uint32_t> tokens;
 	tokens.reserve(pixels.size());
 
-	for (uint8_t b : pixels) {
+	for (uint8_t b : pixels)
+	{
 		tokens.push_back(vocab::VISUAL_START_ID + static_cast<uint32_t>(b));
 	}
 
@@ -59,20 +70,24 @@ std::vector<uint32_t> CompressImage::pixels_to_tokens(const std::vector<uint8_t>
 }
 
 bool CompressImage::pixels_to_bmp(const std::vector<uint8_t>& pixels,
-				  int width,
-				  int height,
-				  const std::filesystem::path& file_path) {
-	if (width <= 0 || height <= 0 || pixels.size() < static_cast<size_t>(width * height * 3)) {
+                                  int width,
+                                  int height,
+                                  const std::filesystem::path& file_path)
+{
+	if (width <= 0 || height <= 0 || pixels.size() < static_cast<size_t>(width * height * 3))
+	{
 		return false;
 	}
 
-	if (!file_path.parent_path().empty()) {
+	if (!file_path.parent_path().empty())
+	{
 		std::error_code error_code;
 		std::filesystem::create_directories(file_path.parent_path(), error_code);
 	}
 
 	std::ofstream out(file_path, std::ios::binary);
-	if (!out) {
+	if (!out)
+	{
 		return false;
 	}
 
@@ -98,16 +113,18 @@ bool CompressImage::pixels_to_bmp(const std::vector<uint8_t>& pixels,
 	write_little_u16(&info_header[14], 24);    // 24-bit RGB
 	write_little_u32(&info_header[16], 0);     // BI_RGB uncompressed
 	write_little_u32(&info_header[20], image_size);
-	write_little_i32(&info_header[24], 2835);  // 72 DPI
+	write_little_i32(&info_header[24], 2835); // 72 DPI
 	write_little_i32(&info_header[28], 2835);
 	out.write(reinterpret_cast<const char*>(info_header), 40);
 
 	// BMP stores rows bottom-up in BGR pixel order
 	std::vector<uint8_t> row_buffer(row_stride, 0);
 
-	for (int y = height - 1; y >= 0; --y) {
+	for (int y = height - 1; y >= 0; --y)
+	{
 		size_t in_row_start = static_cast<size_t>(y) * width * 3;
-		for (int x = 0; x < width; ++x) {
+		for (int x = 0; x < width; ++x)
+		{
 			uint8_t r = pixels[in_row_start + x * 3 + 0];
 			uint8_t g = pixels[in_row_start + x * 3 + 1];
 			uint8_t b = pixels[in_row_start + x * 3 + 2];
@@ -117,7 +134,8 @@ bool CompressImage::pixels_to_bmp(const std::vector<uint8_t>& pixels,
 			row_buffer[x * 3 + 2] = r; // Red
 		}
 		// Zero-fill padding
-		for (size_t p = 0; p < pad_bytes; ++p) {
+		for (size_t p = 0; p < pad_bytes; ++p)
+		{
 			row_buffer[width * 3 + p] = 0;
 		}
 		out.write(reinterpret_cast<const char*>(row_buffer.data()), row_stride);
@@ -127,10 +145,10 @@ bool CompressImage::pixels_to_bmp(const std::vector<uint8_t>& pixels,
 }
 
 bool CompressImage::tokens_to_bmp(const std::vector<uint32_t>& tokens,
-				  int width,
-				  int height,
-				  const std::filesystem::path& file_path) {
+                                  int width,
+                                  int height,
+                                  const std::filesystem::path& file_path)
+{
 	std::vector<uint8_t> pixels = tokens_to_pixels(tokens);
 	return pixels_to_bmp(pixels, width, height, file_path);
 }
-

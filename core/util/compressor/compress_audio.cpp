@@ -19,14 +19,19 @@
 
 #include "../../include/config.hpp"
 
-std::vector<uint8_t> CompressAudio::tokens_to_pcm(const std::vector<uint32_t>& tokens) {
+std::vector<uint8_t> CompressAudio::tokens_to_pcm(const std::vector<uint32_t>& tokens)
+{
 	std::vector<uint8_t> pcm_bytes;
 	pcm_bytes.reserve(tokens.size());
 
-	for (uint32_t tok_id : tokens) {
-		if (tok_id >= vocab::ACOUSTIC_START_ID && tok_id <= vocab::ACOUSTIC_END_ID) {
+	for (uint32_t tok_id : tokens)
+	{
+		if (tok_id >= vocab::ACOUSTIC_START_ID && tok_id <= vocab::ACOUSTIC_END_ID)
+		{
 			pcm_bytes.push_back(static_cast<uint8_t>(tok_id - vocab::ACOUSTIC_START_ID));
-		} else {
+		}
+		else
+		{
 			pcm_bytes.push_back(0);
 		}
 	}
@@ -34,11 +39,13 @@ std::vector<uint8_t> CompressAudio::tokens_to_pcm(const std::vector<uint32_t>& t
 	return pcm_bytes;
 }
 
-std::vector<uint32_t> CompressAudio::pcm_to_tokens(const std::vector<uint8_t>& pcm_bytes) {
+std::vector<uint32_t> CompressAudio::pcm_to_tokens(const std::vector<uint8_t>& pcm_bytes)
+{
 	std::vector<uint32_t> tokens;
 	tokens.reserve(pcm_bytes.size());
 
-	for (uint8_t b : pcm_bytes) {
+	for (uint8_t b : pcm_bytes)
+	{
 		tokens.push_back(vocab::ACOUSTIC_START_ID + static_cast<uint32_t>(b));
 	}
 
@@ -46,21 +53,25 @@ std::vector<uint32_t> CompressAudio::pcm_to_tokens(const std::vector<uint8_t>& p
 }
 
 bool CompressAudio::pcm_to_wav(const std::vector<uint8_t>& pcm_bytes,
-			       int sample_rate,
-			       int channels,
-			       int bits_per_sample,
-			       const std::filesystem::path& file_path) {
-	if (sample_rate <= 0 || channels <= 0 || bits_per_sample <= 0 || pcm_bytes.empty()) {
+                               int sample_rate,
+                               int channels,
+                               int bits_per_sample,
+                               const std::filesystem::path& file_path)
+{
+	if (sample_rate <= 0 || channels <= 0 || bits_per_sample <= 0 || pcm_bytes.empty())
+	{
 		return false;
 	}
 
-	if (!file_path.parent_path().empty()) {
+	if (!file_path.parent_path().empty())
+	{
 		std::error_code error_code;
 		std::filesystem::create_directories(file_path.parent_path(), error_code);
 	}
 
 	std::ofstream out(file_path, std::ios::binary);
-	if (!out) {
+	if (!out)
+	{
 		return false;
 	}
 
@@ -99,11 +110,11 @@ bool CompressAudio::pcm_to_wav(const std::vector<uint8_t>& pcm_bytes,
 }
 
 bool CompressAudio::tokens_to_wav(const std::vector<uint32_t>& tokens,
-				  int sample_rate,
-				  int channels,
-				  int bits_per_sample,
-				  const std::filesystem::path& file_path) {
+                                  int sample_rate,
+                                  int channels,
+                                  int bits_per_sample,
+                                  const std::filesystem::path& file_path)
+{
 	std::vector<uint8_t> pcm_bytes = tokens_to_pcm(tokens);
 	return pcm_to_wav(pcm_bytes, sample_rate, channels, bits_per_sample, file_path);
 }
-

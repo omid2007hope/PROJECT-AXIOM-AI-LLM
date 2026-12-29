@@ -679,7 +679,7 @@ bool AI::generate(const std::string& prompt,
 
 	const bool use_trained_kv_cache =
 	    (enable_transformer && !layer_weights.empty() &&
-		 layer_weights[0].d_query_weights != nullptr && gpu_embeddings.d_table != nullptr);
+	     layer_weights[0].d_query_weights != nullptr && gpu_embeddings.d_table != nullptr);
 
 	if (use_trained_kv_cache)
 	{

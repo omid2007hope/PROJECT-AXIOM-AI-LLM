@@ -386,7 +386,7 @@ bool AI::ensure_training_embeddings(bool populate_host)
 	const size_t total_elements = vocab_size * embedding_dim;
 	const bool gpu_ready =
 	    (gpu_embeddings.d_table != nullptr && gpu_embeddings.d_table_master != nullptr &&
-		 gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim);
+	     gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim);
 
 	if (!gpu_ready)
 	{

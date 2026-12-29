@@ -18,19 +18,20 @@
 #include <filesystem>
 #include <vector>
 
-class CompressImage {
+class CompressImage
+{
 public:
 	// Encodes RGB pixel byte array into a standards-compliant 24-bit uncompressed BMP file
 	static bool pixels_to_bmp(const std::vector<uint8_t>& pixels,
-				  int width,
-				  int height,
-				  const std::filesystem::path& file_path);
+	                          int width,
+	                          int height,
+	                          const std::filesystem::path& file_path);
 
 	// Decodes discrete visual tokens ([vocab::VISUAL_START_ID..vocab::VISUAL_END_ID]) to RGB pixels and serializes to BMP
 	static bool tokens_to_bmp(const std::vector<uint32_t>& tokens,
-				  int width,
-				  int height,
-				  const std::filesystem::path& file_path);
+	                          int width,
+	                          int height,
+	                          const std::filesystem::path& file_path);
 
 	// Translates discrete visual token IDs ([vocab::VISUAL_START_ID..vocab::VISUAL_END_ID]) back to raw RGB bytes [0..255]
 	static std::vector<uint8_t> tokens_to_pixels(const std::vector<uint32_t>& tokens);
@@ -40,4 +41,3 @@ public:
 };
 
 #endif // include_compress_image
-

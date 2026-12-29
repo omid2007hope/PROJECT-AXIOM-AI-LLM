@@ -18,21 +18,22 @@
 #include <filesystem>
 #include <vector>
 
-class CompressAudio {
+class CompressAudio
+{
 public:
 	// Encodes linear PCM samples into a standards-compliant RIFF/WAVE container
 	static bool pcm_to_wav(const std::vector<uint8_t>& pcm_bytes,
-			       int sample_rate,
-			       int channels,
-			       int bits_per_sample,
-			       const std::filesystem::path& file_path);
+	                       int sample_rate,
+	                       int channels,
+	                       int bits_per_sample,
+	                       const std::filesystem::path& file_path);
 
 	// Decodes discrete acoustic tokens ([vocab::ACOUSTIC_START_ID..vocab::ACOUSTIC_END_ID]) to PCM samples and serializes to WAV
 	static bool tokens_to_wav(const std::vector<uint32_t>& tokens,
-				  int sample_rate,
-				  int channels,
-				  int bits_per_sample,
-				  const std::filesystem::path& file_path);
+	                          int sample_rate,
+	                          int channels,
+	                          int bits_per_sample,
+	                          const std::filesystem::path& file_path);
 
 	// Translates discrete acoustic token IDs ([vocab::ACOUSTIC_START_ID..vocab::ACOUSTIC_END_ID]) back to raw PCM bytes [0..255]
 	static std::vector<uint8_t> tokens_to_pcm(const std::vector<uint32_t>& tokens);
@@ -42,4 +43,3 @@ public:
 };
 
 #endif // include_compress_audio
-

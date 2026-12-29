@@ -21,8 +21,8 @@
 
 #include "config.hpp"
 
-
-enum class FileFormat {
+enum class FileFormat
+{
 	// Text & Document
 	TXT,
 	MD,
@@ -71,17 +71,19 @@ enum class FileFormat {
 	UNKNOWN
 };
 
-enum class ModalityCategory {
+enum class ModalityCategory
+{
 	DOCUMENT, // Pure text, code, PDF, DOCX -> Handled by DecompressDocument
-	IMAGE,	  // Discrete visual pixels -> Handled by DecompressImage
-	VIDEO,	  // Sequential video frames -> Handled by DecompressVideo
-	AUDIO,	  // Linear PCM waveforms -> Handled by DecompressAudio
+	IMAGE,    // Discrete visual pixels -> Handled by DecompressImage
+	VIDEO,    // Sequential video frames -> Handled by DecompressVideo
+	AUDIO,    // Linear PCM waveforms -> Handled by DecompressAudio
 	THREE_D,  // 3D coordinates & meshes
 	ARCHIVE,  // Container archives
 	UNKNOWN
 };
 
-struct IdentifiedFile {
+struct IdentifiedFile
+{
 	std::filesystem::path path {};
 	std::string filename {};
 	std::string extension {};
@@ -91,14 +93,15 @@ struct IdentifiedFile {
 	bool is_valid = false;
 };
 
-class Identifier {
+class Identifier
+{
 public:
 	// Identify a single file path given by the user
 	static IdentifiedFile identify(const std::filesystem::path& filepath);
 
 	// Identify all files under a directory (e.g., asset_sample/)
 	static std::vector<IdentifiedFile> identify_directory(
-		const std::filesystem::path& directory_path, bool recursive = true);
+	    const std::filesystem::path& directory_path, bool recursive = true);
 
 	// Classification and string conversions
 	static ModalityCategory get_modality(FileFormat format);
@@ -112,8 +115,8 @@ public:
 
 private:
 	static FileFormat detect_magic_bytes(const uint8_t* header,
-					     size_t length,
-					     const std::string& extension);
+	                                     size_t length,
+	                                     const std::string& extension);
 	static FileFormat detect_by_extension(const std::string& extension);
 	static std::string to_lower(std::string str);
 };

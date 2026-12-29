@@ -556,16 +556,16 @@ static BulkModality classify_bulk_modality(const std::filesystem::path& file_pat
 
 	const bool is_text_ext =
 	    (lowercase_ext == ".txt" || lowercase_ext == ".text" || lowercase_ext == ".md" ||
-		 lowercase_ext == ".markdown" || lowercase_ext == ".json" || lowercase_ext == ".csv" ||
-		 lowercase_ext == ".log" || lowercase_ext == ".c" || lowercase_ext == ".cpp" ||
-		 lowercase_ext == ".h" || lowercase_ext == ".hpp" || lowercase_ext == ".cu" ||
-		 lowercase_ext == ".cuh" || lowercase_ext == ".py" || lowercase_ext == ".html" ||
-		 lowercase_ext == ".htm" || lowercase_ext == ".xml" || lowercase_ext == ".yaml" ||
-		 lowercase_ext == ".yml" || lowercase_ext == ".ini" || lowercase_ext == ".cfg" ||
-		 lowercase_ext == ".conf" || lowercase_ext == ".sql" || lowercase_ext == ".rs" ||
-		 lowercase_ext == ".go" || lowercase_ext == ".java" || lowercase_ext == ".ts" ||
-		 lowercase_ext == ".js" || lowercase_ext == ".sh" || lowercase_ext == ".bat" ||
-		 lowercase_ext == ".ps1");
+	     lowercase_ext == ".markdown" || lowercase_ext == ".json" || lowercase_ext == ".csv" ||
+	     lowercase_ext == ".log" || lowercase_ext == ".c" || lowercase_ext == ".cpp" ||
+	     lowercase_ext == ".h" || lowercase_ext == ".hpp" || lowercase_ext == ".cu" ||
+	     lowercase_ext == ".cuh" || lowercase_ext == ".py" || lowercase_ext == ".html" ||
+	     lowercase_ext == ".htm" || lowercase_ext == ".xml" || lowercase_ext == ".yaml" ||
+	     lowercase_ext == ".yml" || lowercase_ext == ".ini" || lowercase_ext == ".cfg" ||
+	     lowercase_ext == ".conf" || lowercase_ext == ".sql" || lowercase_ext == ".rs" ||
+	     lowercase_ext == ".go" || lowercase_ext == ".java" || lowercase_ext == ".ts" ||
+	     lowercase_ext == ".js" || lowercase_ext == ".sh" || lowercase_ext == ".bat" ||
+	     lowercase_ext == ".ps1");
 
 	if (id_file.modality == ModalityCategory::DOCUMENT || is_text_ext || lowercase_ext == ".pdf" ||
 	    lowercase_ext == ".docx")
@@ -729,10 +729,10 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 		{
 			const size_t words_added =
 			    AxiomTokenizer::build_vocabulary(input,
-				                                 word_counts,
-				                                 min_frequency,
-				                                 config::default_token_budget,
-				                                 preserve_vocabulary);
+			                                     word_counts,
+			                                     min_frequency,
+			                                     config::default_token_budget,
+			                                     preserve_vocabulary);
 			if (input.byte_pair_enabled && (developer_mode || words_added > 0))
 			{
 				std::cout << "  [+] AxiomTokenizer (ICU NFKC, min count >= "
@@ -904,7 +904,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 						    input,
 						    (it != input.main_dictionary.end() && it->second <= vocab::TEXT_MAX_ID)
 						        ? it->second
-								: vocab::UNK);
+						        : vocab::UNK);
 					}
 				}
 			}
@@ -1102,10 +1102,9 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 	if (has_validation_corpus)
 	{
 		const size_t min_val_tokens = context_window + 1;
-		const size_t val_budget =
-		    std::max(min_val_tokens,
-		             std::min<size_t>(total_tokens / config::validation_split_divisor,
-		                              pool_capacity));
+		const size_t val_budget = std::max(
+		    min_val_tokens,
+		    std::min<size_t>(total_tokens / config::validation_split_divisor, pool_capacity));
 		if (total_tokens > val_budget + min_val_tokens)
 		{
 			const size_t max_blocks = total_tokens / (min_val_tokens * 2);

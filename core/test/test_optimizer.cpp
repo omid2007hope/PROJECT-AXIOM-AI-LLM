@@ -22,28 +22,37 @@
 static int s_pass = 0, s_fail = 0;
 
 template <typename A, typename B>
-static void check_eq(A actual, B expected, const char* label) {
-	if (static_cast<B>(actual) == expected) {
+static void check_eq(A actual, B expected, const char* label)
+{
+	if (static_cast<B>(actual) == expected)
+	{
 		std::cout << "  PASS [" << label << "]: " << actual << "\n";
 		++s_pass;
-	} else {
+	}
+	else
+	{
 		std::cerr << "  FAIL [" << label << "]: got " << actual << ", expected " << expected
-			  << "\n";
+		          << "\n";
 		++s_fail;
 	}
 }
-static void check(bool cond, const char* label) {
-	if (cond) {
+static void check(bool cond, const char* label)
+{
+	if (cond)
+	{
 		std::cout << "  PASS [" << label << "]\n";
 		++s_pass;
-	} else {
+	}
+	else
+	{
 		std::cerr << "  FAIL [" << label << "]\n";
 		++s_fail;
 	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-bool test_optimizer() {
+bool test_optimizer()
+{
 	std::cout << "\n=== Optimizer Test Suite ===\n";
 
 	// Dynamic configuration sourced directly from Config
@@ -55,22 +64,25 @@ bool test_optimizer() {
 	const size_t TARGET_ELEMENTS = 1 * TOKEN_DIM;
 
 	// Expected windows per chunk: floor((RAM_BUFFER - WINDOW_ELEMENTS - TARGET_ELEMENTS) / TOKEN_DIM) + 1
-	const size_t EXPECTED_WINDOWS = (RAM_BUFFER - WINDOW_ELEMENTS - TARGET_ELEMENTS) / TOKEN_DIM + 1;
+	const size_t EXPECTED_WINDOWS =
+	    (RAM_BUFFER - WINDOW_ELEMENTS - TARGET_ELEMENTS) / TOKEN_DIM + 1;
 
 	// Generate a self-contained deterministic BF16 fixture decoupled from test_embeddings
 	const std::filesystem::path fixture_path =
-		test_core_dir() / config::database_folder / "test_optimizer_fixture.bin";
+	    test_core_dir() / config::database_folder / "test_optimizer_fixture.bin";
 	std::error_code fixture_ec;
 	std::filesystem::create_directories(fixture_path.parent_path(), fixture_ec);
 	const size_t fixture_elements = 2 * RAM_BUFFER + WINDOW_ELEMENTS;
 	std::vector<std::bfloat16_t> fixture_data(fixture_elements);
-	for (size_t i = 0; i < fixture_elements; ++i) {
+	for (size_t i = 0; i < fixture_elements; ++i)
+	{
 		fixture_data[i] = static_cast<std::bfloat16_t>(static_cast<float>((i % 251) + 1) * 0.01f);
 	}
 	{
 		std::ofstream fixture_out(fixture_path, std::ios::binary | std::ios::trunc);
-		fixture_out.write(reinterpret_cast<const char*>(fixture_data.data()),
-				  static_cast<std::streamsize>(fixture_data.size() * sizeof(std::bfloat16_t)));
+		fixture_out.write(
+		    reinterpret_cast<const char*>(fixture_data.data()),
+		    static_cast<std::streamsize>(fixture_data.size() * sizeof(std::bfloat16_t)));
 	}
 	check(std::filesystem::exists(fixture_path), "Self-contained BF16 optimizer fixture written");
 
@@ -122,28 +134,33 @@ bool test_optimizer() {
 	// ram_buffer_tokens still holds the old chunk.
 	// disk_to_ram must: prepend carry (last WINDOW_ELEMENTS), then fill so total == RAM_BUFFER again.
 	check_eq(portion.ram_buffer_tokens.size(),
-		 RAM_BUFFER,
-		 "buffer still holds data (not cleared by load_context_window)");
+	         RAM_BUFFER,
+	         "buffer still holds data (not cleared by load_context_window)");
 	optimizer.disk_to_ram(portion);
 	check_eq(portion.ram_buffer_tokens.size(),
-		 RAM_BUFFER,
-		 "ram_buffer refilled to RAM_BUFFER on 2nd call");
+	         RAM_BUFFER,
+	         "ram_buffer refilled to RAM_BUFFER on 2nd call");
 	check(portion.buffer_in_use.load() == false, "buffer lock released 2nd load");
 
 	// ── [5] Carry-forward correctness ────────────────────────────────────────
 	std::cout << "\n[5] Carry-forward exact verification\n";
-	check(portion.ram_buffer_tokens.size() == RAM_BUFFER, "carry prepended + disk fill = RAM_BUFFER");
+	check(portion.ram_buffer_tokens.size() == RAM_BUFFER,
+	      "carry prepended + disk fill = RAM_BUFFER");
 	bool carry_exact = true;
-	for (size_t i = 0; i < WINDOW_ELEMENTS; ++i) {
-		if (portion.ram_buffer_tokens[i] != fixture_data[RAM_BUFFER - WINDOW_ELEMENTS + i]) {
+	for (size_t i = 0; i < WINDOW_ELEMENTS; ++i)
+	{
+		if (portion.ram_buffer_tokens[i] != fixture_data[RAM_BUFFER - WINDOW_ELEMENTS + i])
+		{
 			carry_exact = false;
 			break;
 		}
 	}
 	check(carry_exact, "carry-forward region matches previous chunk tail bit-for-bit");
 	bool refill_exact = true;
-	for (size_t i = 0; i < RAM_BUFFER - WINDOW_ELEMENTS; ++i) {
-		if (portion.ram_buffer_tokens[WINDOW_ELEMENTS + i] != fixture_data[RAM_BUFFER + i]) {
+	for (size_t i = 0; i < RAM_BUFFER - WINDOW_ELEMENTS; ++i)
+	{
+		if (portion.ram_buffer_tokens[WINDOW_ELEMENTS + i] != fixture_data[RAM_BUFFER + i])
+		{
 			refill_exact = false;
 			break;
 		}
@@ -158,8 +175,8 @@ bool test_optimizer() {
 		Optimizer opt2(fixture_path, c.learning_rate);
 		opt2.disk_to_ram(locked); // must be a no-op
 		check_eq(locked.ram_buffer_tokens.size(),
-			 size_t {0},
-			 "disk_to_ram skipped when buffer_in_use=true");
+		         size_t {0},
+		         "disk_to_ram skipped when buffer_in_use=true");
 	}
 	{
 		Portion locked(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
@@ -167,20 +184,21 @@ bool test_optimizer() {
 		Optimizer opt3(fixture_path, c.learning_rate);
 		opt3.disk_to_ram(locked); // must be a no-op
 		check_eq(locked.ram_buffer_tokens.size(),
-			 size_t {0},
-			 "disk_to_ram skipped when context_in_use=true");
+		         size_t {0},
+		         "disk_to_ram skipped when context_in_use=true");
 	}
 
 	// ── [7] Full 3-cycle training loop ───────────────────────────────────────
 	std::cout << "\n[7] Full training cycle — 3 consecutive cycles\n";
-	for (int cycle = 0; cycle < 3; ++cycle) {
+	for (int cycle = 0; cycle < 3; ++cycle)
+	{
 		optimizer.disk_to_ram(portion);
 		size_t buffer_size = portion.ram_buffer_tokens.size();
 		optimizer.load_context_window(portion);
 
 		std::cout << "  cycle " << cycle + 1 << ": ram=" << buffer_size
-			  << " → ctx_elems=" << portion.all_elements
-			  << " tgt_elems=" << portion.target_elements << "\n";
+		          << " → ctx_elems=" << portion.all_elements
+		          << " tgt_elems=" << portion.target_elements << "\n";
 
 		check(portion.context_window_tokens[0] != nullptr, "ctx filled");
 		check(portion.target_tokens[0] != nullptr, "tgt filled");
@@ -235,12 +253,13 @@ bool test_optimizer() {
 	std::cout << "\n[9] Token-ID Ocean -> Pool -> Glass Streaming Cycle\n";
 	{
 		const std::filesystem::path ocean_path =
-			test_core_dir() / config::database_folder / "test_token_ocean.bin";
+		    test_core_dir() / config::database_folder / "test_token_ocean.bin";
 		constexpr size_t stream_window = 256;
 		constexpr size_t ocean_tokens = 1500;
 		constexpr size_t pool_tokens = 600;
 		std::vector<uint32_t> source_tokens(ocean_tokens);
-		for (size_t i = 0; i < ocean_tokens; ++i) {
+		for (size_t i = 0; i < ocean_tokens; ++i)
+		{
 			source_tokens[i] = static_cast<uint32_t>(1000 + i);
 		}
 
@@ -249,8 +268,8 @@ bool test_optimizer() {
 		      "save_token_ocean() writes uint32_t ocean to disk");
 		std::error_code size_error;
 		check_eq(std::filesystem::file_size(ocean_path, size_error),
-			 static_cast<uintmax_t>(ocean_tokens * sizeof(uint32_t)),
-			 "token ocean file size is exactly 4 bytes per token");
+		         static_cast<uintmax_t>(ocean_tokens * sizeof(uint32_t)),
+		         "token ocean file size is exactly 4 bytes per token");
 
 		Portion token_portion(pool_tokens, TOKEN_DIM, stream_window);
 		check(token_portion.allocate_pinned(), "token portion pinned allocation succeeded");
@@ -261,20 +280,24 @@ bool test_optimizer() {
 
 		// Pool 1: tokens [1000 .. 1599]
 		token_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), pool_tokens,
-			 "Pool 1 filled to pool_tokens (600)");
-		check_eq(token_portion.ram_buffer_token_ids.front(), uint32_t {1000},
-			 "Pool 1 begins at ocean token 0");
+		check_eq(token_portion.ram_buffer_token_ids.size(),
+		         pool_tokens,
+		         "Pool 1 filled to pool_tokens (600)");
+		check_eq(token_portion.ram_buffer_token_ids.front(),
+		         uint32_t {1000},
+		         "Pool 1 begins at ocean token 0");
 
 		// Drain every Glass from Pool 1 and verify contiguous context -> target alignment
 		size_t pool1_glasses = 0;
 		bool alignment_valid = true;
-		while (token_opt.load_context_window(token_portion)) {
+		while (token_opt.load_context_window(token_portion))
+		{
 			++pool1_glasses;
 			const uint32_t* ctx = token_portion.context_token_ids[token_portion.buffer_index];
-			const uint32_t target_id =
-				*reinterpret_cast<const uint32_t*>(token_portion.target_tokens[token_portion.buffer_index]);
-			if (!token_portion.has_token_ids || ctx[stream_window - 1] + 1U != target_id) {
+			const uint32_t target_id = *reinterpret_cast<const uint32_t*>(
+			    token_portion.target_tokens[token_portion.buffer_index]);
+			if (!token_portion.has_token_ids || ctx[stream_window - 1] + 1U != target_id)
+			{
 				alignment_valid = false;
 			}
 		}
@@ -284,63 +307,77 @@ bool test_optimizer() {
 
 		// Pool 2: 256 seam carry [1344..1599] + 344 new [1600..1943]
 		token_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), pool_tokens,
-			 "Pool 2 filled to pool_tokens with seam carry");
-		check_eq(token_portion.ram_buffer_token_ids[0], uint32_t {1344},
-			 "Pool 2 starts with 256-token seam carry");
-		check_eq(token_portion.ram_buffer_token_ids[stream_window], uint32_t {1600},
-			 "Pool 2 continues seamlessly at token 600");
+		check_eq(token_portion.ram_buffer_token_ids.size(),
+		         pool_tokens,
+		         "Pool 2 filled to pool_tokens with seam carry");
+		check_eq(token_portion.ram_buffer_token_ids[0],
+		         uint32_t {1344},
+		         "Pool 2 starts with 256-token seam carry");
+		check_eq(token_portion.ram_buffer_token_ids[stream_window],
+		         uint32_t {1600},
+		         "Pool 2 continues seamlessly at token 600");
 
 		// Pool 3: 256 seam [1688..1943] + 344 new [1944..2287]
 		token_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), pool_tokens,
-			 "Pool 3 filled to pool_tokens");
+		check_eq(
+		    token_portion.ram_buffer_token_ids.size(), pool_tokens, "Pool 3 filled to pool_tokens");
 
 		// Pool 4 (Ocean tail): 256 seam [2032..2287] + 212 remaining [2288..2499] = 468
 		token_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), size_t {468},
-			 "Pool 4 holds ocean tail with seam carry (468 tokens)");
-		check_eq(token_portion.ram_buffer_token_ids.back(), uint32_t {2499},
-			 "Pool 4 ends on final ocean token");
+		check_eq(token_portion.ram_buffer_token_ids.size(),
+		         size_t {468},
+		         "Pool 4 holds ocean tail with seam carry (468 tokens)");
+		check_eq(token_portion.ram_buffer_token_ids.back(),
+		         uint32_t {2499},
+		         "Pool 4 ends on final ocean token");
 		check(token_portion.pool_at_epoch_end, "Pool 4 flagged pool_at_epoch_end == true");
 		size_t pool4_glasses = 0;
 		bool tail_token_covered = false;
-		while (token_opt.load_context_window(token_portion)) {
+		while (token_opt.load_context_window(token_portion))
+		{
 			++pool4_glasses;
-			const uint32_t target_id =
-				*reinterpret_cast<const uint32_t*>(token_portion.target_tokens[token_portion.buffer_index]);
-			if (target_id == uint32_t {2499}) {
+			const uint32_t target_id = *reinterpret_cast<const uint32_t*>(
+			    token_portion.target_tokens[token_portion.buffer_index]);
+			if (target_id == uint32_t {2499})
+			{
 				tail_token_covered = true;
 			}
 		}
-		check_eq(pool4_glasses, size_t {2}, "Pool 4 yields 2 glasses including right-aligned EOF window");
+		check_eq(pool4_glasses,
+		         size_t {2},
+		         "Pool 4 yields 2 glasses including right-aligned EOF window");
 		check(tail_token_covered, "Final ocean token (2499) is explicitly covered at epoch EOF");
 
 		// Pool 5 (Epoch 2 wrap-around): clean restart at token 0 without cross-epoch seam
 		token_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), pool_tokens,
-			 "Pool 5 wraps cleanly to Epoch 2 with 600 tokens");
-		check_eq(token_portion.ram_buffer_token_ids.front(), uint32_t {1000},
-			 "Epoch 2 starts cleanly at token 0 (no cross-epoch seam bleed)");
+		check_eq(token_portion.ram_buffer_token_ids.size(),
+		         pool_tokens,
+		         "Pool 5 wraps cleanly to Epoch 2 with 600 tokens");
+		check_eq(token_portion.ram_buffer_token_ids.front(),
+		         uint32_t {1000},
+		         "Epoch 2 starts cleanly at token 0 (no cross-epoch seam bleed)");
 
 		// Async SPSC Prefetch + reset_stream() mid-Ocean rewind check
 		token_opt.start_prefetch(token_portion);
 		check(token_opt.is_prefetch_running(), "Token prefetch worker started");
 		token_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), pool_tokens,
-			 "Async prefetched token Pool 2 consumed cleanly");
-		check_eq(token_portion.ram_buffer_token_ids[0], uint32_t {1344},
-			 "Async prefetched token Pool 2 preserved seam carry");
+		check_eq(token_portion.ram_buffer_token_ids.size(),
+		         pool_tokens,
+		         "Async prefetched token Pool 2 consumed cleanly");
+		check_eq(token_portion.ram_buffer_token_ids[0],
+		         uint32_t {1344},
+		         "Async prefetched token Pool 2 preserved seam carry");
 		token_opt.reset_stream(token_portion, true);
 		check(token_opt.is_prefetch_running(), "reset_stream preserves prefetch state");
-		check_eq(token_portion.ram_buffer_token_ids.front(), uint32_t {1000},
-			 "reset_stream rewinds mid-Ocean stream cleanly to token 0");
+		check_eq(token_portion.ram_buffer_token_ids.front(),
+		         uint32_t {1000},
+		         "reset_stream rewinds mid-Ocean stream cleanly to token 0");
 		token_opt.stop_prefetch();
 		token_opt.close_stream();
 
 		// Tiny ocean (< context_window + 1) repeat without EOF->BOF cursor leak
 		const std::filesystem::path tiny_ocean_path =
-			test_core_dir() / config::database_folder / "test_tiny_ocean.bin";
+		    test_core_dir() / config::database_folder / "test_tiny_ocean.bin";
 		const std::vector<uint32_t> tiny_tokens = {11, 12, 13, 14, 15};
 		check(ocean_parser.save_token_ocean(tiny_ocean_path, tiny_tokens),
 		      "save_token_ocean() writes tiny (<257 token) ocean");
@@ -351,34 +388,40 @@ bool test_optimizer() {
 		      "Tiny ocean expanded to >= 1 full context window");
 		check(token_portion.pool_at_epoch_end, "Tiny ocean flagged pool_at_epoch_end == true");
 		bool has_eos_sep = false;
-		for (size_t i = 5; i < token_portion.ram_buffer_token_ids.size(); ++i) {
-			if (token_portion.ram_buffer_token_ids[i] == vocab::EOS) {
+		for (size_t i = 5; i < token_portion.ram_buffer_token_ids.size(); ++i)
+		{
+			if (token_portion.ram_buffer_token_ids[i] == vocab::EOS)
+			{
 				has_eos_sep = true;
 				break;
 			}
 		}
 		check(has_eos_sep, "Tiny ocean repeat inserts EOS delimiters between wraps");
 		tiny_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.front(), uint32_t {11},
-			 "Tiny ocean Epoch 2 restarts cleanly at token 0");
+		check_eq(token_portion.ram_buffer_token_ids.front(),
+		         uint32_t {11},
+		         "Tiny ocean Epoch 2 restarts cleanly at token 0");
 		tiny_opt.close_stream();
 		std::filesystem::remove(tiny_ocean_path, size_error);
 
 		// Exact chunk-size multiple Ocean wrap-around check
 		const std::vector<uint32_t> exact_tokens(source_tokens.begin(),
-							 source_tokens.begin() + pool_tokens);
+		                                         source_tokens.begin() + pool_tokens);
 		check(ocean_parser.save_token_ocean(ocean_path, exact_tokens),
 		      "save_token_ocean() writes exact-multiple ocean (600 tokens)");
 		Optimizer exact_opt(ocean_path, c.learning_rate);
 		exact_opt.set_token_mode(true);
 		exact_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), pool_tokens,
-			 "Exact-multiple ocean Pool 1 has 600 tokens");
+		check_eq(token_portion.ram_buffer_token_ids.size(),
+		         pool_tokens,
+		         "Exact-multiple ocean Pool 1 has 600 tokens");
 		exact_opt.disk_to_ram(token_portion);
-		check_eq(token_portion.ram_buffer_token_ids.size(), pool_tokens,
-			 "Exact-multiple ocean Pool 2 wraps cleanly to 600 tokens");
-		check_eq(token_portion.ram_buffer_token_ids.front(), uint32_t {1000},
-			 "Exact-multiple ocean Epoch 2 restarts at token 0");
+		check_eq(token_portion.ram_buffer_token_ids.size(),
+		         pool_tokens,
+		         "Exact-multiple ocean Pool 2 wraps cleanly to 600 tokens");
+		check_eq(token_portion.ram_buffer_token_ids.front(),
+		         uint32_t {1000},
+		         "Exact-multiple ocean Epoch 2 restarts at token 0");
 		exact_opt.close_stream();
 
 		token_portion.free_pinned();
@@ -388,7 +431,7 @@ bool test_optimizer() {
 	}
 
 	std::cout << "\n=== Optimizer Test Suite: " << s_pass << " passed, " << s_fail
-		  << " failed ===\n";
+	          << " failed ===\n";
 	int fails = s_fail;
 	s_pass = s_fail = 0;
 	return fails == 0;

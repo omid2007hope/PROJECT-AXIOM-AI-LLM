@@ -19,58 +19,52 @@
 #include <cuda_runtime.h>
 #endif
 #include <cstdint>
+
 #include "../util/gpu_types.cuh"
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-// Forward in-place BF16 RoPE with explicit per-token positions d_pos (nullable -> 0..num_tokens-1).
-CUDA_API void launch_rope_inplace_bf16(
-	void* d_q,
-	void* d_k,
-	const int32_t* d_pos,
-	int num_tokens,
-	int num_q_heads,
-	int num_kv_heads,
-	int head_dim,
-	float rope_theta,
-	void* stream
-);
+	// Forward in-place BF16 RoPE with explicit per-token positions d_pos (nullable -> 0..num_tokens-1).
+	CUDA_API void launch_rope_inplace_bf16(void* d_q,
+	                                       void* d_k,
+	                                       const int32_t* d_pos,
+	                                       int num_tokens,
+	                                       int num_q_heads,
+	                                       int num_kv_heads,
+	                                       int head_dim,
+	                                       float rope_theta,
+	                                       void* stream);
 
-// Forward in-place BF16 RoPE for 1 token at token_position (caller: forward_pass.cu).
-CUDA_API void rotate_single_position(
-	void* d_q,
-	void* d_k,
-	int token_position,
-	int num_q_heads,
-	int num_kv_heads,
-	int head_dim,
-	float rope_theta,
-	void* stream
-);
+	// Forward in-place BF16 RoPE for 1 token at token_position (caller: forward_pass.cu).
+	CUDA_API void rotate_single_position(void* d_q,
+	                                     void* d_k,
+	                                     int token_position,
+	                                     int num_q_heads,
+	                                     int num_kv_heads,
+	                                     int head_dim,
+	                                     float rope_theta,
+	                                     void* stream);
 
-// Forward in-place BF16 RoPE for positions 0..num_tokens-1 (caller: forward_pass.cu).
-CUDA_API void launch_rope_sequence(
-	void* d_q,
-	void* d_k,
-	int num_tokens,
-	int num_heads,
-	int head_dim,
-	float rope_theta,
-	void* stream
-);
+	// Forward in-place BF16 RoPE for positions 0..num_tokens-1 (caller: forward_pass.cu).
+	CUDA_API void launch_rope_sequence(void* d_q,
+	                                   void* d_k,
+	                                   int num_tokens,
+	                                   int num_heads,
+	                                   int head_dim,
+	                                   float rope_theta,
+	                                   void* stream);
 
-// Inverse in-place FP32 RoPE on Q/K grads for positions 0..num_tokens-1 (caller: backward_pass.cu).
-CUDA_API void launch_rope_backward(
-	void* d_grad_q,
-	void* d_grad_k,
-	int num_tokens,
-	int num_heads,
-	int head_dim,
-	float rope_theta,
-	void* stream
-);
+	// Inverse in-place FP32 RoPE on Q/K grads for positions 0..num_tokens-1 (caller: backward_pass.cu).
+	CUDA_API void launch_rope_backward(void* d_grad_q,
+	                                   void* d_grad_k,
+	                                   int num_tokens,
+	                                   int num_heads,
+	                                   int head_dim,
+	                                   float rope_theta,
+	                                   void* stream);
 
 #ifdef __cplusplus
 }

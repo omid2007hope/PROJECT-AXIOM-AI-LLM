@@ -16,12 +16,14 @@
 
 #include <cstddef>
 
-struct Grid {
+struct Grid
+{
 	int thread;
 	int block;
 	int index;
 
-	inline Grid(size_t output_dim) : thread(256), index(0) {
+	inline Grid(size_t output_dim) : thread(256), index(0)
+	{
 		block = static_cast<int>((output_dim + thread - 1) / thread);
 	}
 };

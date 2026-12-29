@@ -24,44 +24,50 @@
 // ─── Minimal assertion helper ────────────────────────────────────────────────
 static int s_pass = 0, s_fail = 0;
 
-static void check(bool cond, const char* label) {
-	if (cond) {
+static void check(bool cond, const char* label)
+{
+	if (cond)
+	{
 		std::cout << "  PASS [" << label << "]\n";
 		++s_pass;
-	} else {
+	}
+	else
+	{
 		std::cerr << "  FAIL [" << label << "]\n";
 		++s_fail;
 	}
 }
 
 template <typename A, typename B>
-static void check_eq(A actual, B expected, const char* label) {
-	if (static_cast<B>(actual) == expected) {
+static void check_eq(A actual, B expected, const char* label)
+{
+	if (static_cast<B>(actual) == expected)
+	{
 		std::cout << "  PASS [" << label << "]: " << actual << "\n";
 		++s_pass;
-	} else {
+	}
+	else
+	{
 		std::cerr << "  FAIL [" << label << "]: got " << actual << ", expected " << expected
-			  << "\n";
+		          << "\n";
 		++s_fail;
 	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-bool test_embeddings() {
+bool test_embeddings()
+{
 	std::cout << "\n=== Embedding Test Suite ===\n";
 
 	Input input;
 	Test test = make_test_data();
 	Parser parser(true, test_embedded_path(), test_asset_dirs());
 
-
-
 	// ── [1] Tokenization produces non-zero output ────────────────────────────
 	std::cout << "\n[1] Tokenization\n";
 	std::vector<uint32_t> tokens = parser.tokenization(input, test);
 	check(tokens.size() > 0, "tokenized_data non-empty");
-	check_eq(
-		tokens.size(), input.tokenized_data.size(), "return value == input.tokenized_data");
+	check_eq(tokens.size(), input.tokenized_data.size(), "return value == input.tokenized_data");
 
 	// Main dictionary: text words and numbers unified
 	check(input.main_dictionary.size() > 0, "main_dictionary populated");
@@ -71,12 +77,14 @@ bool test_embeddings() {
 	for (auto& [k, v] : input.image_dictionary)
 		max_image = std::max(max_image, v);
 	uint32_t min_video = UINT32_MAX, max_video = 0;
-	for (auto& [k, v] : input.video_dictionary) {
+	for (auto& [k, v] : input.video_dictionary)
+	{
 		min_video = std::min(min_video, v);
 		max_video = std::max(max_video, v);
 	}
 	uint32_t min_voice = UINT32_MAX, max_voice = 0;
-	for (auto& [k, v] : input.voice_dictionary) {
+	for (auto& [k, v] : input.voice_dictionary)
+	{
 		min_voice = std::min(min_voice, v);
 		max_voice = std::max(max_voice, v);
 	}
@@ -92,44 +100,50 @@ bool test_embeddings() {
 	std::vector<std::bfloat16_t> emb = parser.embedding(input, test);
 	size_t expected_size = input.tokenized_data.size() * config::token_dim;
 	const bool in_ram = !emb.empty();
-	if (in_ram) {
+	if (in_ram)
+	{
 		check_eq(emb.size(), expected_size, "embedded.size == tokens * token_dim");
 		check_eq(input.embedded_data.size(), expected_size, "input.embedded_data synced");
-	} else {
-		check_eq(input.embedded_data.size(), size_t {0}, "streamed large embedding dataset without OOM");
+	}
+	else
+	{
+		check_eq(
+		    input.embedded_data.size(), size_t {0}, "streamed large embedding dataset without OOM");
 	}
 
 	std::cout << "\n=== Embedded Data Test Result ===\n";
 	std::vector<std::bfloat16_t> preview_emb;
-	if (in_ram) {
+	if (in_ram)
+	{
 		size_t n = std::min<size_t>(emb.size(), 1000);
 		preview_emb.assign(emb.begin(), emb.begin() + static_cast<std::ptrdiff_t>(n));
-	} else {
+	}
+	else
+	{
 		std::ifstream disk_in(test_embedded_path(), std::ios::binary);
-		if (disk_in.is_open()) {
+		if (disk_in.is_open())
+		{
 			size_t n = std::min<size_t>(expected_size, 1000);
 			preview_emb.resize(n);
 			disk_in.read(reinterpret_cast<char*>(preview_emb.data()),
-				     static_cast<std::streamsize>(n * sizeof(std::bfloat16_t)));
-			size_t read_elems =
-				static_cast<size_t>(disk_in.gcount()) / sizeof(std::bfloat16_t);
+			             static_cast<std::streamsize>(n * sizeof(std::bfloat16_t)));
+			size_t read_elems = static_cast<size_t>(disk_in.gcount()) / sizeof(std::bfloat16_t);
 			preview_emb.resize(read_elems);
 		}
 	}
-	std::cout << "Successfully generated "
-		  << (in_ram ? input.embedded_data.size() : expected_size) << " elements!"
-		  << (in_ram ? "\n" : " (streamed to disk)\n");
+	std::cout << "Successfully generated " << (in_ram ? input.embedded_data.size() : expected_size)
+	          << " elements!" << (in_ram ? "\n" : " (streamed to disk)\n");
 	std::cout << "First " << preview_emb.size() << ": ";
-	for (size_t i = 0; i < preview_emb.size(); ++i) {
+	for (size_t i = 0; i < preview_emb.size(); ++i)
+	{
 		std::cout << preview_emb[i] << " ";
 	}
 	std::cout << "\n";
 
 	// ── [3] Embedding table has one entry per unique token ───────────────────
 	std::cout << "\n[3] Embedding table\n";
-	size_t unique_tokens = input.main_dictionary.size() +
-			       input.image_dictionary.size() + input.video_dictionary.size() +
-			       input.voice_dictionary.size();
+	size_t unique_tokens = input.main_dictionary.size() + input.image_dictionary.size() +
+	                       input.video_dictionary.size() + input.voice_dictionary.size();
 	// embedding_table must be <= unique_tokens (only seen tokens get an entry)
 	check(input.embedding_table.size() <= unique_tokens,
 	      "embedding_table entries <= unique token count");
@@ -137,8 +151,10 @@ bool test_embeddings() {
 
 	// Each entry must have exactly token_dim values
 	bool all_dim_correct = true;
-	for (auto& [id, vec] : input.embedding_table) {
-		if (vec.size() != config::token_dim) {
+	for (auto& [id, vec] : input.embedding_table)
+	{
+		if (vec.size() != config::token_dim)
+		{
 			all_dim_correct = false;
 			break;
 		}
@@ -150,24 +166,34 @@ bool test_embeddings() {
 	const double init_bound = 1.0 / std::sqrt(static_cast<double>(config::token_dim));
 	const double bf16_limit = init_bound + 0.002;
 	bool all_bounded = true, any_nonzero = false;
-	if (in_ram) {
-		for (auto v : emb) {
+	if (in_ram)
+	{
+		for (auto v : emb)
+		{
 			double d = static_cast<double>(v);
-			if (!std::isfinite(d) || d < -bf16_limit || d > bf16_limit) {
+			if (!std::isfinite(d) || d < -bf16_limit || d > bf16_limit)
+			{
 				all_bounded = false;
 			}
-			if (d != 0.0) {
+			if (d != 0.0)
+			{
 				any_nonzero = true;
 			}
 		}
-	} else {
-		for (const auto& [id, vec] : input.embedding_table) {
-			for (auto v : vec) {
+	}
+	else
+	{
+		for (const auto& [id, vec] : input.embedding_table)
+		{
+			for (auto v : vec)
+			{
 				double d = static_cast<double>(v);
-				if (!std::isfinite(d) || d < -bf16_limit || d > bf16_limit) {
+				if (!std::isfinite(d) || d < -bf16_limit || d > bf16_limit)
+				{
 					all_bounded = false;
 				}
-				if (d != 0.0) {
+				if (d != 0.0)
+				{
 					any_nonzero = true;
 				}
 			}
@@ -184,20 +210,21 @@ bool test_embeddings() {
 	std::cout << "\n[6] Disk output\n";
 	std::filesystem::path bin = test_embedded_path();
 	check(std::filesystem::exists(bin), "database/embedded_data.bin exists");
-	if (std::filesystem::exists(bin)) {
+	if (std::filesystem::exists(bin))
+	{
 		size_t file_bytes = std::filesystem::file_size(bin);
 		size_t expected_bytes = expected_size * sizeof(std::bfloat16_t);
-		check_eq(file_bytes,
-			 expected_bytes,
-			 "file size == embedded.size * sizeof(bfloat16_t)");
+		check_eq(file_bytes, expected_bytes, "file size == embedded.size * sizeof(bfloat16_t)");
 	}
 
 	// ── [7] Re-run embedding is idempotent (small in-RAM slice; avoids multi-GB rewrite)
 	std::cout << "\n[7] Idempotency\n";
 	std::filesystem::path temp_bin = test_core_dir() / "test_temp_idempotent.bin";
-	auto make_small = []() {
+	auto make_small = []()
+	{
 		Test small_test;
-		small_test.test_input = {"The", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog"};
+		small_test.test_input = {
+		    "The", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog"};
 		return small_test;
 	};
 	Input input_a, input_b;
@@ -216,24 +243,28 @@ bool test_embeddings() {
 	check(!emb_a.empty() && emb_a.size() == emb_b.size(),
 	      "second run produces same non-empty embedding size");
 	bool same_values = !emb_a.empty() && (emb_a.size() == emb_b.size()) &&
-			   (input_a.embedding_table.size() == input_b.embedding_table.size());
-	for (size_t i = 0; i < emb_a.size() && same_values; ++i) {
-		if (emb_a[i] != emb_b[i]) {
+	                   (input_a.embedding_table.size() == input_b.embedding_table.size());
+	for (size_t i = 0; i < emb_a.size() && same_values; ++i)
+	{
+		if (emb_a[i] != emb_b[i])
+		{
 			same_values = false;
 		}
 	}
-	for (const auto& [id, vec] : input_a.embedding_table) {
+	for (const auto& [id, vec] : input_a.embedding_table)
+	{
 		if (!same_values)
 			break;
 		auto it = input_b.embedding_table.find(id);
-		if (it == input_b.embedding_table.end() || it->second != vec) {
+		if (it == input_b.embedding_table.end() || it->second != vec)
+		{
 			same_values = false;
 		}
 	}
 	check(same_values, "deterministic: same embedding values on re-run");
 
 	std::cout << "\n=== Embedding Test Suite: " << s_pass << " passed, " << s_fail
-		  << " failed ===\n";
+	          << " failed ===\n";
 	int fails = s_fail;
 	s_pass = s_fail = 0; // reset for next suite
 	return fails == 0;

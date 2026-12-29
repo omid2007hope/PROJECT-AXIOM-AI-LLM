@@ -21,27 +21,24 @@
 #include "../util/gpu_types.cuh"
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-// Per-row BF16 RMSNorm: d_out = d_in * rsqrt(mean(x^2) + eps) * d_weight.
-CUDA_API void launch_rmsnorm_bf16(
-	const void* d_in,
-	const void* d_weight,
-	void* d_out,
-	int num_tokens,
-	int hidden_dim,
-	float eps,
-	void* stream
-);
+	// Per-row BF16 RMSNorm: d_out = d_in * rsqrt(mean(x^2) + eps) * d_weight.
+	CUDA_API void launch_rmsnorm_bf16(const void* d_in,
+	                                  const void* d_weight,
+	                                  void* d_out,
+	                                  int num_tokens,
+	                                  int hidden_dim,
+	                                  float eps,
+	                                  void* stream);
 
-// In-place BF16 residual add: d_residual_stream[i] += d_proj_tmp[i].
-CUDA_API void launch_residual_add_bf16(
-	void* d_residual_stream,
-	const void* d_proj_tmp,
-	int hidden_dim,
-	void* stream
-);
+	// In-place BF16 residual add: d_residual_stream[i] += d_proj_tmp[i].
+	CUDA_API void launch_residual_add_bf16(void* d_residual_stream,
+	                                       const void* d_proj_tmp,
+	                                       int hidden_dim,
+	                                       void* stream);
 
 #ifdef __cplusplus
 }

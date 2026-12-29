@@ -24,49 +24,50 @@
 #include "../util/gpu_types.cuh"
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-// Run Top-2 router + dispatch experts into expert_output (callers: forward_pass.cu, test_ai.cpp).
-CUDA_API bool compute_mixture_experts(const void* normalized_input,
-				      void* expert_output,
-				      const GpuWeights* gpu_weights,
-				      GpuActivations* gpu_activations,
-				      size_t sequence_length,
-				      size_t embedding_dim,
-				      size_t feedforward_network_dimension,
-				      void* stream);
+	// Run Top-2 router + dispatch experts into expert_output (callers: forward_pass.cu, test_ai.cpp).
+	CUDA_API bool compute_mixture_experts(const void* normalized_input,
+	                                      void* expert_output,
+	                                      const GpuWeights* gpu_weights,
+	                                      GpuActivations* gpu_activations,
+	                                      size_t sequence_length,
+	                                      size_t embedding_dim,
+	                                      size_t feedforward_network_dimension,
+	                                      void* stream);
 
-// Run compute_mixture_experts and add result into hidden_states in-place (caller: ai.cpp).
-CUDA_API bool forward_mixture_experts(void* hidden_states,
-				      const GpuWeights* gpu_weights,
-				      GpuActivations* gpu_activations,
-				      size_t sequence_length,
-				      size_t embedding_dim,
-				      size_t feedforward_network_dimension,
-				      void* stream);
+	// Run compute_mixture_experts and add result into hidden_states in-place (caller: ai.cpp).
+	CUDA_API bool forward_mixture_experts(void* hidden_states,
+	                                      const GpuWeights* gpu_weights,
+	                                      GpuActivations* gpu_activations,
+	                                      size_t sequence_length,
+	                                      size_t embedding_dim,
+	                                      size_t feedforward_network_dimension,
+	                                      void* stream);
 
-// Analytical Top-2 MoE backward into input_gradient and expert/router grad buffers (caller: backward_pass.cu).
-CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
-				       void* input_gradient,
-				       const void* normalized_input,
-				       GpuWeights* gpu_weights,
-				       const GpuActivations* gpu_activations,
-				       size_t sequence_length,
-				       size_t embedding_dim,
-				       size_t feedforward_network_dimension,
-				       float gradient_scale,
-				       void* stream);
+	// Analytical Top-2 MoE backward into input_gradient and expert/router grad buffers (caller: backward_pass.cu).
+	CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
+	                                       void* input_gradient,
+	                                       const void* normalized_input,
+	                                       GpuWeights* gpu_weights,
+	                                       const GpuActivations* gpu_activations,
+	                                       size_t sequence_length,
+	                                       size_t embedding_dim,
+	                                       size_t feedforward_network_dimension,
+	                                       float gradient_scale,
+	                                       void* stream);
 
-// Copy d_expert_histogram [num_experts] from GPU to host (caller: ai.cpp).
-CUDA_API bool download_expert_counts(const GpuActivations* gpu_activations,
-				     int32_t* h_histogram,
-				     size_t num_experts);
+	// Copy d_expert_histogram [num_experts] from GPU to host (caller: ai.cpp).
+	CUDA_API bool download_expert_counts(const GpuActivations* gpu_activations,
+	                                     int32_t* h_histogram,
+	                                     size_t num_experts);
 
-// Zero d_expert_histogram [num_experts] on stream.
-CUDA_API bool reset_expert_histogram(GpuActivations* gpu_activations,
-				     size_t num_experts,
-				     void* stream);
+	// Zero d_expert_histogram [num_experts] on stream.
+	CUDA_API bool reset_expert_histogram(GpuActivations* gpu_activations,
+	                                     size_t num_experts,
+	                                     void* stream);
 
 #ifdef __cplusplus
 }

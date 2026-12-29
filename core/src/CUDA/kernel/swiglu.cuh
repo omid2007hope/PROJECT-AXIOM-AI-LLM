@@ -19,40 +19,30 @@
 #include <cuda_runtime.h>
 #endif
 #include <cstddef>
+
 #include "../util/gpu_types.cuh"
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-// Launch BF16 SwiGLU forward (unchecked): d_out = SiLU(d_gate) * d_up.
-CUDA_API void launch_swiglu_bf16(
-	const void* d_gate,
-	const void* d_up,
-	void* d_out,
-	size_t total_elements,
-	void* stream
-);
+	// Launch BF16 SwiGLU forward (unchecked): d_out = SiLU(d_gate) * d_up.
+	CUDA_API void launch_swiglu_bf16(
+	    const void* d_gate, const void* d_up, void* d_out, size_t total_elements, void* stream);
 
-// Checked BF16 SwiGLU forward: output = SiLU(gate) * up (caller: forward_pass.cu).
-CUDA_API bool swiglu_forward(
-	const void* gate,
-	const void* up,
-	void* output,
-	size_t total_elements,
-	void* stream
-);
+	// Checked BF16 SwiGLU forward: output = SiLU(gate) * up (caller: forward_pass.cu).
+	CUDA_API bool swiglu_forward(
+	    const void* gate, const void* up, void* output, size_t total_elements, void* stream);
 
-// Checked SwiGLU backward: writes FP32 grad_gate, grad_up (caller: backward_pass.cu).
-CUDA_API bool swiglu_backward(
-	const void* grad_output,
-	const void* gate,
-	const void* up,
-	void* grad_gate,
-	void* grad_up,
-	size_t total_elements,
-	void* stream
-);
+	// Checked SwiGLU backward: writes FP32 grad_gate, grad_up (caller: backward_pass.cu).
+	CUDA_API bool swiglu_backward(const void* grad_output,
+	                              const void* gate,
+	                              const void* up,
+	                              void* grad_gate,
+	                              void* grad_up,
+	                              size_t total_elements,
+	                              void* stream);
 
 #ifdef __cplusplus
 }

@@ -22,12 +22,14 @@
 #include "../include/optimizer.hpp"
 #include "../src/CUDA/transfer.cuh"
 
-TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
+TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
+{
 	// Sync the stream to ensure the GPU is done with this buffer before we overwrite it.
 	synchronize_stream(&gpu_portion, portion.buffer_index);
 
 	bool has_data = optimizer.load_context_window(portion);
-	if (!has_data) {
+	if (!has_data)
+	{
 		return TrainStatus::NoData;
 	}
 
@@ -35,13 +37,18 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 	float learning_rate = optimizer.learning_rate;
 
 	if (portion.has_token_ids && portion.context_token_ids[buffer_index] != nullptr &&
-		gpu_embeddings.d_table != nullptr) {
+	    gpu_embeddings.d_table != nullptr)
+	{
 		const size_t sequence_length = std::min<size_t>(portion.context_window_size, 2048);
 
 		// Transfer token IDs across PCIe per context window
-		if (!upload_tokens_to_gpu(portion.context_token_ids[buffer_index], sequence_length,
-								  portion.target_tokens[buffer_index], portion.target_elements,
-								  &gpu_portion, buffer_index)) {
+		if (!upload_tokens_to_gpu(portion.context_token_ids[buffer_index],
+		                          sequence_length,
+		                          portion.target_tokens[buffer_index],
+		                          portion.target_elements,
+		                          &gpu_portion,
+		                          buffer_index))
+		{
 			std::cerr << "[AI Brain] Failed to upload tokens to GPU.\n";
 			return TrainStatus::Failed;
 		}
@@ -49,8 +56,10 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 		gpu_embeddings.active_vocab_size = active_vocab_size;
 		gpu_embeddings.temperature = 1.0f;
 
-		if (enable_transformer) {
-			if (!wait_previous_step(&gpu_portion, buffer_index)) {
+		if (enable_transformer)
+		{
+			if (!wait_previous_step(&gpu_portion, buffer_index))
+			{
 				std::cerr << "[AI Brain] Failed to synchronize previous CUDA step.\n";
 				return TrainStatus::Failed;
 			}
@@ -60,18 +69,25 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 			const size_t heads = layout.head_count;
 			const size_t feedforward_network_dimension = layout.feedforward_dimension;
 
-			bool layers_ready = (layer_weights.size() == layout.layer_count && !layer_weights.empty());
-			for (size_t l = 0; layers_ready && l < layer_weights.size(); ++l) {
+			bool layers_ready =
+			    (layer_weights.size() == layout.layer_count && !layer_weights.empty());
+			for (size_t l = 0; layers_ready && l < layer_weights.size(); ++l)
+			{
 				if (layer_weights[l].d_query_weights == nullptr ||
-					layer_weights[l].transformer_dim != model_dim ||
-					layer_weights[l].transformer_ffn != feedforward_network_dimension) {
+				    layer_weights[l].transformer_dim != model_dim ||
+				    layer_weights[l].transformer_ffn != feedforward_network_dimension)
+				{
 					layers_ready = false;
 				}
 			}
-			if (!layers_ready) {
-				if (!build_transformer_block(model_dim, heads, feedforward_network_dimension,
-											 layout.layer_count,
-											 config::default_transformer_randomizer_seed)) {
+			if (!layers_ready)
+			{
+				if (!build_transformer_block(model_dim,
+				                             heads,
+				                             feedforward_network_dimension,
+				                             layout.layer_count,
+				                             config::default_transformer_randomizer_seed))
+				{
 					std::cerr << "[AI Brain] Failed to build transformer block.\n";
 					return TrainStatus::Failed;
 				}
@@ -81,81 +97,106 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 			const size_t sequence_elements = sequence_length * model_dim;
 
 			const bool resized_context = (gpu_portion.context_elements != input_elements_x_total);
-			for (size_t i = 0; i < gpu_portion.context_ptr; ++i) {
-				if (resized_context || !gpu_portion.d_context_window[i]) {
-					if (gpu_portion.d_context_window[i]) {
+			for (size_t i = 0; i < gpu_portion.context_ptr; ++i)
+			{
+				if (resized_context || !gpu_portion.d_context_window[i])
+				{
+					if (gpu_portion.d_context_window[i])
+					{
 						free_vram(gpu_portion.d_context_window[i], gpu_portion.stream[i]);
 						gpu_portion.d_context_window[i] = nullptr;
 					}
 					gpu_portion.d_context_window[i] = allocate_vram(
-						input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[i]);
+					    input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[i]);
 				}
-				if (resized_context && gpu_portion.d_dx[i]) {
+				if (resized_context && gpu_portion.d_dx[i])
+				{
 					free_vram(gpu_portion.d_dx[i], gpu_portion.stream[i]);
 					gpu_portion.d_dx[i] = nullptr;
 				}
 			}
 			gpu_portion.context_elements = input_elements_x_total;
 
-			if (!gpu_portion.d_dx[buffer_index]) {
+			if (!gpu_portion.d_dx[buffer_index])
+			{
 				gpu_portion.d_dx[buffer_index] =
-					allocate_vram(sequence_elements * sizeof(float), stream);
+				    allocate_vram(sequence_elements * sizeof(float), stream);
 			}
-			if (!gpu_portion.d_context_window[buffer_index] || !gpu_portion.d_dx[buffer_index]) {
+			if (!gpu_portion.d_context_window[buffer_index] || !gpu_portion.d_dx[buffer_index])
+			{
 				std::cerr << "[AI Brain] Failed to allocate sequence buffers in VRAM.\n";
 				return TrainStatus::Failed;
 			}
 
 			// Gather [M = S x D] token embeddings into context buffer
 			launch_gather_embeddings_batched(
-				static_cast<const uint32_t*>(gpu_portion.d_token_ids[buffer_index]),
-				gpu_embeddings.d_table, gpu_portion.d_context_window[buffer_index],
-				static_cast<uint32_t>(sequence_length), static_cast<uint32_t>(model_dim),
-				static_cast<uint32_t>(vocab_size), stream);
+			    static_cast<const uint32_t*>(gpu_portion.d_token_ids[buffer_index]),
+			    gpu_embeddings.d_table,
+			    gpu_portion.d_context_window[buffer_index],
+			    static_cast<uint32_t>(sequence_length),
+			    static_cast<uint32_t>(model_dim),
+			    static_cast<uint32_t>(vocab_size),
+			    stream);
 
 #ifdef AXIOM_DEBUG_PROBES
 			static bool probed_protocol_1 = false;
-			if (!probed_protocol_1) {
+			if (!probed_protocol_1)
+			{
 				probed_protocol_1 = true;
 				std::cout << "\n========================================================"
-						  << "\n  PROTOCOL 1: PIPELINE AUDIT (Step 1)"
-						  << "\n========================================================\n";
+				          << "\n  PROTOCOL 1: PIPELINE AUDIT (Step 1)"
+				          << "\n========================================================\n";
 				const uint32_t* host_tokens = portion.context_token_ids[buffer_index];
 				std::cout << "Context Window (First 8 tokens): ";
-				for (size_t i = 0; i < 8 && i < sequence_length; ++i) {
+				for (size_t i = 0; i < 8 && i < sequence_length; ++i)
+				{
 					std::cout << host_tokens[i] << " ";
 				}
 				std::cout << "\nContext Window (Last 8 tokens):  ";
 				for (size_t i = (sequence_length > 8 ? sequence_length - 8 : 0);
-					 i < sequence_length; ++i) {
+				     i < sequence_length;
+				     ++i)
+				{
 					std::cout << host_tokens[i] << " ";
 				}
 				uint32_t target_tok =
-					*reinterpret_cast<const uint32_t*>(portion.target_tokens[buffer_index]);
+				    *reinterpret_cast<const uint32_t*>(portion.target_tokens[buffer_index]);
 				std::cout << "\nTarget Token Y (Sequence + 1):   " << target_tok << "\n";
 				std::cout << "========================================================\n"
-						  << std::flush;
+				          << std::flush;
 			}
 #endif
 
 			// Sequence-parallel Multi-Layer Transformer Forward Stack (l = 0 .. L-1)
-			for (size_t l = 0; l < layer_weights.size(); ++l) {
+			for (size_t l = 0; l < layer_weights.size(); ++l)
+			{
 				if (!transformer_forward_block(gpu_portion.d_context_window[buffer_index],
-											   &layer_weights[l], &layer_activations[l],
-											   sequence_length, model_dim, heads,
-											   feedforward_network_dimension, stream)) {
+				                               &layer_weights[l],
+				                               &layer_activations[l],
+				                               sequence_length,
+				                               model_dim,
+				                               heads,
+				                               feedforward_network_dimension,
+				                               stream))
+				{
 					std::cerr << "[AI Brain] Transformer forward block failed at layer " << l
-							  << ".\n";
+					          << ".\n";
 					return TrainStatus::Failed;
 				}
 			}
 
 			// Readout forward projection: gather_embeddings and single-token probs skipped in S-token training
-			const bool fwd_ok = forward_pass_with_embeddings(
-				&gpu_portion, &gpu_embeddings, &layer_weights[0], &gpu_activations,
-				input_elements_x_total, target_elements_y_total, buffer_index,
-				false /* gather_embeddings */, false /* compute_output_probs */);
-			if (!fwd_ok) {
+			const bool fwd_ok = forward_pass_with_embeddings(&gpu_portion,
+			                                                 &gpu_embeddings,
+			                                                 &layer_weights[0],
+			                                                 &gpu_activations,
+			                                                 input_elements_x_total,
+			                                                 target_elements_y_total,
+			                                                 buffer_index,
+			                                                 false /* gather_embeddings */,
+			                                                 false /* compute_output_probs */);
+			if (!fwd_ok)
+			{
 				std::cerr << "[AI Brain] Forward pass with embeddings failed.\n";
 				return TrainStatus::Failed;
 			}
@@ -165,48 +206,85 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 			const bool is_first_micro = (accumulation_micro_step == 0);
 			const float grad_scale = 1.0f / static_cast<float>(accum_steps);
 
-			if (!backward_pass_with_embeddings(&gpu_portion, &gpu_embeddings, &layer_weights[0],
-											   &gpu_activations, input_elements_x_total,
-											   target_elements_y_total, learning_rate, buffer_index,
-											   true /* use_adamw */, true /* scatter_embeddings */,
-											   true /* defer_embedding_update */,
-											   !is_first_micro /* accumulate_existing */,
-											   grad_scale)) {
+			if (!backward_pass_with_embeddings(&gpu_portion,
+			                                   &gpu_embeddings,
+			                                   &layer_weights[0],
+			                                   &gpu_activations,
+			                                   input_elements_x_total,
+			                                   target_elements_y_total,
+			                                   learning_rate,
+			                                   buffer_index,
+			                                   true /* use_adamw */,
+			                                   true /* scatter_embeddings */,
+			                                   true /* defer_embedding_update */,
+			                                   !is_first_micro /* accumulate_existing */,
+			                                   grad_scale))
+			{
 				std::cerr << "[AI Brain] Backward pass with embeddings failed.\n";
 				return TrainStatus::Failed;
 			}
 
 			// Sequence-parallel Multi-Layer Transformer Backward Stack (l = L-1 .. 0)
 			// Accumulates per-layer weight gradients for unified global L2 clipping
-			for (size_t idx = layer_weights.size(); idx-- > 0;) {
+			for (size_t idx = layer_weights.size(); idx-- > 0;)
+			{
 				layer_weights[idx].step_count = gpu_weights.step_count;
-				if (!transformer_backward_block(
-						gpu_portion.d_dx[buffer_index], gpu_portion.d_dx[buffer_index],
-						nullptr, &layer_weights[idx], &layer_activations[idx],
-						sequence_length, model_dim, heads, feedforward_network_dimension,
-						learning_rate, stream, false /* advance_step */, &gpu_activations,
-						true /* accumulate_gradients */, is_first_micro /* reset_accumulators */,
-						grad_scale)) {
+				if (!transformer_backward_block(gpu_portion.d_dx[buffer_index],
+				                                gpu_portion.d_dx[buffer_index],
+				                                nullptr,
+				                                &layer_weights[idx],
+				                                &layer_activations[idx],
+				                                sequence_length,
+				                                model_dim,
+				                                heads,
+				                                feedforward_network_dimension,
+				                                learning_rate,
+				                                stream,
+				                                false /* advance_step */,
+				                                &gpu_activations,
+				                                true /* accumulate_gradients */,
+				                                is_first_micro /* reset_accumulators */,
+				                                grad_scale))
+				{
 					std::cerr << "[AI Brain] Transformer backward block failed at layer " << idx
-							  << ".\n";
+					          << ".\n";
 					return TrainStatus::Failed;
 				}
 			}
 
 			// Accumulate post-transformer input gradient onto output-head gradient
-			if (!backward_scatter_embeddings(
-					&gpu_portion, &gpu_embeddings, gpu_portion.d_dx[buffer_index], sequence_length,
-					model_dim, learning_rate, buffer_index, stream, &gpu_activations, &gpu_weights,
-					false /* apply_adamw */, true /* accumulate_only */, grad_scale)) {
+			if (!backward_scatter_embeddings(&gpu_portion,
+			                                 &gpu_embeddings,
+			                                 gpu_portion.d_dx[buffer_index],
+			                                 sequence_length,
+			                                 model_dim,
+			                                 learning_rate,
+			                                 buffer_index,
+			                                 stream,
+			                                 &gpu_activations,
+			                                 &gpu_weights,
+			                                 false /* apply_adamw */,
+			                                 true /* accumulate_only */,
+			                                 grad_scale))
+			{
 				std::cerr << "[AI Brain] Backward scatter embeddings failed.\n";
 				return TrainStatus::Failed;
 			}
 
 			++accumulation_micro_step;
-			if (accumulation_micro_step >= accum_steps) {
-				if (!apply_global_adamw(&gpu_embeddings, layer_weights.data(), layer_weights.size(),
-										&gpu_activations, learning_rate, config::max_gradient_norm,
-										true /* use_adamw */, stream, &gpu_portion, buffer_index)) {
+			if (accumulation_micro_step >= accum_steps)
+			{
+				if (!apply_global_adamw(&gpu_embeddings,
+				                        layer_weights.data(),
+				                        layer_weights.size(),
+				                        &gpu_activations,
+				                        learning_rate,
+				                        config::max_gradient_norm,
+				                        true /* use_adamw */,
+				                        stream,
+				                        &gpu_portion,
+				                        buffer_index))
+				{
 					std::cerr << "[AI Brain] Global clipped AdamW step failed.\n";
 					return TrainStatus::Failed;
 				}
@@ -214,41 +292,71 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 				accumulation_micro_step = 0;
 				++pending_optimizer_steps;
 			}
-		} else {
+		}
+		else
+		{
 			// Launch CUDA gather kernel + CUTLASS EVT GEMM forward pass
-			if (!forward_pass_with_embeddings(&gpu_portion, &gpu_embeddings, &gpu_weights,
-											  &gpu_activations, input_elements_x_total,
-											  target_elements_y_total, buffer_index)) {
+			if (!forward_pass_with_embeddings(&gpu_portion,
+			                                  &gpu_embeddings,
+			                                  &gpu_weights,
+			                                  &gpu_activations,
+			                                  input_elements_x_total,
+			                                  target_elements_y_total,
+			                                  buffer_index))
+			{
 				std::cerr << "[AI Brain] Forward pass with embeddings failed.\n";
 				return TrainStatus::Failed;
 			}
 
 			// Launch CUDA fused AdamW + backward scatter embedding update
-			if (!backward_pass_with_embeddings(&gpu_portion, &gpu_embeddings, &gpu_weights,
-											   &gpu_activations, input_elements_x_total,
-											   target_elements_y_total, learning_rate, buffer_index,
-											   true /* use_adamw */)) {
+			if (!backward_pass_with_embeddings(&gpu_portion,
+			                                   &gpu_embeddings,
+			                                   &gpu_weights,
+			                                   &gpu_activations,
+			                                   input_elements_x_total,
+			                                   target_elements_y_total,
+			                                   learning_rate,
+			                                   buffer_index,
+			                                   true /* use_adamw */))
+			{
 				std::cerr << "[AI Brain] Backward pass with embeddings failed.\n";
 				return TrainStatus::Failed;
 			}
 		}
-	} else {
+	}
+	else
+	{
 		// Fallback for float-based training
-		if (!upload_to_gpu(portion.context_window_tokens[buffer_index], portion.all_elements,
-						   portion.target_tokens[buffer_index], portion.target_elements,
-						   &gpu_portion, buffer_index)) {
+		if (!upload_to_gpu(portion.context_window_tokens[buffer_index],
+		                   portion.all_elements,
+		                   portion.target_tokens[buffer_index],
+		                   portion.target_elements,
+		                   &gpu_portion,
+		                   buffer_index))
+		{
 			std::cerr << "[AI Brain] Failed to upload portion to GPU.\n";
 			return TrainStatus::Failed;
 		}
 
-		if (!forward_pass(&gpu_portion, &gpu_weights, &gpu_activations, input_elements_x_total,
-						  target_elements_y_total, buffer_index)) {
+		if (!forward_pass(&gpu_portion,
+		                  &gpu_weights,
+		                  &gpu_activations,
+		                  input_elements_x_total,
+		                  target_elements_y_total,
+		                  buffer_index))
+		{
 			std::cerr << "[AI Brain] Forward pass failed.\n";
 			return TrainStatus::Failed;
 		}
 
-		if (!backward_pass(&gpu_portion, &gpu_weights, &gpu_activations, input_elements_x_total,
-						   target_elements_y_total, learning_rate, buffer_index)) {
+		if (!backward_pass(&gpu_portion,
+		                   &gpu_weights,
+		                   &gpu_activations,
+		                   input_elements_x_total,
+		                   target_elements_y_total,
+		                   learning_rate,
+		                   buffer_index))
+		{
 			std::cerr << "[AI Brain] Backward pass failed.\n";
 			return TrainStatus::Failed;
 		}
@@ -261,17 +369,27 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion) {
 	return TrainStatus::Trained;
 }
 
-bool AI::flush_accumulated_gradients(float learning_rate) {
-	if (!enable_transformer || accumulation_micro_step == 0 || layer_weights.empty()) {
+bool AI::flush_accumulated_gradients(float learning_rate)
+{
+	if (!enable_transformer || accumulation_micro_step == 0 || layer_weights.empty())
+	{
 		accumulation_micro_step = 0;
 		return true;
 	}
 	synchronize_stream(&gpu_portion, 0);
 	synchronize_stream(&gpu_portion, 1);
 	void* stream = gpu_portion.stream[0];
-	if (!apply_global_adamw(&gpu_embeddings, layer_weights.data(), layer_weights.size(),
-							&gpu_activations, learning_rate, config::max_gradient_norm,
-							true /* use_adamw */, stream, &gpu_portion, 0)) {
+	if (!apply_global_adamw(&gpu_embeddings,
+	                        layer_weights.data(),
+	                        layer_weights.size(),
+	                        &gpu_activations,
+	                        learning_rate,
+	                        config::max_gradient_norm,
+	                        true /* use_adamw */,
+	                        stream,
+	                        &gpu_portion,
+	                        0))
+	{
 		return false;
 	}
 	gpu_weights.step_count = layer_weights[0].step_count;
@@ -281,7 +399,8 @@ bool AI::flush_accumulated_gradients(float learning_rate) {
 	return true;
 }
 
-bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
+bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
+{
 	// 1. Synchronize CUDA streams to ensure in-flight work completes
 	synchronize_stream(&gpu_portion, 0);
 	synchronize_stream(&gpu_portion, 1);
@@ -289,17 +408,22 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 	// 2. Download latest trained weights and embeddings from GPU if allocated
 	const bool had_host_embeddings = !host_embeddings.empty();
 	if (gpu_embeddings.d_table_master != nullptr && gpu_embeddings.vocab_size > 0 &&
-		gpu_embeddings.embedding_dim > 0) {
+	    gpu_embeddings.embedding_dim > 0)
+	{
 		const size_t gpu_embedding_count = gpu_embeddings.vocab_size * gpu_embeddings.embedding_dim;
-		if (host_embeddings.size() != gpu_embedding_count) {
+		if (host_embeddings.size() != gpu_embedding_count)
+		{
 			host_embeddings.resize(gpu_embedding_count);
 		}
 		vocab_size = gpu_embeddings.vocab_size;
 		embedding_dim = gpu_embeddings.embedding_dim;
 	}
-	if (gpu_weights.d_weights_master != nullptr || gpu_embeddings.d_table_master != nullptr) {
-		if (!download_weights()) {
-			if (!had_host_embeddings) {
+	if (gpu_weights.d_weights_master != nullptr || gpu_embeddings.d_table_master != nullptr)
+	{
+		if (!download_weights())
+		{
+			if (!had_host_embeddings)
+			{
 				std::vector<float>().swap(host_embeddings);
 			}
 			std::cerr << "[AI Brain] Failed to download weights from GPU before saving.\n";
@@ -308,11 +432,10 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 	}
 
 	// 3. Populate binary AXIOM_V2 header with 64-bit vocabulary checksum
-	const bool has_embeddings =
-		(!host_embeddings.empty() && vocab_size > 0 && embedding_dim > 0 &&
-		 host_embeddings.size() == vocab_size * embedding_dim);
+	const bool has_embeddings = (!host_embeddings.empty() && vocab_size > 0 && embedding_dim > 0 &&
+	                             host_embeddings.size() == vocab_size * embedding_dim);
 	const uint64_t active_checksum =
-		(checkpoint_checksum != 0ULL) ? checkpoint_checksum : vocabulary_checksum;
+	    (checkpoint_checksum != 0ULL) ? checkpoint_checksum : vocabulary_checksum;
 	AxiomWeightHeader header {};
 	std::memcpy(header.magic, "AXIOM_V2", 8);
 	header.input_elements_x_total = input_elements_x_total;
@@ -326,71 +449,84 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 	const bool has_legacy_flat = !host_weights.empty() || !host_bias.empty();
 	const bool expect_legacy_flat = !enable_transformer || has_legacy_flat;
 	if (expect_legacy_flat &&
-		(header.weight_count != input_elements_x_total * target_elements_y_total ||
-		 header.bias_count != target_elements_y_total)) {
+	    (header.weight_count != input_elements_x_total * target_elements_y_total ||
+	     header.bias_count != target_elements_y_total))
+	{
 		std::cerr << "[AI Brain] Weight or bias dimension mismatch during serialization.\n";
 		return false;
 	}
 
-	for (float w : host_weights) {
-		if (!std::isfinite(w)) {
+	for (float w : host_weights)
+	{
+		if (!std::isfinite(w))
+		{
 			std::cerr
-				<< "[AI Brain] Refusing to save corrupt checkpoint: weights contain NaN or Inf.\n";
+			    << "[AI Brain] Refusing to save corrupt checkpoint: weights contain NaN or Inf.\n";
 			return false;
 		}
 	}
-	for (float b : host_bias) {
-		if (!std::isfinite(b)) {
+	for (float b : host_bias)
+	{
+		if (!std::isfinite(b))
+		{
 			std::cerr
-				<< "[AI Brain] Refusing to save corrupt checkpoint: biases contain NaN or Inf.\n";
+			    << "[AI Brain] Refusing to save corrupt checkpoint: biases contain NaN or Inf.\n";
 			return false;
 		}
 	}
-	for (float e_val : host_embeddings) {
-		if (!std::isfinite(e_val)) {
+	for (float e_val : host_embeddings)
+	{
+		if (!std::isfinite(e_val))
+		{
 			std::cerr
-				<< "[AI Brain] Refusing to save corrupt checkpoint: embeddings contain NaN or Inf.\n";
+			    << "[AI Brain] Refusing to save corrupt checkpoint: embeddings contain NaN or Inf.\n";
 			return false;
 		}
 	}
 
 	// 4. Atomic write: write to temporary file first (.tmp)
 	std::filesystem::path target_p(path);
-	if (!target_p.parent_path().empty()) {
+	if (!target_p.parent_path().empty())
+	{
 		std::error_code dir_ec;
 		std::filesystem::create_directories(target_p.parent_path(), dir_ec);
 	}
 
 	std::string temp_path = path + ".tmp";
 	std::ofstream out(temp_path, std::ios::binary | std::ios::trunc);
-	if (!out.is_open()) {
+	if (!out.is_open())
+	{
 		std::cerr << "[AI Brain] Failed to open temporary file for writing: " << temp_path << "\n";
 		return false;
 	}
 
 	out.write(reinterpret_cast<const char*>(&header), sizeof(header));
-	if (header.weight_count > 0) {
+	if (header.weight_count > 0)
+	{
 		out.write(reinterpret_cast<const char*>(host_weights.data()),
-				  header.weight_count * sizeof(float));
+		          header.weight_count * sizeof(float));
 	}
-	if (header.bias_count > 0) {
+	if (header.bias_count > 0)
+	{
 		out.write(reinterpret_cast<const char*>(host_bias.data()),
-				  header.bias_count * sizeof(float));
+		          header.bias_count * sizeof(float));
 	}
-	if (has_embeddings) {
+	if (has_embeddings)
+	{
 		out.write(reinterpret_cast<const char*>(host_embeddings.data()),
-				  header.vocab_size * header.embedding_dim * sizeof(float));
+		          header.vocab_size * header.embedding_dim * sizeof(float));
 	}
 
 	// If transformer stack is allocated, serialize transformer attention & SwiGLU weights
 	const bool has_transformer =
-		(enable_transformer && !layer_weights.empty() &&
-		 layer_weights[0].d_query_weights != nullptr && layer_weights[0].transformer_dim > 0 &&
-		 layer_weights[0].transformer_ffn > 0);
+	    (enable_transformer && !layer_weights.empty() &&
+	     layer_weights[0].d_query_weights != nullptr && layer_weights[0].transformer_dim > 0 &&
+	     layer_weights[0].transformer_ffn > 0);
 	const size_t xform_layers = has_transformer ? layer_weights.size() : 0;
 	const size_t xform_dim = has_transformer ? layer_weights[0].transformer_dim : 0;
 	const size_t xform_ffn = has_transformer ? layer_weights[0].transformer_ffn : 0;
-	if (has_transformer) {
+	if (has_transformer)
+	{
 		const size_t dd_elements = xform_dim * xform_dim;
 		const size_t df_elements = xform_dim * xform_ffn;
 
@@ -405,8 +541,10 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 		std::vector<float> host_ffn_scale(xform_dim, 1.0f);
 		std::vector<float> host_final_scale(xform_dim, 1.0f);
 
-		auto check_finite = [](const std::vector<float>& vec) {
-			for (float val : vec) {
+		auto check_finite = [](const std::vector<float>& vec)
+		{
+			for (float val : vec)
+			{
 				if (!std::isfinite(val))
 					return false;
 			}
@@ -414,11 +552,13 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 		};
 
 		if (gpu_embeddings.final_scale_master != nullptr &&
-		    gpu_embeddings.embedding_dim == xform_dim) {
+		    gpu_embeddings.embedding_dim == xform_dim)
+		{
 			if (!download_final_scale(host_final_scale.data(), &gpu_embeddings) ||
-			    !check_finite(host_final_scale)) {
+			    !check_finite(host_final_scale))
+			{
 				std::cerr << "[AI Brain] Refusing to save corrupt checkpoint: final RMSNorm scale "
-						  << "download failed or contains NaN/Inf.\n";
+				          << "download failed or contains NaN/Inf.\n";
 				out.close();
 				std::error_code ec;
 				std::filesystem::remove(temp_path, ec);
@@ -435,15 +575,23 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 		out.write(reinterpret_cast<const char*>(&xform_dim_u64), sizeof(xform_dim_u64));
 		out.write(reinterpret_cast<const char*>(&xform_ffn_u64), sizeof(xform_ffn_u64));
 		out.write(reinterpret_cast<const char*>(host_final_scale.data()),
-				  xform_dim * sizeof(float));
+		          xform_dim * sizeof(float));
 
-		for (size_t l = 0; l < xform_layers; ++l) {
-			if (!download_transformer_weights(&layer_weights[l], host_q.data(), host_k.data(),
-											  host_v.data(), host_o.data(), host_gate.data(),
-											  host_up.data(), host_down.data(), xform_dim,
-											  xform_ffn)) {
+		for (size_t l = 0; l < xform_layers; ++l)
+		{
+			if (!download_transformer_weights(&layer_weights[l],
+			                                  host_q.data(),
+			                                  host_k.data(),
+			                                  host_v.data(),
+			                                  host_o.data(),
+			                                  host_gate.data(),
+			                                  host_up.data(),
+			                                  host_down.data(),
+			                                  xform_dim,
+			                                  xform_ffn))
+			{
 				std::cerr << "[AI Brain] Failed to download transformer layer " << l
-						  << " weights from GPU.\n";
+				          << " weights from GPU.\n";
 				out.close();
 				std::error_code ec;
 				std::filesystem::remove(temp_path, ec);
@@ -451,27 +599,34 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 			}
 
 			if (layer_weights[l].attention_scale_master != nullptr &&
-			    layer_weights[l].feedforward_scale_master != nullptr) {
-				if (!download_norm_scales(host_attn_scale.data(), host_ffn_scale.data(),
-										  &layer_weights[l], xform_dim)) {
+			    layer_weights[l].feedforward_scale_master != nullptr)
+			{
+				if (!download_norm_scales(host_attn_scale.data(),
+				                          host_ffn_scale.data(),
+				                          &layer_weights[l],
+				                          xform_dim))
+				{
 					std::cerr << "[AI Brain] Failed to download transformer layer " << l
-							  << " RMSNorm scales from GPU.\n";
+					          << " RMSNorm scales from GPU.\n";
 					out.close();
 					std::error_code ec;
 					std::filesystem::remove(temp_path, ec);
 					return false;
 				}
-			} else {
+			}
+			else
+			{
 				std::fill(host_attn_scale.begin(), host_attn_scale.end(), 1.0f);
 				std::fill(host_ffn_scale.begin(), host_ffn_scale.end(), 1.0f);
 			}
 
 			if (!check_finite(host_q) || !check_finite(host_k) || !check_finite(host_v) ||
-				!check_finite(host_o) || !check_finite(host_gate) || !check_finite(host_up) ||
-				!check_finite(host_down) || !check_finite(host_attn_scale) ||
-				!check_finite(host_ffn_scale)) {
+			    !check_finite(host_o) || !check_finite(host_gate) || !check_finite(host_up) ||
+			    !check_finite(host_down) || !check_finite(host_attn_scale) ||
+			    !check_finite(host_ffn_scale))
+			{
 				std::cerr << "[AI Brain] Refusing to save corrupt checkpoint: transformer layer "
-						  << l << " weights contain NaN or Inf.\n";
+				          << l << " weights contain NaN or Inf.\n";
 				out.close();
 				std::error_code ec;
 				std::filesystem::remove(temp_path, ec);
@@ -486,14 +641,15 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 			out.write(reinterpret_cast<const char*>(host_up.data()), df_elements * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_down.data()), df_elements * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_attn_scale.data()),
-					  xform_dim * sizeof(float));
+			          xform_dim * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_ffn_scale.data()),
-					  xform_dim * sizeof(float));
+			          xform_dim * sizeof(float));
 		}
 	}
 
 	out.flush();
-	if (!out.good()) {
+	if (!out.good())
+	{
 		std::cerr << "[AI Brain] Stream error while writing weights to: " << temp_path << "\n";
 		out.close();
 		std::error_code ec;
@@ -504,48 +660,57 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum) {
 
 	// 5. Atomically replace the target file
 	std::error_code ec;
-	if (std::filesystem::exists(path, ec)) {
+	if (std::filesystem::exists(path, ec))
+	{
 		std::filesystem::remove(path, ec);
 	}
 	ec.clear();
 	std::filesystem::rename(temp_path, path, ec);
-	if (ec) {
+	if (ec)
+	{
 		std::error_code copy_ec;
-		std::filesystem::copy_file(temp_path, path,
-								   std::filesystem::copy_options::overwrite_existing, copy_ec);
+		std::filesystem::copy_file(
+		    temp_path, path, std::filesystem::copy_options::overwrite_existing, copy_ec);
 		std::error_code remove_ec;
 		std::filesystem::remove(temp_path, remove_ec);
-		if (copy_ec) {
+		if (copy_ec)
+		{
 			std::cerr << "[AI Brain] Failed to rename/copy " << temp_path << " to " << path << ": "
-					  << copy_ec.message() << "\n";
+			          << copy_ec.message() << "\n";
 			return false;
 		}
 	}
 
 	vocabulary_checksum = header.vocabulary_checksum;
-	if (has_transformer) {
+	if (has_transformer)
+	{
 		const size_t xform_total =
-			xform_layers * (4 * (xform_dim * xform_dim) + 3 * (xform_dim * xform_ffn));
+		    xform_layers * (4 * (xform_dim * xform_dim) + 3 * (xform_dim * xform_ffn));
 		std::cout << "[AI Brain] Saved " << header.weight_count << " weights, " << header.bias_count
-				  << " biases, " << (header.vocab_size * header.embedding_dim)
-				  << " embeddings, and " << xform_total << " transformer weights (" << xform_layers
-				  << " layers) to " << path << "\n"
-				  << std::flush;
-	} else {
-		std::cout << "[AI Brain] Saved " << header.weight_count << " weights, " << header.bias_count
-				  << " biases, and " << (header.vocab_size * header.embedding_dim)
-				  << " embeddings to " << path << "\n"
-				  << std::flush;
+		          << " biases, " << (header.vocab_size * header.embedding_dim)
+		          << " embeddings, and " << xform_total << " transformer weights (" << xform_layers
+		          << " layers) to " << path << "\n"
+		          << std::flush;
 	}
-	if (!had_host_embeddings && !host_embeddings.empty()) {
+	else
+	{
+		std::cout << "[AI Brain] Saved " << header.weight_count << " weights, " << header.bias_count
+		          << " biases, and " << (header.vocab_size * header.embedding_dim)
+		          << " embeddings to " << path << "\n"
+		          << std::flush;
+	}
+	if (!had_host_embeddings && !host_embeddings.empty())
+	{
 		std::vector<float>().swap(host_embeddings);
 	}
 	return true;
 }
 
-bool AI::read_loss(double& mean_loss, size_t& steps) {
+bool AI::read_loss(double& mean_loss, size_t& steps)
+{
 	TrainingTelemetry telemetry {};
-	if (!read_telemetry(telemetry)) {
+	if (!read_telemetry(telemetry))
+	{
 		return false;
 	}
 	mean_loss = telemetry.mean_loss;
@@ -553,7 +718,8 @@ bool AI::read_loss(double& mean_loss, size_t& steps) {
 	return true;
 }
 
-bool AI::read_telemetry(TrainingTelemetry& telemetry) {
+bool AI::read_telemetry(TrainingTelemetry& telemetry)
+{
 	// index:  0 1 2 3 4
 	float slots[telemetry_slot_count] = {};
 
@@ -561,7 +727,8 @@ bool AI::read_telemetry(TrainingTelemetry& telemetry) {
 	synchronize_stream(&gpu_portion, 1);
 
 	// unable to download data from GPU
-	if (!download_telemetry(&gpu_activations, slots)) {
+	if (!download_telemetry(&gpu_activations, slots))
+	{
 		return false;
 	}
 
@@ -571,30 +738,32 @@ bool AI::read_telemetry(TrainingTelemetry& telemetry) {
 	pending_optimizer_steps = 0;
 
 	const double step_count = (telemetry.steps > 0) ? static_cast<double>(telemetry.steps) : 1.0;
-	const double grad_divisor =
-		(opt_steps > 0) ? static_cast<double>(opt_steps) : step_count;
+	const double grad_divisor = (opt_steps > 0) ? static_cast<double>(opt_steps) : step_count;
 
 	const double output_count =
-		static_cast<double>((telemetry.steps > 0 ? telemetry.steps : 1) *
-							(target_elements_y_total > 0 ? target_elements_y_total : 1));
+	    static_cast<double>((telemetry.steps > 0 ? telemetry.steps : 1) *
+	                        (target_elements_y_total > 0 ? target_elements_y_total : 1));
 
 	telemetry.mean_loss =
-		(telemetry.steps > 0) ? static_cast<double>(slots[telemetry_loss]) / step_count : 0.0;
+	    (telemetry.steps > 0) ? static_cast<double>(slots[telemetry_loss]) / step_count : 0.0;
 
 	telemetry.gradient_norm =
-		std::sqrt(static_cast<double>(slots[telemetry_gradient_square]) / grad_divisor);
+	    std::sqrt(static_cast<double>(slots[telemetry_gradient_square]) / grad_divisor);
 	telemetry.nonfinite_count = static_cast<size_t>(slots[telemetry_nonfinite]);
 	telemetry.dead_fraction = static_cast<double>(slots[telemetry_dead_output]) / output_count;
 	telemetry.activation_magnitude =
-		std::sqrt(static_cast<double>(slots[telemetry_activation_square]) / output_count);
+	    std::sqrt(static_cast<double>(slots[telemetry_activation_square]) / output_count);
 
 	return true;
 }
 
-bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens, size_t window_size,
-							 double& validation_loss) {
+bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
+                             size_t window_size,
+                             double& validation_loss)
+{
 	if (window_size == 0 || validation_tokens.size() <= window_size ||
-		gpu_embeddings.d_table == nullptr) {
+	    gpu_embeddings.d_table == nullptr)
+	{
 		return false;
 	}
 
@@ -607,9 +776,10 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens, siz
 	const size_t vocab_bound = (active_vocab_size > 0) ? active_vocab_size : vocab_size;
 
 	std::vector<std::bfloat16_t> dummy_target(target_elements_y_total,
-											  static_cast<std::bfloat16_t>(0.0f));
+	                                          static_cast<std::bfloat16_t>(0.0f));
 	std::vector<float> probabilities;
-	if (!enable_transformer) {
+	if (!enable_transformer)
+	{
 		probabilities.assign(vocab_bound, 0.0f);
 	}
 
@@ -620,106 +790,155 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens, siz
 	gpu_embeddings.temperature = 1.0f;
 
 	const TransformerLayout layout = resolve_transformer_layout();
-	if (enable_transformer) {
+	if (enable_transformer)
+	{
 		const size_t model_dim = layout.model_dimension;
 		const size_t heads = layout.head_count;
 		const size_t feedforward_network_dimension = layout.feedforward_dimension;
 
 		bool layers_ready = (layer_weights.size() == layout.layer_count && !layer_weights.empty());
-		for (size_t l = 0; layers_ready && l < layer_weights.size(); ++l) {
+		for (size_t l = 0; layers_ready && l < layer_weights.size(); ++l)
+		{
 			if (layer_weights[l].d_query_weights == nullptr ||
-				layer_weights[l].transformer_dim != model_dim ||
-				layer_weights[l].transformer_ffn != feedforward_network_dimension) {
+			    layer_weights[l].transformer_dim != model_dim ||
+			    layer_weights[l].transformer_ffn != feedforward_network_dimension)
+			{
 				layers_ready = false;
 			}
 		}
-		if (!layers_ready) {
-			if (!build_transformer_block(model_dim, heads, feedforward_network_dimension,
-										 layout.layer_count,
-										 config::default_transformer_randomizer_seed)) {
+		if (!layers_ready)
+		{
+			if (!build_transformer_block(model_dim,
+			                             heads,
+			                             feedforward_network_dimension,
+			                             layout.layer_count,
+			                             config::default_transformer_randomizer_seed))
+			{
 				return false;
 			}
 		}
 
 		if (gpu_portion.d_context_window[0] == nullptr ||
-			gpu_portion.context_elements != input_elements_x_total) {
-			if (gpu_portion.d_context_window[0]) {
+		    gpu_portion.context_elements != input_elements_x_total)
+		{
+			if (gpu_portion.d_context_window[0])
+			{
 				free_vram(gpu_portion.d_context_window[0], gpu_portion.stream[0]);
 			}
 			gpu_portion.d_context_window[0] = allocate_vram(
-				input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[0]);
-			if (!gpu_portion.d_context_window[0]) {
+			    input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[0]);
+			if (!gpu_portion.d_context_window[0])
+			{
 				return false;
 			}
 			gpu_portion.context_elements = input_elements_x_total;
 		}
 	}
 
-	for (size_t idx = 0; idx < max_windows; ++idx) {
+	for (size_t idx = 0; idx < max_windows; ++idx)
+	{
 		const size_t start = idx * stride;
-		if (start + window_size >= validation_tokens.size()) {
+		if (start + window_size >= validation_tokens.size())
+		{
 			break;
 		}
 		const uint32_t target_id = validation_tokens[start + window_size];
-		if (target_id == vocab::PAD || target_id == vocab::UNK || target_id >= vocab_bound) {
+		if (target_id == vocab::PAD || target_id == vocab::UNK || target_id >= vocab_bound)
+		{
 			continue;
 		}
-		if (dummy_target.size() * sizeof(std::bfloat16_t) >= sizeof(uint32_t)) {
+		if (dummy_target.size() * sizeof(std::bfloat16_t) >= sizeof(uint32_t))
+		{
 			std::memcpy(dummy_target.data(), &target_id, sizeof(uint32_t));
 		}
 
-		if (!upload_tokens_to_gpu(validation_tokens.data() + start, window_size,
-								  dummy_target.data(), dummy_target.size(), &gpu_portion, 0)) {
+		if (!upload_tokens_to_gpu(validation_tokens.data() + start,
+		                          window_size,
+		                          dummy_target.data(),
+		                          dummy_target.size(),
+		                          &gpu_portion,
+		                          0))
+		{
 			return false;
 		}
 
 		if (enable_transformer && !layer_weights.empty() &&
-			layer_weights[0].d_query_weights != nullptr &&
-			gpu_portion.d_context_window[0] != nullptr) {
+		    layer_weights[0].d_query_weights != nullptr &&
+		    gpu_portion.d_context_window[0] != nullptr)
+		{
 			const size_t model_dim = layout.model_dimension;
 			const size_t heads = layout.head_count;
 			const size_t feedforward_network_dimension = layout.feedforward_dimension;
 
 			launch_gather_embeddings_batched(
-				static_cast<const uint32_t*>(gpu_portion.d_token_ids[0]), gpu_embeddings.d_table,
-				gpu_portion.d_context_window[0], static_cast<uint32_t>(window_size),
-				static_cast<uint32_t>(model_dim), static_cast<uint32_t>(vocab_size),
-				gpu_portion.stream[0]);
+			    static_cast<const uint32_t*>(gpu_portion.d_token_ids[0]),
+			    gpu_embeddings.d_table,
+			    gpu_portion.d_context_window[0],
+			    static_cast<uint32_t>(window_size),
+			    static_cast<uint32_t>(model_dim),
+			    static_cast<uint32_t>(vocab_size),
+			    gpu_portion.stream[0]);
 
-			for (size_t l = 0; l < layer_weights.size(); ++l) {
-				if (!transformer_forward_block(gpu_portion.d_context_window[0], &layer_weights[l],
-											   &layer_activations[l], window_size, model_dim, heads,
-											   feedforward_network_dimension,
-											   gpu_portion.stream[0])) {
+			for (size_t l = 0; l < layer_weights.size(); ++l)
+			{
+				if (!transformer_forward_block(gpu_portion.d_context_window[0],
+				                               &layer_weights[l],
+				                               &layer_activations[l],
+				                               window_size,
+				                               model_dim,
+				                               heads,
+				                               feedforward_network_dimension,
+				                               gpu_portion.stream[0]))
+				{
 					return false;
 				}
 			}
 
-			const bool fwd_ok = forward_pass_with_embeddings(
-				&gpu_portion, &gpu_embeddings, &layer_weights[0], &gpu_activations,
-				input_elements_x_total, target_elements_y_total, 0, false /* gather_embeddings */,
-				false /* compute_output_probs */);
-			if (!fwd_ok) {
+			const bool fwd_ok = forward_pass_with_embeddings(&gpu_portion,
+			                                                 &gpu_embeddings,
+			                                                 &layer_weights[0],
+			                                                 &gpu_activations,
+			                                                 input_elements_x_total,
+			                                                 target_elements_y_total,
+			                                                 0,
+			                                                 false /* gather_embeddings */,
+			                                                 false /* compute_output_probs */);
+			if (!fwd_ok)
+			{
 				return false;
 			}
 
 			double window_loss = 0.0;
-			if (!evaluate_sequence_loss(&gpu_portion, &gpu_embeddings, &gpu_activations,
-										window_size, model_dim, 0, &window_loss)) {
+			if (!evaluate_sequence_loss(&gpu_portion,
+			                            &gpu_embeddings,
+			                            &gpu_activations,
+			                            window_size,
+			                            model_dim,
+			                            0,
+			                            &window_loss))
+			{
 				return false;
 			}
 			total_loss += window_loss;
 			++evaluated;
-		} else {
-			if (!forward_pass_with_embeddings(&gpu_portion, &gpu_embeddings, &gpu_weights,
-											  &gpu_activations, input_elements_x_total,
-											  target_elements_y_total, 0)) {
+		}
+		else
+		{
+			if (!forward_pass_with_embeddings(&gpu_portion,
+			                                  &gpu_embeddings,
+			                                  &gpu_weights,
+			                                  &gpu_activations,
+			                                  input_elements_x_total,
+			                                  target_elements_y_total,
+			                                  0))
+			{
 				return false;
 			}
 
 			synchronize_stream(&gpu_portion, 0);
 
-			if (!download_probabilities(&gpu_activations, probabilities.data(), vocab_bound)) {
+			if (!download_probabilities(&gpu_activations, probabilities.data(), vocab_bound))
+			{
 				return false;
 			}
 
@@ -730,7 +949,8 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens, siz
 		}
 	}
 
-	if (evaluated == 0) {
+	if (evaluated == 0)
+	{
 		return false;
 	}
 

@@ -617,15 +617,15 @@ void run_chat_engine(AI& ai,
 		    << "\033[1;36m========================================================================\033[0m\n"
 		    << (is_trained_transformer
 		            ? "\033[1;37m       PROJECT AXIOM — Ada Lovelace sm_89 Trained Transformer Brain     \033[0m\n"
-					: "\033[1;37m     PROJECT AXIOM — Ada Lovelace sm_89 Multimodal Perceptron Brain     \033[0m\n")
+		            : "\033[1;37m     PROJECT AXIOM — Ada Lovelace sm_89 Multimodal Perceptron Brain     \033[0m\n")
 		    << "\033[1;36m========================================================================\033[0m\n";
 		if (is_trained_transformer)
 		{
 			const size_t layer_params =
 			    active_layout.layer_count *
 			    (4U * active_layout.model_dimension * active_layout.model_dimension +
-				 3U * active_layout.model_dimension * active_layout.feedforward_dimension +
-				 2U * active_layout.model_dimension);
+			     3U * active_layout.model_dimension * active_layout.feedforward_dimension +
+			     2U * active_layout.model_dimension);
 			const size_t embedding_params =
 			    ai.vocab_size * active_layout.model_dimension + active_layout.model_dimension;
 			std::cout << "  Model Architecture : \033[1;32mMulti-Layer Causal Transformer ("
@@ -667,9 +667,8 @@ void run_chat_engine(AI& ai,
 		return;
 	}
 
-	std::string chat_history = std::string("<|im_start|>system\n") +
-	                           config::positive_prompt + "\n\n" + config::negative_prompt +
-	                           "<|im_end|>\n";
+	std::string chat_history = std::string("<|im_start|>system\n") + config::positive_prompt +
+	                           "\n\n" + config::negative_prompt + "<|im_end|>\n";
 	const size_t system_prompt_length = chat_history.size();
 
 	float current_temp = config::default_temperature;
@@ -749,7 +748,8 @@ void run_chat_engine(AI& ai,
 		bool first_token = true;
 		size_t token_count = 0;
 
-		chat_history += "<|im_start|>user\n" + user_input + "<|im_end|>\n<|im_start|><|assistance|>\n";
+		chat_history +=
+		    "<|im_start|>user\n" + user_input + "<|im_end|>\n<|im_start|><|assistance|>\n";
 
 		ai.generate(chat_history,
 		            parser,
@@ -1133,11 +1133,11 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 
 		bool bench_ready =
 		    (!created_bench_layers ||
-			 ai.build_transformer_block(bench_dim,
-			                            bench_heads,
-			                            bench_ffn,
-			                            bench_layers,
-			                            config::default_transformer_randomizer_seed)) &&
+		     ai.build_transformer_block(bench_dim,
+		                                bench_heads,
+		                                bench_ffn,
+		                                bench_layers,
+		                                config::default_transformer_randomizer_seed)) &&
 		    ai.ensure_training_embeddings(false /* populate_host */) &&
 		    ai.ensure_trained_cache(static_cast<size_t>(bench_passes + 16));
 		if (!bench_ready)
@@ -1310,7 +1310,7 @@ bool run_training_loop(AI& ai,
 	                                  : 0;
 	const size_t window_stride =
 	    ((optimizer.is_token_mode() || !portion.ram_buffer_token_ids.empty()) &&
-		 portion.context_window_size > 0)
+	     portion.context_window_size > 0)
 	        ? std::min<size_t>(portion.context_window_size, 2048)
 	        : 1;
 	const size_t steps_per_epoch =
@@ -1500,7 +1500,7 @@ bool run_training_loop(AI& ai,
 		{
 			const float progress =
 			    (warmup_steps > 0) ? (static_cast<float>(step) / static_cast<float>(warmup_steps))
-				                   : 1.0f;
+			                       : 1.0f;
 			dynamic_learning_rate =
 			    initial_learning_rate + (peak_learning_rate - initial_learning_rate) * progress;
 		}
@@ -2367,9 +2367,9 @@ bool execute_training_session(AI& ai,
 							dest =
 							    archive_dir /
 							    (stem + "_" +
-								 std::to_string(
+							     std::to_string(
 							         std::chrono::system_clock::now().time_since_epoch().count()) +
-								 ext);
+							     ext);
 						}
 						std::filesystem::rename(fpath, dest, ec);
 						if (ec)
@@ -2441,9 +2441,9 @@ bool execute_training_session(AI& ai,
 							dest =
 							    archive_dir /
 							    (stem + "_" +
-								 std::to_string(
+							     std::to_string(
 							         std::chrono::system_clock::now().time_since_epoch().count()) +
-								 ext);
+							     ext);
 						}
 						std::filesystem::rename(fpath, dest, ec);
 						if (ec)

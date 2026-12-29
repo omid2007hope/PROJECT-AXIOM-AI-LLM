@@ -18,7 +18,8 @@
 #include <filesystem>
 #include <vector>
 
-struct DecodedVideo {
+struct DecodedVideo
+{
 	int width = 0;
 	int height = 0;
 	int frame_count = 0;
@@ -28,7 +29,8 @@ struct DecodedVideo {
 	bool is_valid = false;
 };
 
-class DecompressVideo {
+class DecompressVideo
+{
 public:
 	// Master video decoder
 	static DecodedVideo decode_video(const std::filesystem::path& file_path);

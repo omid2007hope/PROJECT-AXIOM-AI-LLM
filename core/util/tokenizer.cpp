@@ -21,12 +21,11 @@
 #include <limits>
 #include <sstream>
 #include <system_error>
-#include <utility>
-
 #include <unicode/normalizer2.h>
 #include <unicode/uchar.h>
 #include <unicode/unistr.h>
 #include <unicode/utf8.h>
+#include <utility>
 
 #include "../include/parser.hpp"
 
@@ -151,8 +150,8 @@ bool AxiomTokenizer::register_base_tokens(Input& input,
 		const uint8_t byte_value = ordered_bytes[i];
 		std::string single_byte(1, static_cast<char>(byte_value));
 		auto existing = input.main_dictionary.find(single_byte);
-		if (existing != input.main_dictionary.end() &&
-		    existing->second >= vocab::TEXT_START_ID && existing->second <= vocab::TEXT_MAX_ID)
+		if (existing != input.main_dictionary.end() && existing->second >= vocab::TEXT_START_ID &&
+		    existing->second <= vocab::TEXT_MAX_ID)
 		{
 			byte_tokens[byte_value] = existing->second;
 			continue;
@@ -178,8 +177,7 @@ bool AxiomTokenizer::register_base_tokens(Input& input,
 	return all_registered;
 }
 
-bool AxiomTokenizer::resolve_byte_tokens(const Input& input,
-                                         std::array<uint32_t, 256>& byte_tokens)
+bool AxiomTokenizer::resolve_byte_tokens(const Input& input, std::array<uint32_t, 256>& byte_tokens)
 {
 	std::string single_byte(1, '\0');
 	for (uint32_t byte_value = 0; byte_value < 256U; ++byte_value)
@@ -370,11 +368,11 @@ void AxiomTokenizer::count_corpus_words(std::string_view text,
 				    (index + 1 == length ||
 				     !((bytes[index + 1] >= 'a' && bytes[index + 1] <= 'z') ||
 				       (bytes[index + 1] >= 'A' && bytes[index + 1] <= 'Z')));
-				const bool valid_casing =
-				    (upper_count == 0) || (first_is_upper && upper_count == 1) ||
-				    (lower_count == 0) ||
-				    (lower_count == 1 && last_is_lower && upper_count >= 2 &&
-				     clean_word.back() == 's');
+				const bool valid_casing = (upper_count == 0) ||
+				                          (first_is_upper && upper_count == 1) ||
+				                          (lower_count == 0) ||
+				                          (lower_count == 1 && last_is_lower && upper_count >= 2 &&
+				                           clean_word.back() == 's');
 				const bool valid_vowels = (clean_word.size() < 4) || has_vowel;
 				const bool valid_word =
 				    (clean_word.size() > 2) ||
@@ -401,11 +399,12 @@ void AxiomTokenizer::count_corpus_words(std::string_view text,
 	}
 }
 
-size_t AxiomTokenizer::build_vocabulary(Input& input,
-                                        const std::unordered_map<std::string, uint64_t>& word_counts,
-                                        uint32_t min_frequency,
-                                        size_t max_vocabulary,
-                                        bool preserve_vocabulary)
+size_t AxiomTokenizer::build_vocabulary(
+    Input& input,
+    const std::unordered_map<std::string, uint64_t>& word_counts,
+    uint32_t min_frequency,
+    size_t max_vocabulary,
+    bool preserve_vocabulary)
 {
 	std::array<uint32_t, 256> byte_tokens {};
 	if (!register_base_tokens(input, preserve_vocabulary, byte_tokens))
@@ -544,10 +543,9 @@ void AxiomTokenizer::encode_text_stream(const Input& input,
 			}
 			const size_t run_length = run_end - index;
 			const bool clean_left =
-			    (index == 0) ||
-			    (static_cast<unsigned char>(text[index - 1]) < 0x80U &&
-			     !((text[index - 1] >= 'a' && text[index - 1] <= 'z') ||
-			       (text[index - 1] >= 'A' && text[index - 1] <= 'Z')));
+			    (index == 0) || (static_cast<unsigned char>(text[index - 1]) < 0x80U &&
+			                     !((text[index - 1] >= 'a' && text[index - 1] <= 'z') ||
+			                       (text[index - 1] >= 'A' && text[index - 1] <= 'Z')));
 			const bool clean_right =
 			    (run_end == total_size) || (static_cast<unsigned char>(text[run_end]) < 0x80U);
 
@@ -555,8 +553,8 @@ void AxiomTokenizer::encode_text_stream(const Input& input,
 			{
 				candidate.assign(text.data() + index, run_length);
 				auto found = input.main_dictionary.find(candidate);
-				if (found != input.main_dictionary.end() &&
-				    found->second >= vocab::TEXT_START_ID && found->second <= vocab::TEXT_MAX_ID)
+				if (found != input.main_dictionary.end() && found->second >= vocab::TEXT_START_ID &&
+				    found->second <= vocab::TEXT_MAX_ID)
 				{
 					output_tokens.push_back(found->second);
 					index = run_end;
@@ -723,7 +721,7 @@ std::vector<uint32_t> AxiomTokenizer::tokenize_legacy_words(Input& input,
                                                             bool read_only)
 {
 	std::vector<uint32_t> tokens;
-	std::istringstream word_stream{std::string(prompt)};
+	std::istringstream word_stream {std::string(prompt)};
 	std::string word;
 	while (word_stream >> word)
 	{
@@ -1020,8 +1018,7 @@ bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
 	}
 
 	// 4. Slots [151,044 .. 151,555]: Reserved expansion slots (EXP_000..EXP_1FF)
-	for (uint32_t expansion_id = vocab::EXPANSION_START_ID;
-	     expansion_id <= vocab::EXPANSION_MAX_ID;
+	for (uint32_t expansion_id = vocab::EXPANSION_START_ID; expansion_id <= vocab::EXPANSION_MAX_ID;
 	     ++expansion_id)
 	{
 		const uint32_t slot_index = expansion_id - vocab::EXPANSION_START_ID;
@@ -1088,8 +1085,8 @@ bool AxiomTokenizer::load_vocabulary(const std::filesystem::path& filepath, Inpu
 	in_axiom.read(reinterpret_cast<char*>(&vocab_size), sizeof(uint64_t));
 	if (!in_axiom || vocab_size > 2000000ULL)
 	{
-		std::cerr << "[!] Fatal: Corrupt vocabulary size header in "
-		          << filepath.filename().string() << "\n";
+		std::cerr << "[!] Fatal: Corrupt vocabulary size header in " << filepath.filename().string()
+		          << "\n";
 		return false;
 	}
 
