@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <mma.h>
@@ -2881,18 +2882,21 @@ __global__ static void cached_attention_step(const __nv_bfloat16* __restrict__ q
 //   out_logits              -> trained_logits_buffer (nullable)
 //   stream                  -> compute_stream_
 extern "C" CUDA_API bool forward_trained_step(uint32_t token_id,
-					      int token_pos,
-					      const GpuEmbeddings* embeddings,
-					      const GpuWeights* layers,
-					      size_t layer_count,
-					      size_t num_heads,
-					      size_t ffn_dim,
-					      void* const* key_caches,
-					      void* const* value_caches,
-					      size_t max_sequence_length,
-					      GpuActivations* scratch,
-					      float* out_logits,
-					      void* stream) {
+                                              int token_pos,
+                                              const GpuEmbeddings* embeddings,
+                                              const GpuWeights* layers,
+                                              size_t layer_count,
+                                              size_t num_heads,
+                                              size_t ffn_dim,
+                                              void* const* key_caches,
+                                              void* const* value_caches,
+                                              size_t max_sequence_length,
+                                              GpuActivations* scratch,
+                                              float* out_logits,
+                                              void* stream)
+{
+
+	
 	if (!embeddings || !embeddings->d_table || !layers || layer_count == 0 || !key_caches ||
 	    !value_caches || !scratch || token_pos < 0 ||
 	    static_cast<size_t>(token_pos) >= max_sequence_length || num_heads == 0 ||
@@ -2907,7 +2911,7 @@ extern "C" CUDA_API bool forward_trained_step(uint32_t token_id,
 
 	if (head_dim == 0 || head_dim > 256)
 	{
-		std::cerr << "head_dim within invalid range";
+		fprintf(stderr, "Head_dim is not within the right range ");
 		return false;
 	}
 
