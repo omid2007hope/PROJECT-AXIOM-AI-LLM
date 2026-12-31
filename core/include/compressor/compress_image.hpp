@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_compress_image
-#define include_compress_image
+#ifndef AXIOM_COMPRESS_IMAGE_HPP
+#define AXIOM_COMPRESS_IMAGE_HPP
 
 #include <cstdint>
 #include <filesystem>
@@ -40,4 +40,4 @@ public:
 	static std::vector<uint32_t> pixels_to_tokens(const std::vector<uint8_t>& pixels);
 };
 
-#endif // include_compress_image
+#endif // AXIOM_COMPRESS_IMAGE_HPP

@@ -152,7 +152,7 @@ __global__ static void top2_router_kernel(const __nv_bfloat16* __restrict__ hidd
 //   ffn_output                    -> expert_output
 //   sequence_length               -> sequence_length
 //   hidden_dim                    -> embedding_dim
-//   feedforward_network_dimension -> feedforward_network_dimension
+//   feedforward_dimension -> feedforward_dimension
 //   num_experts                   -> gpu_weights->expert_count
 __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict__ hidden_states,
                                                 const __nv_bfloat16* __restrict__ expert_gate,
@@ -165,7 +165,7 @@ __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict_
                                                 __nv_bfloat16* __restrict__ ffn_output,
                                                 int sequence_length,
                                                 int hidden_dim,
-                                                int feedforward_network_dimension,
+                                                int feedforward_dimension,
                                                 int num_experts)
 {
 	int token_idx = blockIdx.x;
@@ -184,14 +184,14 @@ __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict_
 	const __nv_bfloat16* x_t = hidden_states + static_cast<size_t>(token_idx) * hidden_dim;
 	__nv_bfloat16* out_t = ffn_output + static_cast<size_t>(token_idx) * hidden_dim;
 
-	size_t df_offset1 = static_cast<size_t>(e1) * hidden_dim * feedforward_network_dimension;
-	size_t fd_offset1 = static_cast<size_t>(e1) * feedforward_network_dimension * hidden_dim;
+	size_t df_offset1 = static_cast<size_t>(e1) * hidden_dim * feedforward_dimension;
+	size_t fd_offset1 = static_cast<size_t>(e1) * feedforward_dimension * hidden_dim;
 	const __nv_bfloat16* gate1 = expert_gate + df_offset1;
 	const __nv_bfloat16* up1 = expert_up + df_offset1;
 	const __nv_bfloat16* down1 = expert_down + fd_offset1;
 
-	size_t df_offset2 = static_cast<size_t>(e2) * hidden_dim * feedforward_network_dimension;
-	size_t fd_offset2 = static_cast<size_t>(e2) * feedforward_network_dimension * hidden_dim;
+	size_t df_offset2 = static_cast<size_t>(e2) * hidden_dim * feedforward_dimension;
+	size_t fd_offset2 = static_cast<size_t>(e2) * feedforward_dimension * hidden_dim;
 	const __nv_bfloat16* gate2 = expert_gate + df_offset2;
 	const __nv_bfloat16* up2 = expert_up + df_offset2;
 	const __nv_bfloat16* down2 = expert_down + fd_offset2;
@@ -207,11 +207,11 @@ __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict_
 		__syncthreads();
 	}
 
-	for (int f_base = 0; f_base < feedforward_network_dimension; f_base += tile_size)
+	for (int f_base = 0; f_base < feedforward_dimension; f_base += tile_size)
 	{
-		const int tile_limit = (f_base + tile_size <= feedforward_network_dimension)
+		const int tile_limit = (f_base + tile_size <= feedforward_dimension)
 		                           ? tile_size
-		                           : (feedforward_network_dimension - f_base);
+		                           : (feedforward_dimension - f_base);
 
 		for (int f_local = threadIdx.x; f_local < tile_limit; f_local += blockDim.x)
 		{
@@ -222,7 +222,7 @@ __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict_
 			for (int d = 0; d < hidden_dim; ++d)
 			{
 				float x_val = __bfloat162float(x_t[d]);
-				size_t idx = static_cast<size_t>(d) * feedforward_network_dimension + f;
+				size_t idx = static_cast<size_t>(d) * feedforward_dimension + f;
 				g1 += x_val * __bfloat162float(gate1[idx]);
 				u1 += x_val * __bfloat162float(up1[idx]);
 				g2 += x_val * __bfloat162float(gate2[idx]);
@@ -294,7 +294,7 @@ __global__ static void moe_top2_dispatch_kernel(const __nv_bfloat16* __restrict_
 //   {gate,up,down}_grad           -> gpu_weights->expert_*_gradient
 //   sequence_length               -> sequence_length
 //   hidden_dim                    -> embedding_dim
-//   feedforward_network_dimension -> feedforward_network_dimension
+//   feedforward_dimension -> feedforward_dimension
 //   num_experts                   -> gpu_weights->expert_count
 //   gradient_scale                -> gradient_scale
 __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_out,
@@ -315,7 +315,7 @@ __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_o
                                                 float* __restrict__ down_grad,
                                                 int sequence_length,
                                                 int hidden_dim,
-                                                int feedforward_network_dimension,
+                                                int feedforward_dimension,
                                                 int num_experts,
                                                 float gradient_scale)
 {
@@ -340,8 +340,8 @@ __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_o
 	const float* dy_t = grad_out + static_cast<size_t>(token_idx) * hidden_dim;
 	float* dx_t = grad_in + static_cast<size_t>(token_idx) * hidden_dim;
 
-	const size_t df_stride = static_cast<size_t>(hidden_dim) * feedforward_network_dimension;
-	const size_t fd_stride = static_cast<size_t>(feedforward_network_dimension) * hidden_dim;
+	const size_t df_stride = static_cast<size_t>(hidden_dim) * feedforward_dimension;
+	const size_t fd_stride = static_cast<size_t>(feedforward_dimension) * hidden_dim;
 	const __nv_bfloat16* gate1 = expert_gate + static_cast<size_t>(e1) * df_stride;
 	const __nv_bfloat16* up1 = expert_up + static_cast<size_t>(e1) * df_stride;
 	const __nv_bfloat16* down1 = expert_down + static_cast<size_t>(e1) * fd_stride;
@@ -364,11 +364,11 @@ __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_o
 	float local_dw2 = 0.0f;
 	__syncthreads();
 
-	for (int f_base = 0; f_base < feedforward_network_dimension; f_base += tile_size)
+	for (int f_base = 0; f_base < feedforward_dimension; f_base += tile_size)
 	{
-		const int tile_limit = (f_base + tile_size <= feedforward_network_dimension)
+		const int tile_limit = (f_base + tile_size <= feedforward_dimension)
 		                           ? tile_size
-		                           : (feedforward_network_dimension - f_base);
+		                           : (feedforward_dimension - f_base);
 
 		for (int f_local = threadIdx.x; f_local < tile_limit; f_local += blockDim.x)
 		{
@@ -377,7 +377,7 @@ __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_o
 			for (int d = 0; d < hidden_dim; ++d)
 			{
 				float xv = __bfloat162float(x_t[d]);
-				size_t idx = static_cast<size_t>(d) * feedforward_network_dimension + f;
+				size_t idx = static_cast<size_t>(d) * feedforward_dimension + f;
 				g1 += xv * __bfloat162float(gate1[idx]);
 				u1 += xv * __bfloat162float(up1[idx]);
 				g2 += xv * __bfloat162float(gate2[idx]);
@@ -416,7 +416,7 @@ __global__ static void moe_top2_backward_kernel(const float* __restrict__ grad_o
 			for (int f_local = 0; f_local < tile_limit; ++f_local)
 			{
 				const int f = f_base + f_local;
-				const size_t idx = static_cast<size_t>(d) * feedforward_network_dimension + f;
+				const size_t idx = static_cast<size_t>(d) * feedforward_dimension + f;
 				const float dg1 = s_dg1[f_local];
 				const float du1 = s_du1[f_local];
 				const float dg2 = s_dg2[f_local];
@@ -528,7 +528,7 @@ __global__ static void moe_tensor_add_inplace_kernel(__nv_bfloat16* __restrict__
 //   gpu_activations               -> &layer_activations[l] / scratch
 //   sequence_length               -> sequence_length / 1
 //   embedding_dim                 -> embedding_dim / hidden_dim
-//   feedforward_network_dimension -> ffn_dim
+//   feedforward_dimension -> ffn_dim
 //   stream                        -> s / stream
 extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
                                                  void* expert_output,
@@ -536,11 +536,11 @@ extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
                                                  GpuActivations* gpu_activations,
                                                  size_t sequence_length,
                                                  size_t embedding_dim,
-                                                 size_t feedforward_network_dimension,
+                                                 size_t feedforward_dimension,
                                                  void* stream)
 {
 	if (!normalized_input || !expert_output || !gpu_weights || !gpu_activations ||
-	    sequence_length == 0 || embedding_dim == 0 || feedforward_network_dimension == 0 ||
+	    sequence_length == 0 || embedding_dim == 0 || feedforward_dimension == 0 ||
 	    !gpu_weights->d_router_weights || gpu_weights->expert_count == 0)
 	{
 		return false;
@@ -628,7 +628,7 @@ extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
 	    static_cast<__nv_bfloat16*>(expert_output),
 	    static_cast<int>(sequence_length),
 	    static_cast<int>(embedding_dim),
-	    static_cast<int>(feedforward_network_dimension),
+	    static_cast<int>(feedforward_dimension),
 	    static_cast<int>(num_experts));
 
 	return CUDA_CHECK(cudaGetLastError());
@@ -640,14 +640,14 @@ extern "C" CUDA_API bool compute_mixture_experts(const void* normalized_input,
 //   gpu_activations               -> &layer_activations[l]
 //   sequence_length               -> sequence_length
 //   embedding_dim                 -> hidden_dim
-//   feedforward_network_dimension -> ffn_dim
+//   feedforward_dimension -> ffn_dim
 //   stream                        -> stream / 0
 extern "C" CUDA_API bool forward_mixture_experts(void* hidden_states,
                                                  const GpuWeights* gpu_weights,
                                                  GpuActivations* gpu_activations,
                                                  size_t sequence_length,
                                                  size_t embedding_dim,
-                                                 size_t feedforward_network_dimension,
+                                                 size_t feedforward_dimension,
                                                  void* stream)
 {
 	if (!hidden_states || !gpu_weights || !gpu_activations || sequence_length == 0 ||
@@ -682,7 +682,7 @@ extern "C" CUDA_API bool forward_mixture_experts(void* hidden_states,
 	                             gpu_activations,
 	                             sequence_length,
 	                             embedding_dim,
-	                             feedforward_network_dimension,
+	                             feedforward_dimension,
 	                             stream))
 	{
 		return false;
@@ -706,7 +706,7 @@ extern "C" CUDA_API bool forward_mixture_experts(void* hidden_states,
 //   gpu_activations               -> gpu_activations
 //   sequence_length               -> S / sequence_length
 //   embedding_dim                 -> D / hidden_dim
-//   feedforward_network_dimension -> F / ffn_dim
+//   feedforward_dimension -> F / ffn_dim
 //   gradient_scale                -> gradient_scale
 //   stream                        -> s / stream
 extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
@@ -716,20 +716,20 @@ extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
                                                   const GpuActivations* gpu_activations,
                                                   size_t sequence_length,
                                                   size_t embedding_dim,
-                                                  size_t feedforward_network_dimension,
+                                                  size_t feedforward_dimension,
                                                   float gradient_scale,
                                                   void* stream)
 {
 	if (!upstream_gradient || !input_gradient || !normalized_input || !gpu_weights ||
 	    !gpu_activations || sequence_length == 0 || embedding_dim == 0 ||
-	    feedforward_network_dimension == 0 || gpu_weights->expert_count == 0)
+	    feedforward_dimension == 0 || gpu_weights->expert_count == 0)
 	{
 		return false;
 	}
 
 	const size_t num_experts = gpu_weights->expert_count;
 	const size_t router_elems = embedding_dim * num_experts;
-	const size_t expert_elems = num_experts * embedding_dim * feedforward_network_dimension;
+	const size_t expert_elems = num_experts * embedding_dim * feedforward_dimension;
 	cudaStream_t s = static_cast<cudaStream_t>(stream);
 
 	auto ensure_grad = [&](void** slot, size_t elems) -> bool
@@ -771,7 +771,7 @@ extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
 	    static_cast<float*>(gpu_weights->expert_down_gradient),
 	    static_cast<int>(sequence_length),
 	    static_cast<int>(embedding_dim),
-	    static_cast<int>(feedforward_network_dimension),
+	    static_cast<int>(feedforward_dimension),
 	    static_cast<int>(num_experts),
 	    gradient_scale);
 

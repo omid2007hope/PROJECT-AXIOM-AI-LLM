@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_decompress_audio
-#define include_decompress_audio
+#ifndef AXIOM_DECOMPRESS_AUDIO_HPP
+#define AXIOM_DECOMPRESS_AUDIO_HPP
 
 #include <cstdint>
 #include <filesystem>
@@ -42,4 +42,4 @@ public:
 	static DecodedAudio decompress_mp3(const std::filesystem::path& file_path);
 };
 
-#endif // include_decompress_audio
+#endif // AXIOM_DECOMPRESS_AUDIO_HPP

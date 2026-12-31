@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_parser
-#define include_parser
+#ifndef AXIOM_PARSER_HPP
+#define AXIOM_PARSER_HPP
 
 #include <algorithm>
 #include <cstddef>
@@ -269,7 +269,7 @@ private:
 		{
 			active_ocean_buffer_.push_back(token_id);
 			++active_ocean_count_;
-			if (active_ocean_buffer_.size() >= (config::chunk_tokens * 4))
+			if (active_ocean_buffer_.size() >= (config::chunk_token_count * 4))
 			{
 				flush_ocean_buffer();
 			}

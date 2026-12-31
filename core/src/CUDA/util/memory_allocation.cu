@@ -34,7 +34,7 @@ __global__ static void float_to_bf16_array_kernel(const float* __restrict__ src,
 	}
 }
 
-__global__ static void initialize_constant_scales(float* __restrict__ master_buffer,
+__global__ static void fill_scales_kernel(float* __restrict__ master_buffer,
                                                   __nv_bfloat16* __restrict__ scale_buffer,
                                                   size_t total_elements,
                                                   float constant_value)
@@ -58,7 +58,7 @@ __device__ __forceinline__ float uniform_hash_value(uint64_t index, uint32_t see
 	return (unit * 2.0f - 1.0f) * bound;
 }
 
-__global__ static void initialize_uniform_weights(float* __restrict__ master_buffer,
+__global__ static void fill_weights_kernel(float* __restrict__ master_buffer,
                                                   __nv_bfloat16* __restrict__ weight_buffer,
                                                   size_t total_elements,
                                                   size_t zero_prefix,
@@ -328,7 +328,7 @@ static bool initialize_scale_vector(void** scale_bf16,
 	constexpr int threads = 256;
 	const int blocks = static_cast<int>((elements + threads - 1) / threads);
 	cudaGetLastError();
-	initialize_constant_scales<<<blocks, threads>>>(static_cast<float*>(*scale_master),
+	fill_scales_kernel<<<blocks, threads>>>(static_cast<float*>(*scale_master),
 	                                                static_cast<__nv_bfloat16*>(*scale_bf16),
 	                                                elements,
 	                                                1.0f);
@@ -434,7 +434,7 @@ extern "C" CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, ui
 		constexpr int scale_threads = 256;
 		const int scale_blocks =
 		    static_cast<int>((embeddings->embedding_dim + scale_threads - 1) / scale_threads);
-		initialize_constant_scales<<<scale_blocks, scale_threads>>>(
+		fill_scales_kernel<<<scale_blocks, scale_threads>>>(
 		    static_cast<float*>(embeddings->final_scale_master),
 		    static_cast<__nv_bfloat16*>(embeddings->final_scale),
 		    embeddings->embedding_dim,
@@ -446,7 +446,7 @@ extern "C" CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, ui
 	const size_t raw_blocks = (total_elements + threads - 1) / threads;
 	const int blocks = static_cast<int>(std::min<size_t>(raw_blocks, 4096U));
 	cudaGetLastError();
-	initialize_uniform_weights<<<blocks, threads>>>(
+	fill_weights_kernel<<<blocks, threads>>>(
 	    static_cast<float*>(embeddings->d_table_master),
 	    static_cast<__nv_bfloat16*>(embeddings->d_table),
 	    total_elements,
@@ -483,20 +483,21 @@ extern "C" CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb)
 	gpu_emb->final_scale_gradient_capacity = 0;
 }
 
-extern "C" CUDA_API bool upload_embeddings(const float* h_embeddings,
-                                           GpuEmbeddings* gpu_emb,
+extern "C" CUDA_API bool upload_embeddings(const float* host_embeddings,
+                                           GpuEmbeddings* gpu_embeddings,
                                            void* stream)
 {
-	if (!h_embeddings || !gpu_emb || !gpu_emb->d_table_master || !gpu_emb->d_table)
+	if (!host_embeddings || !gpu_embeddings || !gpu_embeddings->d_table_master ||
+	    !gpu_embeddings->d_table)
 		return false;
 
-	size_t total_elements = gpu_emb->vocab_size * gpu_emb->embedding_dim;
+	size_t total_elements = gpu_embeddings->vocab_size * gpu_embeddings->embedding_dim;
 	if (total_elements == 0)
 		return true;
 
 	cudaStream_t cuda_stream = static_cast<cudaStream_t>(stream);
-	if (!CUDA_CHECK(cudaMemcpyAsync(gpu_emb->d_table_master,
-	                                h_embeddings,
+	if (!CUDA_CHECK(cudaMemcpyAsync(gpu_embeddings->d_table_master,
+	                                host_embeddings,
 	                                total_elements * sizeof(float),
 	                                cudaMemcpyHostToDevice,
 	                                cuda_stream)))
@@ -508,8 +509,8 @@ extern "C" CUDA_API bool upload_embeddings(const float* h_embeddings,
 	int blocks = static_cast<int>((total_elements + threads - 1) / threads);
 	cudaGetLastError();
 	float_to_bf16_array_kernel<<<blocks, threads, 0, cuda_stream>>>(
-	    static_cast<const float*>(gpu_emb->d_table_master),
-	    static_cast<__nv_bfloat16*>(gpu_emb->d_table),
+	    static_cast<const float*>(gpu_embeddings->d_table_master),
+	    static_cast<__nv_bfloat16*>(gpu_embeddings->d_table),
 	    total_elements);
 	if (!CUDA_CHECK(cudaGetLastError()))
 	{
@@ -518,14 +519,15 @@ extern "C" CUDA_API bool upload_embeddings(const float* h_embeddings,
 	return CUDA_CHECK(cudaStreamSynchronize(cuda_stream));
 }
 
-extern "C" CUDA_API bool download_embeddings(float* h_embeddings, const GpuEmbeddings* gpu_emb)
+extern "C" CUDA_API bool download_embeddings(float* host_embeddings,
+                                             const GpuEmbeddings* gpu_embeddings)
 {
-	if (!h_embeddings || !gpu_emb || !gpu_emb->d_table_master)
+	if (!host_embeddings || !gpu_embeddings || !gpu_embeddings->d_table_master)
 		return false;
 
-	size_t total_elements = gpu_emb->vocab_size * gpu_emb->embedding_dim;
-	return CUDA_CHECK(cudaMemcpy(h_embeddings,
-	                             gpu_emb->d_table_master,
+	size_t total_elements = gpu_embeddings->vocab_size * gpu_embeddings->embedding_dim;
+	return CUDA_CHECK(cudaMemcpy(host_embeddings,
+	                             gpu_embeddings->d_table_master,
 	                             total_elements * sizeof(float),
 	                             cudaMemcpyDeviceToHost));
 }
@@ -932,7 +934,7 @@ static bool init_weight_matrix(void** d_w,
 	const size_t raw_blocks = (elements + threads - 1) / threads;
 	const int blocks = static_cast<int>(std::min<size_t>(raw_blocks, 4096U));
 	cudaGetLastError();
-	initialize_uniform_weights<<<blocks, threads>>>(static_cast<float*>(*d_master),
+	fill_weights_kernel<<<blocks, threads>>>(static_cast<float*>(*d_master),
 	                                                static_cast<__nv_bfloat16*>(*d_w),
 	                                                elements,
 	                                                0U,
@@ -948,17 +950,17 @@ static bool init_weight_matrix(void** d_w,
 
 extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu,
                                                       size_t hidden_dim,
-                                                      size_t feedforward_network_dimension,
+                                                      size_t feedforward_dimension,
                                                       size_t transformer_layer_count,
                                                       uint32_t transformer_randomizer_seed)
 {
-	if (!gpu || hidden_dim == 0 || feedforward_network_dimension == 0 ||
+	if (!gpu || hidden_dim == 0 || feedforward_dimension == 0 ||
 	    transformer_layer_count == 0 || transformer_randomizer_seed == 0)
 		return false;
 
 	free_transformer_gradient_slots(gpu);
 	gpu->transformer_dim = hidden_dim;
-	gpu->transformer_ffn = feedforward_network_dimension;
+	gpu->transformer_ffn = feedforward_dimension;
 
 	float residual_scale = (transformer_layer_count > 1)
 	                           ? (1.0f / sqrtf(2.0f * static_cast<float>(transformer_layer_count)))
@@ -967,10 +969,10 @@ extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu,
 	float bound = 1.0f / sqrtf(static_cast<float>(hidden_dim));
 	float output_bound = bound * residual_scale;
 	float down_bound =
-	    (1.0f / sqrtf(static_cast<float>(feedforward_network_dimension))) * residual_scale;
+	    (1.0f / sqrtf(static_cast<float>(feedforward_dimension))) * residual_scale;
 
 	const size_t dd_elems = hidden_dim * hidden_dim;
-	const size_t df_elems = hidden_dim * feedforward_network_dimension;
+	const size_t df_elems = hidden_dim * feedforward_dimension;
 	const uint32_t base_seed = transformer_randomizer_seed * 17U;
 
 	bool ok = init_weight_matrix(&gpu->d_query_weights,
@@ -1089,20 +1091,20 @@ extern "C" CUDA_API bool allocate_transformer_weights(GpuWeights* gpu,
 
 extern "C" CUDA_API bool allocate_expert_weights(GpuWeights* gpu,
                                                  size_t hidden_dim,
-                                                 size_t feedforward_network_dimension,
+                                                 size_t feedforward_dimension,
                                                  size_t num_experts)
 {
-	if (!gpu || hidden_dim == 0 || feedforward_network_dimension == 0 || num_experts == 0)
+	if (!gpu || hidden_dim == 0 || feedforward_dimension == 0 || num_experts == 0)
 		return false;
 
 	free_expert_weights(gpu);
 	gpu->enable_moe = true;
 	gpu->expert_count = num_experts;
 	gpu->transformer_dim = hidden_dim;
-	gpu->transformer_ffn = feedforward_network_dimension;
+	gpu->transformer_ffn = feedforward_dimension;
 
 	size_t router_elements = hidden_dim * num_experts;
-	size_t ffn_expert_elements = num_experts * hidden_dim * feedforward_network_dimension;
+	size_t ffn_expert_elements = num_experts * hidden_dim * feedforward_dimension;
 
 	float bound = 1.0f / sqrtf(static_cast<float>(hidden_dim));
 

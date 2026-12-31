@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_decompress_video
-#define include_decompress_video
+#ifndef AXIOM_DECOMPRESS_VIDEO_HPP
+#define AXIOM_DECOMPRESS_VIDEO_HPP
 
 #include <cstdint>
 #include <filesystem>
@@ -40,4 +40,4 @@ public:
 	static DecodedVideo decompress_mkv(const std::filesystem::path& file_path);
 };
 
-#endif // include_decompress_video
+#endif // AXIOM_DECOMPRESS_VIDEO_HPP

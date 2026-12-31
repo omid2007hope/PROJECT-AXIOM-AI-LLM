@@ -30,7 +30,7 @@ void write_little_u32(uint8_t* destination, uint32_t value)
 {
 	std::memcpy(destination, &value, sizeof(uint32_t));
 }
-void write_little_i32(uint8_t* destination, int32_t value)
+void write_signed_integer(uint8_t* destination, int32_t value)
 {
 	std::memcpy(destination, &value, sizeof(int32_t));
 }
@@ -107,14 +107,14 @@ bool CompressImage::pixels_to_bmp(const std::vector<uint8_t>& pixels,
 	// DIB Info Header (40 bytes, BITMAPINFOHEADER)
 	uint8_t info_header[40] = {0};
 	write_little_u32(&info_header[0], 40);
-	write_little_i32(&info_header[4], width);
-	write_little_i32(&info_header[8], height); // Positive = bottom-up
+	write_signed_integer(&info_header[4], width);
+	write_signed_integer(&info_header[8], height); // Positive = bottom-up
 	write_little_u16(&info_header[12], 1);     // Planes
 	write_little_u16(&info_header[14], 24);    // 24-bit RGB
 	write_little_u32(&info_header[16], 0);     // BI_RGB uncompressed
 	write_little_u32(&info_header[20], image_size);
-	write_little_i32(&info_header[24], 2835); // 72 DPI
-	write_little_i32(&info_header[28], 2835);
+	write_signed_integer(&info_header[24], 2835); // 72 DPI
+	write_signed_integer(&info_header[28], 2835);
 	out.write(reinterpret_cast<const char*>(info_header), 40);
 
 	// BMP stores rows bottom-up in BGR pixel order

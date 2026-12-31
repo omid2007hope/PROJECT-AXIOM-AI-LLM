@@ -35,7 +35,7 @@ extern "C"
 	                                      GpuActivations* gpu_activations,
 	                                      size_t sequence_length,
 	                                      size_t embedding_dim,
-	                                      size_t feedforward_network_dimension,
+	                                      size_t feedforward_dimension,
 	                                      void* stream);
 
 	// Run compute_mixture_experts and add result into hidden_states in-place (caller: ai.cpp).
@@ -44,7 +44,7 @@ extern "C"
 	                                      GpuActivations* gpu_activations,
 	                                      size_t sequence_length,
 	                                      size_t embedding_dim,
-	                                      size_t feedforward_network_dimension,
+	                                      size_t feedforward_dimension,
 	                                      void* stream);
 
 	// Analytical Top-2 MoE backward into input_gradient and expert/router grad buffers (caller: backward_pass.cu).
@@ -55,7 +55,7 @@ extern "C"
 	                                       const GpuActivations* gpu_activations,
 	                                       size_t sequence_length,
 	                                       size_t embedding_dim,
-	                                       size_t feedforward_network_dimension,
+	                                       size_t feedforward_dimension,
 	                                       float gradient_scale,
 	                                       void* stream);
 

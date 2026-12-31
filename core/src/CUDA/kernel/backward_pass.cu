@@ -899,7 +899,7 @@ __global__ static void backward_pass_adamw_kernel(
 //   dz_vector       -> d_dz FP32 output gradient [out_dim]
 //   dx_out          -> d_dx FP32 input gradient output [in_dim]
 //   in_dim, out_dim -> layer input & output widths
-__global__ static void compute_input_gradient(const float* __restrict__ W_master,
+__global__ static void compute_input_kernel(const float* __restrict__ W_master,
                                               const float* __restrict__ dz_vector,
                                               float* __restrict__ dx_out,
                                               size_t in_dim,
@@ -925,7 +925,7 @@ __global__ static void compute_input_gradient(const float* __restrict__ W_master
 //   scale_weights     -> optional gamma (final_scale / {attention,feedforward}_scale)
 //   scale_grad_accum  -> optional FP32 gamma gradient accumulator [D]
 //   scale_grad_factor -> scale applied to accumulated gamma grads (default 1.0f)
-__global__ static void backward_rms_norm(const __nv_bfloat16* __restrict__ normalized_output,
+__global__ static void rms_backward_kernel(const __nv_bfloat16* __restrict__ normalized_output,
                                          const float* __restrict__ inv_rms_ptr,
                                          float* __restrict__ dx_inout,
                                          size_t S,
@@ -1012,7 +1012,7 @@ __global__ static void backward_rms_norm(const __nv_bfloat16* __restrict__ norma
 //   emb_dim             -> embedding width
 //   learning_rate       -> base LR (scaled by 1 / sqrt(emb_dim))
 //   seq_scale           -> logit grad multiplier (default 1.0f)
-__global__ static void update_output_head(const float* __restrict__ probs,
+__global__ static void update_head_kernel(const float* __restrict__ probs,
                                           const __nv_bfloat16* __restrict__ y,
                                           const __nv_bfloat16* __restrict__ target,
                                           float* __restrict__ table_master,
@@ -1154,7 +1154,7 @@ __global__ static void backward_scatter_embeddings_kernel(const uint32_t* __rest
 //   num_tokens          -> sequence token count
 //   embedding_dim       -> embedding width
 //   vocab_size          -> vocabulary bounds check
-__global__ static void sync_scattered_embeddings(const uint32_t* __restrict__ token_ids,
+__global__ static void sync_embeddings_kernel(const uint32_t* __restrict__ token_ids,
                                                  float* __restrict__ table_master,
                                                  __nv_bfloat16* __restrict__ table,
                                                  size_t num_tokens,
@@ -1192,7 +1192,7 @@ __global__ static void sync_scattered_embeddings(const uint32_t* __restrict__ to
 //   embedding_dim  -> embedding width
 //   vocab_size     -> vocabulary bounds check
 //   gradient_scale -> gradient accumulation multiplier (default 1.0f)
-__global__ static void accumulate_scatter_grad_kernel(const uint32_t* __restrict__ token_ids,
+__global__ static void scatter_gradient_kernel(const uint32_t* __restrict__ token_ids,
                                                       float* __restrict__ grad_table,
                                                       const float* __restrict__ dx_in,
                                                       size_t num_tokens,
@@ -1221,7 +1221,7 @@ __global__ static void accumulate_scatter_grad_kernel(const uint32_t* __restrict
 // Block-reduce g_sq (up to 8 warps) and atomicAdd total into telemetry_grad_sq if finite and > 0.
 //   g_sq              -> per-thread squared gradient partial sum
 //   telemetry_grad_sq -> destination FP32 accumulator (nullable)
-__device__ static void accumulate_block_grad_sq(float g_sq, float* __restrict__ telemetry_grad_sq)
+__device__ static void sum_gradient_squares(float g_sq, float* __restrict__ telemetry_grad_sq)
 {
 	if (!telemetry_grad_sq)
 		return;
@@ -1257,7 +1257,7 @@ __device__ static void accumulate_block_grad_sq(float g_sq, float* __restrict__ 
 //   start_element    -> first element index (skips PAD row when > 0)
 //   total_elements   -> exclusive upper element bound
 //   norm_squared_out -> FP32 device accumulator for ||g||^2
-__global__ static void accumulate_norm_squared(const float* __restrict__ grad_data,
+__global__ static void norm_square_kernel(const float* __restrict__ grad_data,
                                                size_t start_element,
                                                size_t total_elements,
                                                float* __restrict__ norm_squared_out)
@@ -1274,13 +1274,13 @@ __global__ static void accumulate_norm_squared(const float* __restrict__ grad_da
 			g_sq += g * g;
 		}
 	}
-	accumulate_block_grad_sq(g_sq, norm_squared_out);
+	sum_gradient_squares(g_sq, norm_squared_out);
 }
 
 // Single-thread atomicAdd of finite positive *src into *dst.
 //   dst -> target FP32 accumulator (nullable)
 //   src -> source FP32 scalar (nullable)
-__global__ static void add_scalar_value(float* __restrict__ dst, const float* __restrict__ src)
+__global__ static void add_scalar_kernel(float* __restrict__ dst, const float* __restrict__ src)
 {
 	if (threadIdx.x == 0 && blockIdx.x == 0 && dst != nullptr && src != nullptr)
 	{
@@ -1404,7 +1404,7 @@ __global__ static void fused_matrix_adamw_kernel(
 			W[idx] = __float2bfloat16(w_val);
 		}
 	}
-	accumulate_block_grad_sq(g_sq, telemetry_grad_sq);
+	sum_gradient_squares(g_sq, telemetry_grad_sq);
 }
 
 // Grid-stride weight-decay SGD (lr / sqrt(in_dim)) for FP32 master + BF16 mirror with optional norm clip.
@@ -1467,13 +1467,13 @@ __global__ static void fused_matrix_sgd_kernel(
 			W[idx] = __float2bfloat16(w_val);
 		}
 	}
-	accumulate_block_grad_sq(g_sq, telemetry_grad_sq);
+	sum_gradient_squares(g_sq, telemetry_grad_sq);
 }
 
 // Launch fused_matrix_adamw_kernel or fused_matrix_sgd_kernel on embeddings (skips PAD row 0).
 //   gpu_embeddings      -> table master/BF16 & AdamW state owner
-//   d_grad_E            -> FP32 embedding gradient buffer [vocab_sz, emb_dim]
-//   vocab_sz, emb_dim   -> active vocabulary & embedding dims
+//   d_grad_E            -> FP32 embedding gradient buffer [vocabulary_size, emb_dim]
+//   vocabulary_size, emb_dim   -> active vocabulary & embedding dims
 //   learning_rate       -> host fallback LR
 //   step_count          -> optimizer step for bias correction
 //   use_adamw           -> true for AdamW (if d_m/d_v exist), false for SGD
@@ -1485,7 +1485,7 @@ __global__ static void fused_matrix_sgd_kernel(
 //   max_grad_norm       -> clip threshold (default 0.0f)
 static bool apply_embedding_optimizer(GpuEmbeddings* gpu_embeddings,
                                       const float* d_grad_E,
-                                      size_t vocab_sz,
+                                      size_t vocabulary_size,
                                       size_t emb_dim,
                                       float learning_rate,
                                       uint64_t step_count,
@@ -1497,10 +1497,10 @@ static bool apply_embedding_optimizer(GpuEmbeddings* gpu_embeddings,
                                       const float* device_grad_norm_sq = nullptr,
                                       float max_grad_norm = 0.0f)
 {
-	if (!gpu_embeddings || !d_grad_E || vocab_sz <= 1 || emb_dim == 0)
+	if (!gpu_embeddings || !d_grad_E || vocabulary_size <= 1 || emb_dim == 0)
 		return true;
 
-	size_t grad_e_elements = vocab_sz * emb_dim;
+	size_t grad_e_elements = vocabulary_size * emb_dim;
 	size_t active_elements = grad_e_elements - emb_dim;
 	constexpr int e_threads = 256;
 	int e_blocks =
@@ -1599,19 +1599,19 @@ extern "C" CUDA_API bool backward_scatter_embeddings(const GpuPortion* gpu_porti
 
 	if ((apply_adamw || accumulate_only) && gpu_activations && gpu_activations->d_grad_table)
 	{
-		size_t vocab_sz = (gpu_embeddings->active_vocab_size > 0)
+		size_t vocabulary_size = (gpu_embeddings->active_vocab_size > 0)
 		                      ? gpu_embeddings->active_vocab_size
 		                      : gpu_embeddings->vocab_size;
-		size_t needed_elems = vocab_sz * embedding_dim;
+		size_t needed_elems = vocabulary_size * embedding_dim;
 		if (gpu_activations->grad_table_capacity >= needed_elems)
 		{
-			accumulate_scatter_grad_kernel<<<blocks, threads, 0, s>>>(
+			scatter_gradient_kernel<<<blocks, threads, 0, s>>>(
 			    static_cast<const uint32_t*>(gpu_portion->d_token_ids[buffer_index]),
 			    static_cast<float*>(gpu_activations->d_grad_table),
 			    static_cast<const float*>(d_dx),
 			    num_tokens,
 			    embedding_dim,
-			    vocab_sz,
+			    vocabulary_size,
 			    gradient_scale);
 			if (!CUDA_CHECK(cudaGetLastError()))
 				return false;
@@ -1629,7 +1629,7 @@ extern "C" CUDA_API bool backward_scatter_embeddings(const GpuPortion* gpu_porti
 				if (!apply_embedding_optimizer(
 				        gpu_embeddings,
 				        static_cast<const float*>(gpu_activations->d_grad_table),
-				        vocab_sz,
+				        vocabulary_size,
 				        embedding_dim,
 				        learning_rate,
 				        gpu_weights->step_count,
@@ -1698,7 +1698,7 @@ extern "C" CUDA_API bool backward_scatter_embeddings(const GpuPortion* gpu_porti
 	    learning_rate,
 	    update_table);
 
-	sync_scattered_embeddings<<<blocks, threads, 0, s>>>(
+	sync_embeddings_kernel<<<blocks, threads, 0, s>>>(
 	    static_cast<const uint32_t*>(gpu_portion->d_token_ids[buffer_index]),
 	    static_cast<float*>(gpu_embeddings->d_table_master),
 	    static_cast<__nv_bfloat16*>(gpu_embeddings->d_table),
@@ -1851,7 +1851,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 	}
 
 	bool is_token_training = gpu_portion->token_ids_active[buffer_index];
-	size_t vocab_sz =
+	size_t vocabulary_size =
 	    (gpu_embeddings && gpu_embeddings->d_table)
 	        ? (gpu_embeddings->active_vocab_size > 0 ? gpu_embeddings->active_vocab_size
 	                                                 : gpu_embeddings->vocab_size)
@@ -1900,9 +1900,9 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 		constexpr float ce_loss_scale = 1024.0f;
 		const size_t tile_rows = std::min(sequence_length, logit_tile_rows);
 		const size_t float_tile_bytes =
-		    ((tile_rows * vocab_sz * sizeof(float)) + 255U) & ~static_cast<size_t>(255U);
+		    ((tile_rows * vocabulary_size * sizeof(float)) + 255U) & ~static_cast<size_t>(255U);
 		const size_t bf16_tile_bytes =
-		    ((tile_rows * vocab_sz * sizeof(__nv_bfloat16)) + 255U) & ~static_cast<size_t>(255U);
+		    ((tile_rows * vocabulary_size * sizeof(__nv_bfloat16)) + 255U) & ~static_cast<size_t>(255U);
 		const size_t tile_total_bytes = float_tile_bytes + bf16_tile_bytes;
 
 		if (!ensure_device_buffer(&non_const_act->d_seq_logits,
@@ -1925,9 +1925,9 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			return false;
 		}
 
-		if (has_embeddings && vocab_sz > 1)
+		if (has_embeddings && vocabulary_size > 1)
 		{
-			size_t grad_e_elements = vocab_sz * emb_dim;
+			size_t grad_e_elements = vocabulary_size * emb_dim;
 			if (!ensure_device_buffer(&non_const_act->d_grad_table,
 			                          &non_const_act->grad_table_capacity,
 			                          grad_e_elements,
@@ -1950,7 +1950,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			                              emb_tbl,
 			                              d_tile_logits_f32,
 			                              static_cast<int>(chunk_s),
-			                              static_cast<int>(vocab_sz),
+			                              static_cast<int>(vocabulary_size),
 			                              static_cast<int>(emb_dim),
 			                              stream))
 			{
@@ -1967,7 +1967,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			    s0,
 			    chunk_s,
 			    sequence_length,
-			    vocab_sz,
+			    vocabulary_size,
 			    inv_temp,
 			    ce_loss_scale);
 			if (!CUDA_CHECK(cudaGetLastError()))
@@ -1980,7 +1980,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			                           non_const_act->d_dh_bf16,
 			                           static_cast<int>(chunk_s),
 			                           static_cast<int>(emb_dim),
-			                           static_cast<int>(vocab_sz),
+			                           static_cast<int>(vocabulary_size),
 			                           false,
 			                           false,
 			                           stream))
@@ -2001,14 +2001,14 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 				return false;
 			}
 
-			if (has_embeddings && vocab_sz > 1)
+			if (has_embeddings && vocabulary_size > 1)
 			{
 				const float tile_beta = (s0 == 0 && !accumulate_existing) ? 0.0f : 1.0f;
 				const float tile_alpha = gradient_scale / ce_loss_scale;
 				if (!accumulate_transpose_left(d_tile_dz_bf16,
 				                               x_tile,
 				                               static_cast<float*>(non_const_act->d_grad_table),
-				                               static_cast<int>(vocab_sz),
+				                               static_cast<int>(vocabulary_size),
 				                               static_cast<int>(emb_dim),
 				                               static_cast<int>(chunk_s),
 				                               tile_alpha,
@@ -2046,7 +2046,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 
 			int norm_threads =
 			    static_cast<int>(std::max<size_t>(32, std::min<size_t>(1024, emb_dim)));
-			backward_rms_norm<<<static_cast<int>(sequence_length), norm_threads, 0, stream>>>(
+			rms_backward_kernel<<<static_cast<int>(sequence_length), norm_threads, 0, stream>>>(
 			    ctx_base,
 			    static_cast<const float*>(gpu_activations->d_inv_rms),
 			    dx_base,
@@ -2062,7 +2062,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			}
 		}
 
-		if (has_embeddings && vocab_sz > 1 && !defer_embedding_update)
+		if (has_embeddings && vocabulary_size > 1 && !defer_embedding_update)
 		{
 			float* grad_sq_slot =
 			    non_const_act->d_loss
@@ -2073,7 +2073,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			const float* dev_rate = static_cast<const float*>(non_const_act->active_learning_rate);
 			if (!apply_embedding_optimizer(gpu_embeddings,
 			                               static_cast<const float*>(non_const_act->d_grad_table),
-			                               vocab_sz,
+			                               vocabulary_size,
 			                               emb_dim,
 			                               learning_rate,
 			                               gpu_weights->step_count,
@@ -2140,7 +2140,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 		    static_cast<float*>(non_const_act->d_dz),
 		    static_cast<float*>(non_const_act->d_loss),
 		    output_dim,
-		    vocab_sz,
+		    vocabulary_size,
 		    emb_dim,
 		    is_token_training,
 		    inv_temp);
@@ -2178,7 +2178,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			}
 			int dx_threads = 256;
 			int dx_blocks = static_cast<int>((input_dim + dx_threads - 1) / dx_threads);
-			compute_input_gradient<<<dx_blocks, dx_threads, 0, stream>>>(
+			compute_input_kernel<<<dx_blocks, dx_threads, 0, stream>>>(
 			    static_cast<const float*>(gpu_weights->d_weights_master),
 			    static_cast<const float*>(non_const_act->d_dz),
 			    static_cast<float*>(non_const_gpu->d_dx[buffer_index]),
@@ -2194,7 +2194,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 				                                              : (input_dim / emb_dim_sz);
 				int norm_threads =
 				    static_cast<int>(std::max<size_t>(32, std::min<size_t>(1024, emb_dim_sz)));
-				backward_rms_norm<<<static_cast<int>(num_tok), norm_threads, 0, stream>>>(
+				rms_backward_kernel<<<static_cast<int>(num_tok), norm_threads, 0, stream>>>(
 				    static_cast<const __nv_bfloat16*>(gpu_portion->d_context_window[buffer_index]),
 				    static_cast<const float*>(gpu_activations->d_inv_rms),
 				    static_cast<float*>(non_const_gpu->d_dx[buffer_index]),
@@ -2268,17 +2268,17 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 	if (has_embeddings)
 	{
 		if (!is_transformer_readout && is_token_training && gpu_activations->d_probs &&
-		    emb_dim == output_dim && vocab_sz > 0)
+		    emb_dim == output_dim && vocabulary_size > 0)
 		{
 			int head_threads = 256;
-			int head_blocks = static_cast<int>(vocab_sz);
-			update_output_head<<<head_blocks, head_threads, 0, stream>>>(
+			int head_blocks = static_cast<int>(vocabulary_size);
+			update_head_kernel<<<head_blocks, head_threads, 0, stream>>>(
 			    static_cast<const float*>(gpu_activations->d_probs),
 			    static_cast<const __nv_bfloat16*>(gpu_activations->d_output),
 			    static_cast<const __nv_bfloat16*>(gpu_portion->d_target[buffer_index]),
 			    static_cast<float*>(gpu_embeddings->d_table_master),
 			    static_cast<__nv_bfloat16*>(gpu_embeddings->d_table),
-			    vocab_sz,
+			    vocabulary_size,
 			    emb_dim,
 			    learning_rate,
 			    1.0f);
@@ -2302,7 +2302,7 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			    learning_rate,
 			    update_table);
 
-			sync_scattered_embeddings<<<blocks, threads, 0, stream>>>(
+			sync_embeddings_kernel<<<blocks, threads, 0, stream>>>(
 			    static_cast<const uint32_t*>(gpu_portion->d_token_ids[buffer_index]),
 			    static_cast<float*>(gpu_embeddings->d_table_master),
 			    static_cast<__nv_bfloat16*>(gpu_embeddings->d_table),
@@ -2388,16 +2388,16 @@ extern "C" CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 
 	*out_loss = 0.0;
 	cudaStream_t stream = static_cast<cudaStream_t>(gpu_portion->stream[buffer_index]);
-	size_t vocab_sz = (gpu_embeddings->active_vocab_size > 0) ? gpu_embeddings->active_vocab_size
+	size_t vocabulary_size = (gpu_embeddings->active_vocab_size > 0) ? gpu_embeddings->active_vocab_size
 	                                                          : gpu_embeddings->vocab_size;
-	if (vocab_sz == 0)
+	if (vocabulary_size == 0)
 	{
 		return false;
 	}
 
 	constexpr size_t logit_tile_rows = 128U;
 	const size_t tile_rows = std::min(sequence_length, logit_tile_rows);
-	const size_t tile_bytes = tile_rows * vocab_sz * sizeof(float);
+	const size_t tile_bytes = tile_rows * vocabulary_size * sizeof(float);
 	if (!ensure_device_buffer(
 	        &gpu_activations->d_seq_logits, &gpu_activations->logits_capacity, tile_bytes, 1U))
 	{
@@ -2429,7 +2429,7 @@ extern "C" CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 		                              gpu_embeddings->d_table,
 		                              d_tile_logits_f32,
 		                              static_cast<int>(chunk_s),
-		                              static_cast<int>(vocab_sz),
+		                              static_cast<int>(vocabulary_size),
 		                              static_cast<int>(embedding_dim),
 		                              stream))
 		{
@@ -2444,7 +2444,7 @@ extern "C" CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 		    s0,
 		    chunk_s,
 		    sequence_length,
-		    vocab_sz,
+		    vocabulary_size,
 		    inv_temp);
 		if (!CUDA_CHECK(cudaGetLastError()))
 		{
@@ -2485,7 +2485,7 @@ extern "C" CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 //   embedding_dim   -> model width D
 //   head_dim        -> per-head dim (<= 64)
 //   scale           -> 1 / sqrt(head_dim)
-__global__ static void attention_backward_query(const __nv_bfloat16* __restrict__ grad_output,
+__global__ static void query_backward_kernel(const __nv_bfloat16* __restrict__ grad_output,
                                                 const __nv_bfloat16* __restrict__ query,
                                                 const __nv_bfloat16* __restrict__ key,
                                                 const __nv_bfloat16* __restrict__ value,
@@ -2702,7 +2702,7 @@ __global__ static void attention_backward_query(const __nv_bfloat16* __restrict_
 //   embedding_dim        -> model width D
 //   head_dim             -> per-head dim (<= 64)
 //   scale                -> 1 / sqrt(head_dim)
-__global__ static void attention_backward_keys(const __nv_bfloat16* __restrict__ grad_output,
+__global__ static void key_backward_kernel(const __nv_bfloat16* __restrict__ grad_output,
                                                const __nv_bfloat16* __restrict__ query,
                                                const __nv_bfloat16* __restrict__ key,
                                                const __nv_bfloat16* __restrict__ value,
@@ -2880,7 +2880,7 @@ __device__ __forceinline__ void load_head_tile(const __nv_bfloat16* __restrict__
 //   sequence_length -> sequence rows S
 //   embedding_dim   -> model width D
 //   scale           -> 1 / sqrt(64)
-__global__ static void tensor_backward_query(const __nv_bfloat16* __restrict__ grad_output,
+__global__ static void tensor_query_kernel(const __nv_bfloat16* __restrict__ grad_output,
                                              const __nv_bfloat16* __restrict__ query,
                                              const __nv_bfloat16* __restrict__ key,
                                              const __nv_bfloat16* __restrict__ value,
@@ -3181,7 +3181,7 @@ __global__ static void tensor_backward_query(const __nv_bfloat16* __restrict__ g
 //   sequence_length      -> sequence rows S
 //   embedding_dim        -> model width D
 //   scale                -> 1 / sqrt(64)
-__global__ static void tensor_backward_keys(const __nv_bfloat16* __restrict__ grad_output,
+__global__ static void tensor_key_kernel(const __nv_bfloat16* __restrict__ grad_output,
                                             const __nv_bfloat16* __restrict__ query,
                                             const __nv_bfloat16* __restrict__ key,
                                             const __nv_bfloat16* __restrict__ value,
@@ -3520,7 +3520,7 @@ extern "C" CUDA_API bool fused_causal_backward(const void* grad_output,
 		          static_cast<unsigned int>(num_heads));
 		dim3 block(128);
 
-		tensor_backward_query<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
+		tensor_query_kernel<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
 		                                             static_cast<const __nv_bfloat16*>(query),
 		                                             static_cast<const __nv_bfloat16*>(key),
 		                                             static_cast<const __nv_bfloat16*>(value),
@@ -3531,7 +3531,7 @@ extern "C" CUDA_API bool fused_causal_backward(const void* grad_output,
 		                                             embedding_dim,
 		                                             scale);
 
-		tensor_backward_keys<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
+		tensor_key_kernel<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
 		                                            static_cast<const __nv_bfloat16*>(query),
 		                                            static_cast<const __nv_bfloat16*>(key),
 		                                            static_cast<const __nv_bfloat16*>(value),
@@ -3551,7 +3551,7 @@ extern "C" CUDA_API bool fused_causal_backward(const void* grad_output,
 	          static_cast<unsigned int>(num_heads));
 	dim3 block(128);
 
-	attention_backward_query<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
+	query_backward_kernel<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
 	                                                static_cast<const __nv_bfloat16*>(query),
 	                                                static_cast<const __nv_bfloat16*>(key),
 	                                                static_cast<const __nv_bfloat16*>(value),
@@ -3563,7 +3563,7 @@ extern "C" CUDA_API bool fused_causal_backward(const void* grad_output,
 	                                                head_dim,
 	                                                scale);
 
-	attention_backward_keys<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
+	key_backward_kernel<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(grad_output),
 	                                               static_cast<const __nv_bfloat16*>(query),
 	                                               static_cast<const __nv_bfloat16*>(key),
 	                                               static_cast<const __nv_bfloat16*>(value),
@@ -3591,7 +3591,7 @@ __device__ __forceinline__ float clamp_finite_grad(float value)
 //   d_target       -> FP32 accumulator buffer (in/out)
 //   d_source       -> FP32 addend buffer
 //   total_elements -> element count
-__global__ static void add_residual_gradient(float* __restrict__ d_target,
+__global__ static void add_residual_kernel(float* __restrict__ d_target,
                                              const float* __restrict__ d_source,
                                              size_t total_elements)
 {
@@ -3608,7 +3608,7 @@ __global__ static void add_residual_gradient(float* __restrict__ d_target,
 //   second_source    -> FP32 second term
 //   third_source     -> FP32 third term
 //   total_elements   -> element count
-__global__ static void sum_three_gradients(float* __restrict__ target_and_first,
+__global__ static void sum_gradients_kernel(float* __restrict__ target_and_first,
                                            const float* __restrict__ second_source,
                                            const float* __restrict__ third_source,
                                            size_t total_elements)
@@ -3627,7 +3627,7 @@ __global__ static void sum_three_gradients(float* __restrict__ target_and_first,
 //   dst            -> BF16 output buffer
 //   total_elements -> element count
 //   clamp_range    -> unused flag
-__global__ static void float_to_bf16_grad_kernel(const float* __restrict__ src,
+__global__ static void cast_gradient_kernel(const float* __restrict__ src,
                                                  __nv_bfloat16* __restrict__ dst,
                                                  size_t total_elements,
                                                  bool clamp_range)
@@ -3703,7 +3703,7 @@ static float calc_l1_norm(const float* d_data, size_t n, cudaStream_t s)
 //   sequence_length      -> sequence rows S
 //   embedding_dim        -> model width D
 //   num_heads            -> attention head count
-//   ffn_dim              -> SwiGLU / expert intermediate width F
+//   feedforward_dimension -> SwiGLU / expert intermediate width F
 //   learning_rate        -> optimizer LR for immediate mode
 //   stream               -> CUDA launch stream
 //   advance_step         -> increment step_count when !accumulate_gradients
@@ -3719,7 +3719,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
                                                     size_t sequence_length,
                                                     size_t embedding_dim,
                                                     size_t num_heads,
-                                                    size_t ffn_dim,
+                                                    size_t feedforward_dimension,
                                                     float learning_rate,
                                                     void* stream,
                                                     bool advance_step,
@@ -3730,7 +3730,8 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 {
 	(void)hidden_states;
 	if (!grad_output || !gpu_weights || !gpu_activations || sequence_length == 0 ||
-	    embedding_dim == 0 || num_heads == 0 || ffn_dim == 0 || (embedding_dim % num_heads) != 0)
+	    embedding_dim == 0 || num_heads == 0 || feedforward_dimension == 0 ||
+	    (embedding_dim % num_heads) != 0)
 	{
 		return false;
 	}
@@ -3738,9 +3739,9 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 	cudaStream_t s = (cudaStream_t)stream;
 	int S = static_cast<int>(sequence_length);
 	int D = static_cast<int>(embedding_dim);
-	int F = static_cast<int>(ffn_dim);
+	int F = static_cast<int>(feedforward_dimension);
 	size_t total_seq_dim = sequence_length * embedding_dim;
-	size_t total_seq_ffn = sequence_length * ffn_dim;
+	size_t total_seq_ffn = sequence_length * feedforward_dimension;
 	size_t max_temp_elems = (total_seq_ffn > total_seq_dim) ? total_seq_ffn : total_seq_dim;
 
 	auto align_up_256 = [](size_t bytes) -> size_t
@@ -3917,7 +3918,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 	if (use_moe)
 	{
 		const size_t router_elems = embedding_dim * gpu_weights->expert_count;
-		const size_t expert_elems = gpu_weights->expert_count * embedding_dim * ffn_dim;
+		const size_t expert_elems = gpu_weights->expert_count * embedding_dim * feedforward_dimension;
 		if (!ensure_gradient_slot(&gpu_weights->router_gradient,
 		                          &gpu_weights->router_gradient_capacity,
 		                          router_elems,
@@ -3959,7 +3960,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 		                              gpu_activations,
 		                              sequence_length,
 		                              embedding_dim,
-		                              ffn_dim,
+		                              feedforward_dimension,
 		                              gradient_scale,
 		                              s))
 		{
@@ -4003,7 +4004,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 		// 1. W_down gradient & input gradient into SwiGLU via CUTLASS Tensor Cores
 		float* down_target =
 		    accumulate_gradients ? static_cast<float*>(gpu_weights->down_gradient) : d_grad_weight;
-		float_to_bf16_grad_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
+		cast_gradient_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 		    static_cast<const float*>(grad_output), d_grad_bf16_temp, total_seq_dim, false);
 		if (!accumulate_transpose_left(gpu_activations->d_intermediate_swiglu,
 		                               d_grad_bf16_temp,
@@ -4036,7 +4037,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 		}
 
 		// 2. SwiGLU backward -> d_grad_gate_float and d_grad_up_float
-		float_to_bf16_grad_kernel<<<conv_sf_blocks, conv_threads, 0, s>>>(
+		cast_gradient_kernel<<<conv_sf_blocks, conv_threads, 0, s>>>(
 		    d_grad_gate_float, d_grad_bf16_temp, total_seq_ffn, false);
 		if (!swiglu_backward(d_grad_bf16_temp,
 		                     gpu_activations->d_intermediate_gate,
@@ -4052,7 +4053,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 		// 3. W_gate gradient & input gradient -> d_grad_mid_float
 		float* gate_target =
 		    accumulate_gradients ? static_cast<float*>(gpu_weights->gate_gradient) : d_grad_weight;
-		float_to_bf16_grad_kernel<<<conv_sf_blocks, conv_threads, 0, s>>>(
+		cast_gradient_kernel<<<conv_sf_blocks, conv_threads, 0, s>>>(
 		    d_grad_gate_float, d_grad_bf16_temp, total_seq_ffn, false);
 		if (!accumulate_transpose_left(gpu_activations->d_normalized_feedforward,
 		                               d_grad_bf16_temp,
@@ -4082,7 +4083,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 		// 4. W_up gradient & input gradient -> d_grad_temp_sd
 		float* up_target =
 		    accumulate_gradients ? static_cast<float*>(gpu_weights->up_gradient) : d_grad_weight;
-		float_to_bf16_grad_kernel<<<conv_sf_blocks, conv_threads, 0, s>>>(
+		cast_gradient_kernel<<<conv_sf_blocks, conv_threads, 0, s>>>(
 		    d_grad_up_float, d_grad_bf16_temp, total_seq_ffn, false);
 		if (!accumulate_transpose_left(gpu_activations->d_normalized_feedforward,
 		                               d_grad_bf16_temp,
@@ -4109,12 +4110,12 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 			                      weight_decay);
 		}
 
-		add_residual_gradient<<<conv_sd_blocks, conv_threads, 0, s>>>(
+		add_residual_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 		    d_grad_mid_float, d_grad_temp_sd, total_seq_dim);
 	}
 
 	// 5. FFN Pre-Norm + Residual Highway (including learnable feedforward_scale gamma)
-	backward_rms_norm<<<S, norm_threads, 0, s>>>(
+	rms_backward_kernel<<<S, norm_threads, 0, s>>>(
 	    static_cast<const __nv_bfloat16*>(gpu_activations->d_normalized_feedforward),
 	    static_cast<const float*>(gpu_activations->d_feedforward_scale),
 	    d_grad_mid_float,
@@ -4133,13 +4134,13 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 		                      embedding_dim,
 		                      0.0f);
 	}
-	add_residual_gradient<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	add_residual_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_mid_float, static_cast<const float*>(grad_output), total_seq_dim);
 
 	// 6. W_output gradient & input gradient into attention output
 	float* output_target =
 	    accumulate_gradients ? static_cast<float*>(gpu_weights->output_gradient) : d_grad_weight;
-	float_to_bf16_grad_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	cast_gradient_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_mid_float, d_grad_bf16_temp, total_seq_dim, false);
 	if (!accumulate_transpose_left(gpu_activations->d_attention_output,
 	                               d_grad_bf16_temp,
@@ -4167,7 +4168,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 	}
 
 	// 7. FlashAttention Causal Backward -> d_grad_q_float, d_grad_k_float, d_grad_v_float
-	float_to_bf16_grad_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	cast_gradient_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_temp_sd, d_grad_bf16_temp, total_seq_dim, false);
 	if (!fused_causal_backward(d_grad_bf16_temp,
 	                           gpu_activations->d_query,
@@ -4203,7 +4204,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 	// 8. W_Q, W_K, W_V gradients & input projections via CUTLASS Tensor Cores
 	float* query_target =
 	    accumulate_gradients ? static_cast<float*>(gpu_weights->query_gradient) : d_grad_weight;
-	float_to_bf16_grad_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	cast_gradient_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_q_float, d_grad_bf16_temp, total_seq_dim, false);
 	if (!accumulate_transpose_left(gpu_activations->d_normalized_attention,
 	                               d_grad_bf16_temp,
@@ -4232,7 +4233,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 
 	float* key_target =
 	    accumulate_gradients ? static_cast<float*>(gpu_weights->key_gradient) : d_grad_weight;
-	float_to_bf16_grad_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	cast_gradient_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_k_float, d_grad_bf16_temp, total_seq_dim, false);
 	if (!accumulate_transpose_left(gpu_activations->d_normalized_attention,
 	                               d_grad_bf16_temp,
@@ -4261,7 +4262,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 
 	float* value_target =
 	    accumulate_gradients ? static_cast<float*>(gpu_weights->value_gradient) : d_grad_weight;
-	float_to_bf16_grad_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	cast_gradient_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_v_float, d_grad_bf16_temp, total_seq_dim, false);
 	if (!accumulate_transpose_left(gpu_activations->d_normalized_attention,
 	                               d_grad_bf16_temp,
@@ -4294,9 +4295,9 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 	}
 
 	// 9. Attention Pre-Norm + Residual Highway (including learnable attention_scale gamma)
-	sum_three_gradients<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	sum_gradients_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_attn_accum, d_grad_temp_sd, d_grad_q_float, total_seq_dim);
-	backward_rms_norm<<<S, norm_threads, 0, s>>>(
+	rms_backward_kernel<<<S, norm_threads, 0, s>>>(
 	    static_cast<const __nv_bfloat16*>(gpu_activations->d_normalized_attention),
 	    static_cast<const float*>(gpu_activations->d_attention_scale),
 	    d_grad_attn_accum,
@@ -4315,7 +4316,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 		                      embedding_dim,
 		                      0.0f);
 	}
-	add_residual_gradient<<<conv_sd_blocks, conv_threads, 0, s>>>(
+	add_residual_kernel<<<conv_sd_blocks, conv_threads, 0, s>>>(
 	    d_grad_mid_float, d_grad_attn_accum, total_seq_dim);
 
 	// 10. Copy input gradient into grad_input if requested
@@ -4345,8 +4346,8 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 // Two-pass global optimizer: reduce L2 grad norm across embeddings+layers, then apply clipped AdamW/SGD.
 // Caller: training.cpp.
 //   embeddings    -> optional tied embedding table & final_scale owner
-//   layers        -> transformer layer array [layer_count]
-//   layer_count   -> number of layers
+//   layers                  -> transformer layer array [transformer_layer_count]
+//   transformer_layer_count -> number of transformer layers
 //   readout_act   -> owns d_grad_table, gradient_norm_squared, d_loss, graph overrides
 //   learning_rate -> host fallback LR
 //   max_grad_norm -> global L2 clip threshold (disabled when <= 0)
@@ -4356,7 +4357,7 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 //   buffer_index  -> double-buffer slot (0 or 1)
 extern "C" CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
                                             GpuWeights* layers,
-                                            size_t layer_count,
+                                            size_t transformer_layer_count,
                                             GpuActivations* readout_act,
                                             float learning_rate,
                                             float max_grad_norm,
@@ -4365,7 +4366,7 @@ extern "C" CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
                                             const GpuPortion* gpu_portion,
                                             int buffer_index)
 {
-	if (!readout_act || (!embeddings && (layers == nullptr || layer_count == 0)))
+	if (!readout_act || (!embeddings && (layers == nullptr || transformer_layer_count == 0)))
 	{
 		return false;
 	}
@@ -4394,28 +4395,28 @@ extern "C" CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
 		constexpr int threads = 256;
 		const int blocks =
 		    static_cast<int>(std::min<size_t>((active + threads - 1U) / threads, 2048U));
-		accumulate_norm_squared<<<blocks, threads, 0, s>>>(
+		norm_square_kernel<<<blocks, threads, 0, s>>>(
 		    static_cast<const float*>(grad_ptr), start_elem, total_elems, d_norm_sq);
 	};
 
 	const size_t emb_dim = (embeddings && embeddings->embedding_dim > 0)
 	                           ? embeddings->embedding_dim
-	                           : ((layers && layer_count > 0) ? layers[0].transformer_dim : 0);
-	const size_t vocab_sz = (embeddings && embeddings->d_table)
+	                           : ((layers && transformer_layer_count > 0) ? layers[0].transformer_dim : 0);
+	const size_t vocabulary_size = (embeddings && embeddings->d_table)
 	                            ? (embeddings->active_vocab_size > 0 ? embeddings->active_vocab_size
 	                                                                 : embeddings->vocab_size)
 	                            : 0;
 
 	// Pass 1: Global squared L2 norm across embeddings, readout norm, and all transformer layers
-	if (embeddings && readout_act->d_grad_table && vocab_sz > 1 && emb_dim > 0)
+	if (embeddings && readout_act->d_grad_table && vocabulary_size > 1 && emb_dim > 0)
 	{
-		reduce_grad_norm(readout_act->d_grad_table, emb_dim, vocab_sz * emb_dim);
+		reduce_grad_norm(readout_act->d_grad_table, emb_dim, vocabulary_size * emb_dim);
 	}
 	if (embeddings && embeddings->final_scale_gradient && emb_dim > 0)
 	{
 		reduce_grad_norm(embeddings->final_scale_gradient, 0, emb_dim);
 	}
-	for (size_t l = 0; l < layer_count; ++l)
+	for (size_t l = 0; l < transformer_layer_count; ++l)
 	{
 		const size_t dim = layers[l].transformer_dim;
 		const size_t ffn = layers[l].transformer_ffn;
@@ -4447,14 +4448,14 @@ extern "C" CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
 	{
 		float* telemetry_grad_sq =
 		    static_cast<float*>(readout_act->d_loss) + telemetry_gradient_square;
-		add_scalar_value<<<1, 1, 0, s>>>(telemetry_grad_sq, d_norm_sq);
+		add_scalar_kernel<<<1, 1, 0, s>>>(telemetry_grad_sq, d_norm_sq);
 	}
 
 	uint64_t active_step = 1;
-	if (layers && layer_count > 0)
+	if (layers && transformer_layer_count > 0)
 	{
 		active_step = layers[0].step_count + 1;
-		for (size_t l = 0; l < layer_count; ++l)
+		for (size_t l = 0; l < transformer_layer_count; ++l)
 		{
 			layers[l].step_count = active_step;
 		}
@@ -4528,11 +4529,11 @@ extern "C" CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
 	};
 
 	// Pass 2: Apply single uniformly clipped optimizer update to every parameter tensor
-	if (embeddings && readout_act->d_grad_table && vocab_sz > 1 && emb_dim > 0)
+	if (embeddings && readout_act->d_grad_table && vocabulary_size > 1 && emb_dim > 0)
 	{
 		if (!apply_embedding_optimizer(embeddings,
 		                               static_cast<const float*>(readout_act->d_grad_table),
-		                               vocab_sz,
+		                               vocabulary_size,
 		                               emb_dim,
 		                               learning_rate,
 		                               active_step,
@@ -4559,7 +4560,7 @@ extern "C" CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
 		              0.0f);
 	}
 
-	for (size_t l = 0; l < layer_count; ++l)
+	for (size_t l = 0; l < transformer_layer_count; ++l)
 	{
 		const size_t dim = layers[l].transformer_dim;
 		const size_t ffn = layers[l].transformer_ffn;

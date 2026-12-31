@@ -44,7 +44,7 @@ extern "C"
 	                                           bool compute_output_probs = true);
 
 	// Benchmark fused CUTLASS BF16 GEMM (K multiple of 8). Caller: main.cpp.
-	CUDA_API bool run_cutlass_saturation_benchmark(int M,
+	CUDA_API bool benchmark_cutlass_saturation(int M,
 	                                               int N,
 	                                               int K,
 	                                               int iterations,
@@ -54,7 +54,7 @@ extern "C"
 	                                               double* out_stability_pct = nullptr);
 
 	// Benchmark VRAM copy bandwidth + integrity within free-VRAM safety headroom. Caller: main.cpp.
-	CUDA_API bool run_vram_saturation_benchmark(size_t safety_headroom_bytes,
+	CUDA_API bool benchmark_vram_saturation(size_t safety_headroom_bytes,
 	                                            size_t* out_allocated_bytes,
 	                                            double* out_bandwidth_gb_s,
 	                                            float* out_elapsed_ms,
@@ -121,7 +121,7 @@ extern "C"
 	                                        size_t sequence_length,
 	                                        size_t embedding_dim,
 	                                        size_t num_heads,
-	                                        size_t feedforward_network_dimension,
+	                                        size_t feedforward_dimension,
 	                                        void* stream);
 
 	CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
@@ -129,7 +129,7 @@ extern "C"
 	                                             size_t token_count,
 	                                             const GpuEmbeddings* embeddings,
 	                                             const GpuWeights* layers,
-	                                             size_t layer_count,
+	                                             size_t transformer_layer_count,
 	                                             size_t num_heads,
 	                                             size_t ffn_dim,
 	                                             void* const* key_caches,
@@ -152,11 +152,11 @@ extern "C"
 	                                   int token_pos,
 	                                   const GpuEmbeddings* embeddings,
 	                                   const GpuWeights* layers,
-	                                   size_t layer_count,
+	                                   size_t transformer_layer_count,
 	                                   size_t num_heads,
 	                                   size_t ffn_dim,
-	                                   void* const* key_caches,
-	                                   void* const* value_caches,
+	                                   void* const* kv_key_caches,
+	                                   void* const* kv_value_caches,
 	                                   size_t max_sequence_length,
 	                                   GpuActivations* scratch,
 	                                   float* out_logits,

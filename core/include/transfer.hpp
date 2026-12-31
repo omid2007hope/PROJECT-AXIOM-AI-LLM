@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_transfer
-#define include_transfer
+#ifndef AXIOM_TRANSFER_HPP
+#define AXIOM_TRANSFER_HPP
 
 #include <cstddef>
 #include <vector>

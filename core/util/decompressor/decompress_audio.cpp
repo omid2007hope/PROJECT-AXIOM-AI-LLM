@@ -28,7 +28,7 @@ uint32_t read_audio_u32(const uint8_t* bytes)
 	std::memcpy(&value, bytes, sizeof(uint32_t));
 	return value;
 }
-uint64_t read_audio_u64(const uint8_t* bytes)
+uint64_t read_audio_integer(const uint8_t* bytes)
 {
 	uint64_t value = 0;
 	std::memcpy(&value, bytes, sizeof(uint64_t));
@@ -171,7 +171,7 @@ DecodedAudio DecompressAudio::decompress_ogg(const std::filesystem::path& file_p
 			continue;
 		}
 
-		uint64_t granule = read_audio_u64(buffer.data() + pos + 6);
+		uint64_t granule = read_audio_integer(buffer.data() + pos + 6);
 		if (granule != UINT64_MAX && granule > max_granule)
 		{
 			max_granule = granule;

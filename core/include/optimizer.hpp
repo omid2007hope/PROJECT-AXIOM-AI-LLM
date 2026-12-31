@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_optimizer
-#define include_optimizer
+#ifndef AXIOM_OPTIMIZER_HPP
+#define AXIOM_OPTIMIZER_HPP
 
 #include <atomic>
 #include <chrono>

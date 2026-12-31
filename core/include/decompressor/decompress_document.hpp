@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_decompress_document
-#define include_decompress_document
+#ifndef AXIOM_DECOMPRESS_DOCUMENT_HPP
+#define AXIOM_DECOMPRESS_DOCUMENT_HPP
 
 #include <filesystem>
 #include <string>
@@ -30,4 +30,4 @@ public:
 	static std::string decompress_markdown(const std::filesystem::path& file_path);
 };
 
-#endif // include_decompress_document
+#endif // AXIOM_DECOMPRESS_DOCUMENT_HPP

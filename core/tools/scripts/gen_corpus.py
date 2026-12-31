@@ -3243,7 +3243,7 @@ def extract_pdf_pymupdf(
                     prev_height = max(body_size, 10.0)
                     in_key_terms_block = line_records[0][1].strip().startswith("Key Terms")
 
-                    def flush_cur_para() -> None:
+                    def flush_current_paragraph() -> None:
                         nonlocal current_para, para_bbox, paragraph_start_x
                         if current_para and para_bbox is not None and not is_diagram_noise(current_para):
                             for piece in split_inline_bullets(current_para):
@@ -3253,7 +3253,7 @@ def extract_pdf_pymupdf(
                         para_bbox = None
                         paragraph_start_x = 0.0
 
-                    def flush_cur_code() -> None:
+                    def flush_current_code() -> None:
                         nonlocal current_code, cur_code_bbox
                         if current_code and cur_code_bbox is not None:
                             paragraphs.append(
@@ -3281,7 +3281,7 @@ def extract_pdf_pymupdf(
                             or strong_pseudo
                             or line_records[idx_l][3]
                         ):
-                            flush_cur_para()
+                            flush_current_paragraph()
                             current_code.append(norm_line.rstrip())
                             if cur_code_bbox is None:
                                 cur_code_bbox = lbbox
@@ -3300,14 +3300,14 @@ def extract_pdf_pymupdf(
                             continue
 
                         if current_code:
-                            flush_cur_code()
+                            flush_current_code()
 
                         cleaned = clean_prose_line(norm_line)
                         if not cleaned:
                             continue
 
                         if is_math_display(cleaned) and len(line_records) <= 3:
-                            flush_cur_para()
+                            flush_current_paragraph()
                             paragraphs.append(("math", f"$$\n{cleaned}\n$$", lbbox))
                             prev_bbox = lbbox
                             in_sql_stream = False
@@ -3351,7 +3351,7 @@ def extract_pdf_pymupdf(
                                 )
                             )
                             if is_para_break:
-                                flush_cur_para()
+                                flush_current_paragraph()
                                 current_para = cleaned
                                 para_bbox = lbbox
                                 paragraph_start_x = lbbox[0]
@@ -3373,8 +3373,8 @@ def extract_pdf_pymupdf(
                             in_sql_stream = False
                             in_pseudo_stream = False
 
-                    flush_cur_para()
-                    flush_cur_code()
+                    flush_current_paragraph()
+                    flush_current_code()
 
                     for kind, para_text, tight_bbox in paragraphs:
                         if kind == "prose":
@@ -3911,7 +3911,7 @@ def reconstruct_plain_blocks(raw_text: str) -> List[Tuple[str, str]]:
     fence_lines: List[str] = []
     para_lines: List[str] = []
 
-    def flush_para() -> None:
+    def flush_paragraph() -> None:
         if not para_lines:
             return
         merged = para_lines[0]
@@ -3928,7 +3928,7 @@ def reconstruct_plain_blocks(raw_text: str) -> List[Tuple[str, str]]:
     for raw_line in normalized.splitlines():
         stripped = raw_line.strip()
         if stripped.startswith("```"):
-            flush_para()
+            flush_paragraph()
             if in_fence:
                 fence_lines.append(stripped)
                 blocks.append(("code", "\n".join(fence_lines)))
@@ -3944,16 +3944,16 @@ def reconstruct_plain_blocks(raw_text: str) -> List[Tuple[str, str]]:
             continue
 
         if not stripped:
-            flush_para()
+            flush_paragraph()
             continue
 
         if stripped.startswith("#"):
-            flush_para()
+            flush_paragraph()
             blocks.append(("heading", stripped))
             continue
 
         if stripped.startswith("|") and stripped.endswith("|"):
-            flush_para()
+            flush_paragraph()
             if blocks and blocks[-1][0] == "table":
                 blocks[-1] = ("table", blocks[-1][1] + "\n" + stripped)
             else:
@@ -3965,13 +3965,13 @@ def reconstruct_plain_blocks(raw_text: str) -> List[Tuple[str, str]]:
             continue
 
         if LIST_ITEM_PATTERN.match(cleaned):
-            flush_para()
+            flush_paragraph()
             blocks.append(("prose", cleaned))
             continue
 
         para_lines.append(cleaned)
 
-    flush_para()
+    flush_paragraph()
     if fence_lines:
         fence_lines.append("```")
         blocks.append(("code", "\n".join(fence_lines)))
@@ -4534,7 +4534,7 @@ def unique_stem(source_path: Path, input_root: Path, used_stems: Set[str]) -> st
     return candidate
 
 
-def process_file(
+def extract_corpus_file(
     source_path: Path,
     stem: str,
     output_base: Path,
@@ -4925,7 +4925,7 @@ def main() -> None:
 
     for fpath in files:
         stem = unique_stem(fpath, input_path, used_stems)
-        status, words, s_words, imgs = process_file(
+        status, words, s_words, imgs = extract_corpus_file(
             source_path=fpath,
             stem=stem,
             output_base=output_base,

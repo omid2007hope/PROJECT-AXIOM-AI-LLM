@@ -100,7 +100,7 @@ extern "C"
 	                                         size_t sequence_length,
 	                                         size_t embedding_dim,
 	                                         size_t num_heads,
-	                                         size_t feedforward_network_dimension,
+	                                         size_t feedforward_dimension,
 	                                         float learning_rate,
 	                                         void* stream,
 	                                         bool advance_step = true,
@@ -112,7 +112,7 @@ extern "C"
 	// Global L2-clipped AdamW step across embeddings and all transformer layers.
 	CUDA_API bool apply_global_adamw(GpuEmbeddings* embeddings,
 	                                 GpuWeights* layers,
-	                                 size_t layer_count,
+	                                 size_t transformer_layer_count,
 	                                 GpuActivations* readout_act,
 	                                 float learning_rate,
 	                                 float max_grad_norm,

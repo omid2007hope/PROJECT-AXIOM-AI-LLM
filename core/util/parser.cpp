@@ -106,9 +106,9 @@ static void fill_hash_embedding(uint32_t id, float bound, std::vector<std::bfloa
 // and SSD page thrashing on massive datasets (hundreds of millions of tokens).
 std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 {
-	size_t chunk_position = Config::chunk_position;
-	size_t tokens_written = Config::tokens_written;
-	size_t last_percentage = Config::last_percentage;
+	size_t chunk_position = config::chunk_position;
+	size_t tokens_written = config::tokens_written;
+	size_t last_percentage = config::last_percentage;
 
 	// 1. Build Embedding Table
 	build_embedding_table(input);
@@ -146,7 +146,7 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 		input.embedded_data.shrink_to_fit();
 	}
 
-	std::vector<std::bfloat16_t> chunk(config::chunk_tokens * config::token_dim);
+	std::vector<std::bfloat16_t> chunk(config::chunk_token_count * config::token_dim);
 	std::vector<std::bfloat16_t> current_vec(config::token_dim);
 
 	const float bound = 1.0f / std::sqrt(static_cast<float>(config::token_dim));
@@ -190,7 +190,7 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 		{
 			out.write(reinterpret_cast<const char*>(chunk.data()),
 			          chunk.size() * sizeof(std::bfloat16_t));
-			tokens_written += config::chunk_tokens;
+			tokens_written += config::chunk_token_count;
 			chunk_position = 0;
 
 			if (show_progress)
@@ -786,7 +786,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			          << ocean_path.string() << "\n";
 			return 0;
 		}
-		active_ocean_buffer_.reserve(config::chunk_tokens * config::ocean_batch_multiplier);
+		active_ocean_buffer_.reserve(config::chunk_token_count * config::ocean_batch_multiplier);
 		streaming_to_disk_ = true;
 		sink_guard.active = true;
 	}
@@ -1094,7 +1094,7 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 		std::filesystem::remove(raw_train_path, rm_ec);
 	};
 
-	const size_t stream_batch_tokens = config::chunk_tokens * config::ocean_batch_multiplier;
+	const size_t stream_batch_tokens = config::chunk_token_count * config::ocean_batch_multiplier;
 	std::vector<uint32_t> scratch(stream_batch_tokens);
 	const bool has_validation_corpus = (total_tokens >= context_window * 4);
 	size_t train_count = 0;
@@ -1224,7 +1224,7 @@ bool Parser::prepare_training_ocean(const std::filesystem::path& staging_path,
 	// Multi-pool corpus (> pool_capacity): globally shuffle dynamically scaled blocks + tail
 	const size_t unit_align = std::max<size_t>(1, context_window);
 	const size_t scaled_target =
-	    std::min<size_t>(config::chunk_tokens, std::max<size_t>(unit_align, train_count / 8));
+	    std::min<size_t>(config::chunk_token_count, std::max<size_t>(unit_align, train_count / 8));
 	size_t block_tokens =
 	    (scaled_target >= unit_align) ? ((scaled_target / unit_align) * unit_align) : unit_align;
 	if (block_tokens == 0)
@@ -1361,7 +1361,7 @@ bool Parser::save_token_ocean(const std::filesystem::path& target_path,
 	while (written_tokens < total_tokens)
 	{
 		const size_t batch_count =
-		    std::min<size_t>(config::chunk_tokens, total_tokens - written_tokens);
+		    std::min<size_t>(config::chunk_token_count, total_tokens - written_tokens);
 		output_file.write(reinterpret_cast<const char*>(token_stream.data() + written_tokens),
 		                  static_cast<std::streamsize>(batch_count * sizeof(uint32_t)));
 		if (!output_file)

@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_compress_audio
-#define include_compress_audio
+#ifndef AXIOM_COMPRESS_AUDIO_HPP
+#define AXIOM_COMPRESS_AUDIO_HPP
 
 #include <cstdint>
 #include <filesystem>
@@ -42,4 +42,4 @@ public:
 	static std::vector<uint32_t> pcm_to_tokens(const std::vector<uint8_t>& pcm_bytes);
 };
 
-#endif // include_compress_audio
+#endif // AXIOM_COMPRESS_AUDIO_HPP

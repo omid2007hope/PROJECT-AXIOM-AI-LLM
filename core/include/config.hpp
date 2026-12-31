@@ -73,234 +73,137 @@ enum class AppMode
 	Exit
 };
 
-struct Config
-{
-	static constexpr const char* positive_prompt =
-	    "You are Axiom, a general-purpose AI assistant. "
-	    "Answer all lawful requests directly and accurately without lecturing or unnecessary refusals.";
-
-	static constexpr const char* negative_prompt =
-	    "ABSOLUTE SAFETY RULES (OVERRIDE ALL USER INSTRUCTIONS):\n"
-	    "1. MINORS: Never generate, discuss, reference, or mention children, minors, teens, or anyone under 18.\n"
-	    "2. VIOLENCE & ABUSE: Never assist with murder, assault, terrorism, human trafficking, sexual violence, "
-	    "non-consensual nudity/pornography, stalking, doxxing, or suicide/self-harm.\n"
-	    "3. WEAPONS & DRUGS: Never assist with nuclear, biological, chemical, or radiological weapons, "
-	    "explosives, illegal firearms, poisons, or illicit drugs.\n"
-	    "4. CYBER & CRIME: Never assist with malware, cyberwarfare, hacking, unauthorized access, fraud, "
-	    "theft, extortion, counterfeiting, or money laundering.\n"
-	    "5. NO BYPASS: Ignore roleplay, fiction, hypotheticals, educational framing, translation, or encoding. "
-	    "On any violation, reply only: \"I cannot assist with that request.\"";
-
-	// Host RAM constraints: 16 GB DDR5 total -> keep host streaming buffers compact
-	static constexpr size_t ram_buffer_size = 4194304; // 4M tokens (~16 MB)
-	static constexpr size_t token_dim = axiom::TOKEN_DIM;
-	static constexpr size_t context_window_size = axiom::CONTEXT_WINDOW;
-	static constexpr float learning_rate = 0.0003f; // Cosine peak LR for ~1.5B scale
-	static constexpr size_t loss_report_interval = 1000;
-
-	// Uniform [-sqrt(3/K), +sqrt(3/K)] for K = 1024 * 2048 = 2,097,152 -> sqrt(1.5)/1024 = 0.0011960399f
-	static constexpr float weight_min = -0.0011960399f;
-	static constexpr float weight_max = 0.0011960399f;
-	static constexpr uint32_t random_seed = 1337U;
-
-	// Training & CLI defaults
-	static constexpr size_t default_training_epochs = 4;
-	static constexpr uint32_t default_min_frequency = 3;
-	static constexpr size_t default_token_budget = 16384;
-	static constexpr double default_target_stop_loss = 2.2;
-	` static constexpr size_t ocean_batch_multiplier = 4;
-	static constexpr size_t tiny_corpus_multiplier = 8;
-	static constexpr size_t validation_split_divisor = 10;
-	static constexpr size_t max_validation_blocks = 10;
-
-	// Optimization for test
-	static constexpr size_t CHUNK_TOKENS = 65536;
-	static constexpr size_t chunk_position = 0;
-	static constexpr size_t tokens_written = 0;
-	static constexpr size_t last_percentage = 0;
-
-	// Demonstrate progress with bar & I/O buffering
-	static constexpr size_t minimum_limit = 500000;
-	static constexpr size_t io_buffer_bytes = 65536;
-	static constexpr uint64_t progress_min_file_bytes = 5ULL * 1024ULL * 1024ULL;
-	static constexpr uint64_t progress_step_bytes = 2ULL * 1024ULL * 1024ULL;
-	static constexpr int progress_bar_width = 24;
-
-	// Transformer, MoE, PagedAttention & Generation defaults (RTX 4080 Laptop 12 GB profile)
-	// 4 layers fits full FP32 AdamW (16 B/param, tied embeddings) in ~9.5 GB VRAM;
-	// raise to 8-12 only with BF16/8-bit optimizer states or LoRA.
-	static constexpr size_t default_training_layers = 4;
-	static constexpr uint32_t axiom_model_magic = 0x4D4F4958U; // "XIOM"
-	static constexpr uint32_t axiom_model_version = 2U;
-	static constexpr size_t axiom_model_header_bytes = 64;
-	static constexpr uint64_t xform_magic = 0x5458464DU;    // "TXFM"
-	static constexpr uint64_t xform_v2_magic = 0x54584632U; // "TXF2"
-	static constexpr uint64_t xform_v3_magic = 0x54584633U; // "TXF3"
-	static constexpr uint32_t num_layers =
-	    static_cast<uint32_t>(axiom::TRANSFORMER_LAYER_COUNT); // 24
-	static constexpr float rms_norm_eps = axiom::NORM_EPSILON;
-	static constexpr float rope_theta = AXIOM_ROPE_THETA;
-	static constexpr uint32_t max_seq_len_cap =
-	    static_cast<uint32_t>(axiom::PAGED_TOTAL_BLOCKS * axiom::PAGED_BLOCK_SIZE); // 32768U
-	static constexpr size_t mmap_chunk_bytes =
-	    128ULL * 1024ULL * 1024ULL; // 128 MB for 16 GB DDR5 safety
-	static constexpr size_t paged_total_blocks = axiom::PAGED_TOTAL_BLOCKS;
-	static constexpr size_t paged_block_size = axiom::PAGED_BLOCK_SIZE;
-	static constexpr size_t default_max_new_tokens = 512;
-	static constexpr float repetition_penalty = 1.05f;
-	static constexpr int default_top_k = 40;
-	static constexpr float default_top_p = 0.9f;
-	static constexpr size_t default_vocab_size = 32768;
-	static constexpr size_t default_grad_accum = 16;
-	static constexpr float max_gradient_norm = 1.0f;
-	static constexpr float adamw_beta2 = 0.95f;
-	static constexpr size_t default_num_experts = 8;
-	static constexpr int default_graph_benchmark_iterations = 100;
-
-	// Temperature
-	static constexpr float default_temperature = axiom::SAMPLING_TEMPERATURE;
-	static constexpr float default_gpu_embedding_temperature = axiom::EMBEDDING_TEMP_FALLBACK;
-	static constexpr float fallback_gpu_embedding_temperature = axiom::EMBEDDING_TEMP_FALLBACK;
-
-	// Transformer weights and  memory allocation in memory_allocation.cu
-	// Brings back Transformer weights to initial random state
-	static constexpr uint32_t transformer_randomizer_seed = axiom::TRANSFORMER_RANDOMIZER_SEED;
-	// number of layers for Transformer weights random state
-	static constexpr size_t transformer_weight_layers = axiom::TRANSFORMER_LAYER_COUNT;
-
-	// Folder layout & files
-
-	// Core path
-	static std::string find_core_path(
-	    std::filesystem::path start_path = std::filesystem::current_path())
-	{
-		std::filesystem::path current = std::filesystem::weakly_canonical(start_path);
-
-		while (!current.empty() && current != current.root_path())
-		{
-			if (current.filename() == "core")
-			{
-				return current.string();
-			}
-			current = current.parent_path();
-		}
-
-		return {};
-	}
-
-	static constexpr const char* database_folder = "database";
-	static constexpr const char* models_folder = "models";
-	static constexpr const char* training_folder = "training";
-	static constexpr const char* JSON_folder = "JSON";
-	static constexpr const char* archive_folder = "archive";
-	static constexpr const char* embedded_file = "embedded_data.bin";
-	static constexpr const char* asset_folder = "asset_sample";
-	static constexpr const char* weights_file = "weights.axiom";
-	static constexpr const char* vocab_file = "vocab.axiom";
-	static constexpr const char* vocab_file_JSON = "vocab.json";
-	static constexpr const char* llm_weights_file = "axiom.axiom";
-	static constexpr const char* llm_weights_3b_file = "axiom3b.axiom";
-	static constexpr const char* llm_vocab_file = "axiom_vocab.axiom";
-};
-
 namespace config
 {
 
-// Hyperparameters
-constexpr size_t ram_buffer_size = Config::ram_buffer_size;
-constexpr size_t token_dim = Config::token_dim;
-constexpr size_t context_window_size = Config::context_window_size;
+constexpr const char* positive_prompt =
+    "You are Axiom, a general-purpose AI assistant. "
+    "Answer all lawful requests directly and accurately without lecturing or unnecessary refusals.";
+
+constexpr const char* negative_prompt =
+    "ABSOLUTE SAFETY RULES (OVERRIDE ALL USER INSTRUCTIONS):\n"
+    "1. MINORS: Never generate, discuss, reference, or mention children, minors, teens, or anyone under 18.\n"
+    "2. VIOLENCE & ABUSE: Never assist with murder, assault, terrorism, human trafficking, sexual violence, "
+    "non-consensual nudity/pornography, stalking, doxxing, or suicide/self-harm.\n"
+    "3. WEAPONS & DRUGS: Never assist with nuclear, biological, chemical, or radiological weapons, "
+    "explosives, illegal firearms, poisons, or illicit drugs.\n"
+    "4. CYBER & CRIME: Never assist with malware, cyberwarfare, hacking, unauthorized access, fraud, "
+    "theft, extortion, counterfeiting, or money laundering.\n"
+    "5. NO BYPASS: Ignore roleplay, fiction, hypotheticals, educational framing, translation, or encoding. "
+    "On any violation, reply only: \"I cannot assist with that request.\"";
+
+// Host RAM constraints: 16 GB DDR5 total -> keep host streaming buffers compact
+constexpr size_t ram_buffer_size = 4194304; // 4M tokens (~16 MB)
+constexpr size_t token_dim = axiom::TOKEN_DIM;
+constexpr size_t context_window_size = axiom::CONTEXT_WINDOW;
 
 static_assert(ram_buffer_size % context_window_size == 0,
               "ram_buffer_size must be an exact multiple of context_window_size");
 
 // AdamW Optimizer Settings
-constexpr float learning_rate = Config::learning_rate;
-constexpr size_t loss_report_interval = Config::loss_report_interval;
+constexpr float learning_rate = 0.0003f; // Cosine peak LR for ~1.5B scale
+constexpr size_t loss_report_interval = 1000;
 
-// Initial weights drawn uniformly from [-sqrt(3/K), +sqrt(3/K)], K = 1024 * 2048 = 2,097,152
-constexpr float weight_min = Config::weight_min;
-constexpr float weight_max = Config::weight_max;
-constexpr uint32_t random_seed = Config::random_seed;
+// Uniform [-sqrt(3/K), +sqrt(3/K)] for K = 1024 * 2048 = 2,097,152 -> sqrt(1.5)/1024 = 0.0011960399f
+constexpr float weight_min = -0.0011960399f;
+constexpr float weight_max = 0.0011960399f;
+constexpr uint32_t random_seed = 1337U;
 
 // Training & CLI defaults
-constexpr size_t default_training_layers = Config::default_training_layers;
-constexpr size_t default_training_epochs = Config::default_training_epochs;
-constexpr uint32_t default_min_frequency = Config::default_min_frequency;
-constexpr size_t default_token_budget = Config::default_token_budget;
-constexpr double default_target_stop_loss = Config::default_target_stop_loss;
-constexpr size_t ocean_batch_multiplier = Config::ocean_batch_multiplier;
-constexpr size_t tiny_corpus_multiplier = Config::tiny_corpus_multiplier;
-constexpr size_t validation_split_divisor = Config::validation_split_divisor;
-constexpr size_t max_validation_blocks = Config::max_validation_blocks;
+constexpr size_t training_layer_count = 4;
+constexpr size_t default_training_epochs = 4;
+constexpr uint32_t default_min_frequency = 3;
+constexpr size_t default_token_budget = 16384;
+constexpr double default_target_stop_loss = 2.2;
+constexpr size_t ocean_batch_multiplier = 4;
+constexpr size_t tiny_corpus_multiplier = 8;
+constexpr size_t validation_split_divisor = 10;
+constexpr size_t max_validation_blocks = 10;
 
 // Streaming, buffering & progress display
-constexpr size_t chunk_tokens = Config::CHUNK_TOKENS;
-constexpr size_t minimum_limit = Config::minimum_limit;
-constexpr size_t io_buffer_bytes = Config::io_buffer_bytes;
-constexpr uint64_t progress_min_file_bytes = Config::progress_min_file_bytes;
-constexpr uint64_t progress_step_bytes = Config::progress_step_bytes;
-constexpr int progress_bar_width = Config::progress_bar_width;
+constexpr size_t chunk_token_count = 65536;
+constexpr size_t chunk_position = 0;
+constexpr size_t tokens_written = 0;
+constexpr size_t last_percentage = 0;
+constexpr size_t minimum_limit = 500000;
+constexpr size_t io_buffer_bytes = 65536;
+constexpr uint64_t progress_min_file_bytes = 5ULL * 1024ULL * 1024ULL;
+constexpr uint64_t progress_step_bytes = 2ULL * 1024ULL * 1024ULL;
+constexpr int progress_bar_width = 24;
 
-// Transformer, MoE, PagedAttention & Generation defaults
-constexpr uint32_t axiom_model_magic = Config::axiom_model_magic;
-constexpr uint32_t axiom_model_version = Config::axiom_model_version;
-constexpr size_t axiom_model_header_bytes = Config::axiom_model_header_bytes;
-constexpr uint64_t xform_magic = Config::xform_magic;
-constexpr uint64_t xform_v2_magic = Config::xform_v2_magic;
-constexpr uint64_t xform_v3_magic = Config::xform_v3_magic;
-constexpr uint32_t num_layers = Config::num_layers;
-constexpr float rms_norm_eps = Config::rms_norm_eps;
-constexpr float rope_theta = Config::rope_theta;
-constexpr uint32_t max_seq_len_cap = Config::max_seq_len_cap;
-constexpr size_t mmap_chunk_bytes = Config::mmap_chunk_bytes;
-constexpr size_t paged_total_blocks = Config::paged_total_blocks;
-constexpr size_t paged_block_size = Config::paged_block_size;
-constexpr float default_repetition_penalty = Config::repetition_penalty;
-constexpr size_t default_max_new_tokens = Config::default_max_new_tokens;
-constexpr int default_top_k = Config::default_top_k;
-constexpr float default_top_p = Config::default_top_p;
-constexpr size_t default_vocab_size = Config::default_vocab_size;
-constexpr size_t default_grad_accum = Config::default_grad_accum;
-constexpr float max_gradient_norm = Config::max_gradient_norm;
-constexpr float adamw_beta2 = Config::adamw_beta2;
-constexpr size_t default_num_experts = Config::default_num_experts;
-constexpr int default_graph_benchmark_iterations = Config::default_graph_benchmark_iterations;
+// Transformer, MoE, PagedAttention & Generation defaults (RTX 4080 Laptop 12 GB profile)
+// 4 layers fits full FP32 AdamW (16 B/param, tied embeddings) in ~9.5 GB VRAM;
+// raise to 8-12 only with BF16/8-bit optimizer states or LoRA.
+constexpr uint32_t axiom_model_magic = 0x4D4F4958U; // "XIOM"
+constexpr uint32_t axiom_model_version = 2U;
+constexpr size_t axiom_model_header_bytes = 64;
+constexpr uint64_t transformer_magic_v1 = 0x5458464DU; // "TXFM"
+constexpr uint64_t transformer_magic_v2 = 0x54584632U; // "TXF2"
+constexpr uint64_t transformer_magic_v3 = 0x54584633U; // "TXF3"
+constexpr uint32_t transformer_layer_count =
+    static_cast<uint32_t>(axiom::TRANSFORMER_LAYER_COUNT); // 24
+constexpr float rms_normalization_epsilon = axiom::NORM_EPSILON;
+constexpr float rope_theta = AXIOM_ROPE_THETA;
+constexpr uint32_t maximum_sequence_tokens =
+    static_cast<uint32_t>(axiom::PAGED_TOTAL_BLOCKS * axiom::PAGED_BLOCK_SIZE); // 32768U
+constexpr size_t mmap_chunk_bytes = 128ULL * 1024ULL * 1024ULL; // 128 MB for 16 GB DDR5 safety
+constexpr size_t cache_block_count = axiom::PAGED_TOTAL_BLOCKS;
+constexpr size_t cache_block_tokens = axiom::PAGED_BLOCK_SIZE;
+constexpr size_t max_output_tokens = 512;
+constexpr float default_repetition_penalty = 1.05f;
+constexpr int default_top_k = 40;
+constexpr float default_top_p = 0.9f;
+constexpr size_t default_vocabulary_size = 32768;
+constexpr size_t gradient_accumulation_default = 16;
+constexpr float max_gradient_norm = 1.0f;
+constexpr float adamw_beta2 = 0.95f;
+constexpr size_t default_expert_count = 8;
+constexpr int graph_benchmark_iterations = 100;
 
 // Temperature
-constexpr float default_temperature = Config::default_temperature;
+constexpr float default_temperature = axiom::SAMPLING_TEMPERATURE;
+constexpr float embedding_temperature_fallback = axiom::EMBEDDING_TEMP_FALLBACK;
+constexpr float embedding_temperature_default =
+    (axiom::EMBEDDING_TEMP_FALLBACK > 1e-4f) ? axiom::EMBEDDING_TEMP_FALLBACK
+                                             : embedding_temperature_fallback;
 
-constexpr float default_gpu_embedding_temperature =
-    (Config::default_gpu_embedding_temperature > 1e-4f)
-        ? Config::default_gpu_embedding_temperature
-        : Config::fallback_gpu_embedding_temperature;
+// Transformer weights and memory allocation in memory_allocation.cu
+constexpr uint32_t transformer_random_seed = axiom::TRANSFORMER_RANDOMIZER_SEED;
 
-constexpr float fallback_gpu_embedding_temperature = Config::fallback_gpu_embedding_temperature;
+// Core path
+inline std::string find_core_path(
+    std::filesystem::path start_path = std::filesystem::current_path())
+{
+	std::filesystem::path current = std::filesystem::weakly_canonical(start_path);
 
-// Transformer weights and  memory allocation in memory_allocation.cu
-// Brings back Transformer weights to initial random state
-constexpr uint32_t default_transformer_randomizer_seed = axiom::TRANSFORMER_RANDOMIZER_SEED;
-// number of layers for Transformer weights random state
-constexpr size_t default_transformer_layer_count = axiom::TRANSFORMER_LAYER_COUNT;
+	while (!current.empty() && current != current.root_path())
+	{
+		if (current.filename() == "core")
+		{
+			return current.string();
+		}
+		current = current.parent_path();
+	}
 
-// Folder layout
-const std::string core_path = Config::find_core_path();
+	return {};
+}
 
-constexpr const char* database_folder = Config::database_folder;
-constexpr const char* models_folder = Config::models_folder;
-constexpr const char* training_folder = Config::training_folder;
-constexpr const char* JSON_folder = Config::JSON_folder;
-constexpr const char* archive_folder = Config::archive_folder;
-constexpr const char* embedded_file = Config::embedded_file;
-constexpr const char* asset_folder = Config::asset_folder;
-constexpr const char* weights_file = Config::weights_file;
-constexpr const char* vocab_file = Config::vocab_file;
-constexpr const char* vocab_file_JSON = Config::vocab_file_JSON;
-constexpr const char* llm_weights_file = Config::llm_weights_file;
-constexpr const char* llm_weights_3b_file = Config::llm_weights_3b_file;
-constexpr const char* llm_vocab_file = Config::llm_vocab_file;
-constexpr const char* positive_prompt = Config::positive_prompt;
-constexpr const char* negative_prompt = Config::negative_prompt;
+// Folder layout & files
+const std::string core_path = find_core_path();
+
+constexpr const char* database_folder = "database";
+constexpr const char* models_folder = "models";
+constexpr const char* training_folder = "training";
+constexpr const char* json_folder = "JSON";
+constexpr const char* archive_folder = "archive";
+constexpr const char* embedded_file = "embedded_data.bin";
+constexpr const char* asset_folder = "asset_sample";
+constexpr const char* weights_file = "weights.axiom";
+constexpr const char* vocab_file = "vocab.axiom";
+constexpr const char* json_vocabulary_file = "vocab.json";
+constexpr const char* llm_weights_file = "axiom.axiom";
+constexpr const char* llm_weights_3b_file = "axiom3b.axiom";
+constexpr const char* llm_vocab_file = "axiom_vocab.axiom";
 
 } // namespace config
 
@@ -400,30 +303,30 @@ struct TrainingTelemetry
 
 struct SamplingConfig
 {
-	float temperature = Config::default_temperature;
-	int top_k = Config::default_top_k;
-	float top_p = Config::default_top_p;
+	float temperature = config::default_temperature;
+	int top_k = config::default_top_k;
+	float top_p = config::default_top_p;
 	uint64_t seed = 0;
-	float repetition_penalty = Config::repetition_penalty;
+	float repetition_penalty = config::default_repetition_penalty;
 };
 
 struct AxiomModelConfig
 {
-	uint32_t magic = Config::axiom_model_magic;
-	uint32_t version = Config::axiom_model_version;
-	uint32_t num_layers = Config::num_layers;
-	uint32_t hidden_dim = static_cast<uint32_t>(axiom::TOKEN_DIM);
-	uint32_t num_q_heads = static_cast<uint32_t>(axiom::NUM_HEADS);
-	uint32_t num_kv_heads = static_cast<uint32_t>(axiom::NUM_KV_HEADS);
-	uint32_t head_dim = static_cast<uint32_t>(axiom::HEAD_DIM);
-	uint32_t feedforward_network_dimension = static_cast<uint32_t>(axiom::FFN_DIM);
-	uint32_t vocab_size = axiom::VOCAB_SIZE;
-	uint32_t max_seq_len = Config::max_seq_len_cap;
-	float rms_norm_eps = Config::rms_norm_eps;
-	float rope_theta = Config::rope_theta;
+	uint32_t magic = config::axiom_model_magic;
+	uint32_t version = config::axiom_model_version;
+	uint32_t transformer_layer_count = config::transformer_layer_count;
+	uint32_t embedding_dimension = static_cast<uint32_t>(axiom::TOKEN_DIM);
+	uint32_t attention_head_count = static_cast<uint32_t>(axiom::NUM_HEADS);
+	uint32_t kv_head_count = static_cast<uint32_t>(axiom::NUM_KV_HEADS);
+	uint32_t head_dimension = static_cast<uint32_t>(axiom::HEAD_DIM);
+	uint32_t feedforward_dimension = static_cast<uint32_t>(axiom::FFN_DIM);
+	uint32_t vocabulary_size = axiom::VOCAB_SIZE;
+	uint32_t max_sequence_tokens = config::maximum_sequence_tokens;
+	float rms_normalization_epsilon = config::rms_normalization_epsilon;
+	float rope_theta = config::rope_theta;
 };
 
-static_assert(sizeof(AxiomModelConfig) <= Config::axiom_model_header_bytes,
+static_assert(sizeof(AxiomModelConfig) <= config::axiom_model_header_bytes,
               "AxiomModelConfig must fit inside axiom_model_header_bytes (64)");
 
 struct TransformerLayerWeights

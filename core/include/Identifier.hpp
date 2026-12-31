@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_identifier
-#define include_identifier
+#ifndef AXIOM_IDENTIFIER_HPP
+#define AXIOM_IDENTIFIER_HPP
 
 #include <cstdint>
 #include <filesystem>
@@ -121,4 +121,4 @@ private:
 	static std::string to_lower(std::string str);
 };
 
-#endif // include_identifier
+#endif // AXIOM_IDENTIFIER_HPP

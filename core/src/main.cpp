@@ -482,7 +482,7 @@ void print_loss(AI& ai, size_t step, std::optional<double>& first_loss)
 // *****************************************************************************
 // Direct Chat Engine (Native GQA Transformer & Multimodal Perceptron)
 // *****************************************************************************
-void run_chat_engine(AI& ai,
+void start_chat_engine(AI& ai,
                      Parser& parser,
                      Input& input,
                      const std::filesystem::path& weights_path,
@@ -622,14 +622,15 @@ void run_chat_engine(AI& ai,
 		if (is_trained_transformer)
 		{
 			const size_t layer_params =
-			    active_layout.layer_count *
+			    active_layout.transformer_layer_count *
 			    (4U * active_layout.model_dimension * active_layout.model_dimension +
 			     3U * active_layout.model_dimension * active_layout.feedforward_dimension +
 			     2U * active_layout.model_dimension);
 			const size_t embedding_params =
 			    ai.vocab_size * active_layout.model_dimension + active_layout.model_dimension;
 			std::cout << "  Model Architecture : \033[1;32mMulti-Layer Causal Transformer ("
-			          << active_layout.layer_count << " layers, D=" << active_layout.model_dimension
+			          << active_layout.transformer_layer_count
+			          << " layers, D=" << active_layout.model_dimension
 			          << ", FFN=" << active_layout.feedforward_dimension
 			          << ", H=" << active_layout.head_count << ")\033[0m\n"
 			          << "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string()
@@ -754,7 +755,7 @@ void run_chat_engine(AI& ai,
 		ai.generate(chat_history,
 		            parser,
 		            input,
-		            config::default_max_new_tokens,
+		            config::max_output_tokens,
 		            SamplingConfig {current_temp, config::default_top_k, config::default_top_p},
 		            [&](const std::string& tok)
 		            {
@@ -807,7 +808,7 @@ void run_chat_engine(AI& ai,
 	}
 }
 
-void run_inference_engine(AI& ai,
+void start_inference_engine(AI& ai,
                           Parser& parser,
                           Input& input,
                           const std::filesystem::path& weights_path,
@@ -938,7 +939,8 @@ void run_inference_engine(AI& ai,
 		if (is_trained_transformer)
 		{
 			std::cout << "Model Architecture: Multi-Layer Causal Transformer ("
-			          << active_layout.layer_count << " layers, D=" << active_layout.model_dimension
+			          << active_layout.transformer_layer_count
+			          << " layers, D=" << active_layout.model_dimension
 			          << ", FFN=" << active_layout.feedforward_dimension
 			          << ", H=" << active_layout.head_count << ")\n";
 		}
@@ -1044,8 +1046,8 @@ void run_inference_engine(AI& ai,
 		ai.generate(line,
 		            parser,
 		            input,
-		            config::default_max_new_tokens,
-		            SamplingConfig {config::default_gpu_embedding_temperature,
+		            config::max_output_tokens,
+		            SamplingConfig {config::embedding_temperature_default,
 		                            config::default_top_k,
 		                            config::default_top_p},
 		            [&](const std::string& token_string)
@@ -1066,7 +1068,7 @@ void run_inference_engine(AI& ai,
 // *****************************************************************************
 // Hardware Benchmark
 // *****************************************************************************
-void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
+void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input)
 {
 	std::cout << "\n========================================================\n"
 	          << "       AXIOM HARDWARE BENCHMARK & KERNEL SATURATION      \n"
@@ -1128,16 +1130,16 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 		const size_t bench_dim = bench_layout.model_dimension;
 		const size_t bench_heads = bench_layout.head_count;
 		const size_t bench_ffn = bench_layout.feedforward_dimension;
-		const size_t bench_layers =
-		    created_bench_layers ? config::default_training_layers : ai.layer_weights.size();
+		const size_t benchmark_layer_count =
+		    created_bench_layers ? config::training_layer_count : ai.layer_weights.size();
 
 		bool bench_ready =
 		    (!created_bench_layers ||
 		     ai.build_transformer_block(bench_dim,
 		                                bench_heads,
 		                                bench_ffn,
-		                                bench_layers,
-		                                config::default_transformer_randomizer_seed)) &&
+		                                benchmark_layer_count,
+		                                config::transformer_random_seed)) &&
 		    ai.ensure_training_embeddings(false /* populate_host */) &&
 		    ai.ensure_trained_cache(static_cast<size_t>(bench_passes + 16));
 		if (!bench_ready)
@@ -1203,7 +1205,7 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 	double vram_bw_gb_s = 0.0;
 	float vram_elapsed_ms = 0.0f;
 
-	if (run_vram_saturation_benchmark(SAFETY_HEADROOM_BYTES,
+	if (benchmark_vram_saturation(SAFETY_HEADROOM_BYTES,
 	                                  &vram_alloc_bytes,
 	                                  &vram_bw_gb_s,
 	                                  &vram_elapsed_ms,
@@ -1245,7 +1247,7 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 	float sat_avg_ms = 0.0f;
 	double sat_stability_pct = 0.0;
 
-	if (run_cutlass_saturation_benchmark(
+	if (benchmark_cutlass_saturation(
 	        sat_M, sat_N, sat_K, sat_iters, &sat_tflops, &sat_bw, &sat_avg_ms, &sat_stability_pct))
 	{
 		double best_bw = (vram_bw_gb_s > sat_bw) ? vram_bw_gb_s : sat_bw;
@@ -1277,7 +1279,7 @@ void run_hardware_benchmark(AI& ai, Parser& parser, Input& input)
 // *****************************************************************************
 // Training loop
 // *****************************************************************************
-bool run_training_loop(AI& ai,
+bool execute_training_loop(AI& ai,
                        Optimizer& optimizer,
                        Portion& portion,
                        Elements& elements,
@@ -1901,7 +1903,7 @@ void restore_brain(AI& ai, Elements& elements, const std::filesystem::path& weig
 }
 
 // embedded_path is the temporary file the tests generate; it is removed at the end.
-bool run_tests(const std::filesystem::path& embedded_path)
+bool execute_test_suite(const std::filesystem::path& embedded_path)
 {
 #ifdef AXIOM_TEST_RUNNER
 	bool all_ok = true;
@@ -2250,7 +2252,7 @@ bool execute_training_session(AI& ai,
 	}
 	else
 	{
-		const size_t target_vocab = std::max<size_t>(config::default_vocab_size, needed_vocab);
+		const size_t target_vocab = std::max<size_t>(config::default_vocabulary_size, needed_vocab);
 		if (!ai.resize_vocabulary(target_vocab))
 		{
 			std::cerr << "[!] Failed to allocate training embeddings in VRAM.\n";
@@ -2269,25 +2271,25 @@ bool execute_training_session(AI& ai,
 
 	// Ensure transformer layers are allocated BEFORE printing hardware telemetry VRAM headroom
 	const TransformerLayout train_layout = ai.resolve_transformer_layout();
-	if (ai.layer_weights.size() != train_layout.layer_count || ai.layer_weights.empty() ||
-	    ai.layer_weights[0].d_query_weights == nullptr)
+	if (ai.layer_weights.size() != train_layout.transformer_layer_count ||
+	    ai.layer_weights.empty() || ai.layer_weights[0].d_query_weights == nullptr)
 	{
 		if (!ai.build_transformer_block(train_layout.model_dimension,
 		                                train_layout.head_count,
 		                                train_layout.feedforward_dimension,
-		                                train_layout.layer_count,
-		                                config::default_transformer_randomizer_seed))
+		                                train_layout.transformer_layer_count,
+		                                config::transformer_random_seed))
 		{
-			std::cerr << "[!] Failed to allocate " << train_layout.layer_count
+			std::cerr << "[!] Failed to allocate " << train_layout.transformer_layer_count
 			          << "-layer transformer stack in VRAM.\n";
 			portion.free_pinned();
 			return false;
 		}
 	}
 
-	ai.gradient_accumulation_steps = (max_steps > 0 && max_steps < config::default_grad_accum)
+	ai.gradient_accumulation_steps = (max_steps > 0 && max_steps < config::gradient_accumulation_default)
 	                                     ? std::max<size_t>(1, max_steps)
-	                                     : config::default_grad_accum;
+	                                     : config::gradient_accumulation_default;
 	ai.accumulation_micro_step = 0;
 
 	ai.vocabulary_checksum = compute_vocabulary_checksum(input);
@@ -2302,9 +2304,9 @@ bool execute_training_session(AI& ai,
 		return false;
 	}
 
-	if (!parser.save_vocabulary_JSON(config::vocab_file_JSON, config::JSON_folder, input))
+	if (!parser.save_vocabulary_JSON(config::json_vocabulary_file, config::json_folder, input))
 	{
-		std::cerr << "[!] Failed to save vocabulary JSON at " << config::JSON_folder << "\n";
+		std::cerr << "[!] Failed to save vocabulary JSON at " << config::json_folder << "\n";
 		portion.free_pinned();
 		return false;
 	}
@@ -2318,7 +2320,7 @@ bool execute_training_session(AI& ai,
 
 	print_hardware_telemetry(portion, optimizer);
 
-	const bool training_ok = run_training_loop(ai,
+	const bool training_ok = execute_training_loop(ai,
 	                                           optimizer,
 	                                           portion,
 	                                           ai_elements,
@@ -2639,7 +2641,7 @@ int main(int argc, char* argv[])
 		{
 			const std::filesystem::path core_dir = locate_core_dir();
 			ensure_runtime_directories(core_dir);
-			return run_tests(core_dir / config::database_folder / config::embedded_file) ? 0 : 1;
+			return execute_test_suite(core_dir / config::database_folder / config::embedded_file) ? 0 : 1;
 		}
 		if (a == "--help" || a == "-h")
 		{
@@ -2929,26 +2931,26 @@ int main(int argc, char* argv[])
 	{
 		if (mode == AppMode::Chat)
 		{
-			run_chat_engine(ai, parser, input, llm_weights_path, llm_vocab_path);
+			start_chat_engine(ai, parser, input, llm_weights_path, llm_vocab_path);
 			return 0;
 		}
 
 		if (mode == AppMode::Use)
 		{
-			run_inference_engine(ai, parser, input, llm_weights_path, llm_vocab_path);
+			start_inference_engine(ai, parser, input, llm_weights_path, llm_vocab_path);
 			return 0;
 		}
 
 		if (mode == AppMode::Test)
 		{
-			const bool tests_ok = run_tests(embedded_path);
+			const bool tests_ok = execute_test_suite(embedded_path);
 			restore_brain(ai, ai_elements, training_weights_path);
 			return tests_ok ? 0 : 1;
 		}
 
 		if (mode == AppMode::Benchmark)
 		{
-			run_hardware_benchmark(ai, parser, input);
+			benchmark_hardware_throughput(ai, parser, input);
 			return 0;
 		}
 		if (mode == AppMode::BulkTrain)
@@ -2992,7 +2994,7 @@ int main(int argc, char* argv[])
 		{
 			resolve_chat_paths(
 			    core_dir, custom_weights_path, custom_vocab_path, llm_weights_path, llm_vocab_path);
-			run_chat_engine(ai, parser, session_input, llm_weights_path, llm_vocab_path);
+			start_chat_engine(ai, parser, session_input, llm_weights_path, llm_vocab_path);
 			pause_menu();
 			continue;
 		}
@@ -3002,7 +3004,7 @@ int main(int argc, char* argv[])
 			ai.free_training_layers();
 			ai.release_training_embeddings();
 			ai.release_legacy_weights();
-			run_tests(embedded_path);
+			execute_test_suite(embedded_path);
 			restore_brain(ai, ai_elements, training_weights_path);
 			pause_menu();
 			continue;
@@ -3010,7 +3012,7 @@ int main(int argc, char* argv[])
 
 		if (selected_mode == AppMode::Benchmark)
 		{
-			run_hardware_benchmark(ai, parser, session_input);
+			benchmark_hardware_throughput(ai, parser, session_input);
 			pause_menu();
 			continue;
 		}

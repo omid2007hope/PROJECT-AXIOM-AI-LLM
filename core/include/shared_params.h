@@ -60,7 +60,7 @@
 #define AXIOM_RANDOMIZER_SEED 42U
 
 // Number of layers in the Transformer (24 layers @ D=2048, FFN=6144 -> 1.47B tied / 1.78B untied)
-#define AXIOM_Weight_LAYERS 24U
+#define AXIOM_TRANSFORMER_LAYERS 24U
 
 // Default generation sampling temperature (config.hpp / SamplingConfig)
 #define AXIOM_SAMPLING_TEMPERATURE 0.7f
@@ -85,7 +85,7 @@ constexpr size_t FFN_DIM = AXIOM_FFN_DIM;
 constexpr size_t FAN_IN_DIM = AXIOM_FAN_IN_DIM;
 constexpr size_t PAGED_TOTAL_BLOCKS = AXIOM_PAGED_TOTAL_BLOCKS;
 constexpr size_t PAGED_BLOCK_SIZE = AXIOM_PAGED_BLOCK_SIZE;
-constexpr size_t TRANSFORMER_LAYER_COUNT = AXIOM_Weight_LAYERS;
+constexpr size_t TRANSFORMER_LAYER_COUNT = AXIOM_TRANSFORMER_LAYERS;
 constexpr float NORM_EPSILON = AXIOM_NORM_EPSILON;
 constexpr float SAMPLING_TEMPERATURE = AXIOM_SAMPLING_TEMPERATURE;
 constexpr float EMBEDDING_TEMP_FALLBACK = AXIOM_EMBEDDING_TEMP_FALLBACK;

@@ -119,11 +119,11 @@ extern "C"
 		void* d_output_weights = nullptr; // device ptr to __nv_bfloat16 (dim * dim)
 
 		void* d_gate_weights =
-		    nullptr; // device ptr to __nv_bfloat16 (dim * feedforward_network_dimension)
+		    nullptr; // device ptr to __nv_bfloat16 (dim * feedforward_dimension)
 		void* d_up_weights =
-		    nullptr; // device ptr to __nv_bfloat16 (dim * feedforward_network_dimension)
+		    nullptr; // device ptr to __nv_bfloat16 (dim * feedforward_dimension)
 		void* d_down_weights =
-		    nullptr; // device ptr to __nv_bfloat16 (feedforward_network_dimension * dim)
+		    nullptr; // device ptr to __nv_bfloat16 (feedforward_dimension * dim)
 
 		// FP32 Master copies for transformer weights
 		void* d_query_master = nullptr;
@@ -192,11 +192,11 @@ extern "C"
 		void* d_router_v = nullptr;       // device ptr to float (dim * expert_count)
 
 		void* d_expert_gate =
-		    nullptr; // device ptr to __nv_bfloat16 (expert_count * dim * feedforward_network_dimension)
+		    nullptr; // device ptr to __nv_bfloat16 (expert_count * dim * feedforward_dimension)
 		void* d_expert_up =
-		    nullptr; // device ptr to __nv_bfloat16 (expert_count * dim * feedforward_network_dimension)
+		    nullptr; // device ptr to __nv_bfloat16 (expert_count * dim * feedforward_dimension)
 		void* d_expert_down =
-		    nullptr; // device ptr to __nv_bfloat16 (expert_count * feedforward_network_dimension * dim)
+		    nullptr; // device ptr to __nv_bfloat16 (expert_count * feedforward_dimension * dim)
 
 		void* d_expert_gate_master = nullptr;
 		void* d_expert_up_master = nullptr;
@@ -261,11 +261,11 @@ extern "C"
 		void* d_value = nullptr;            // device ptr to __nv_bfloat16 (seq * dim)
 		void* d_attention_output = nullptr; // device ptr to __nv_bfloat16 (seq * dim)
 		void* d_intermediate_gate =
-		    nullptr; // device ptr to __nv_bfloat16 (seq * feedforward_network_dimension)
+		    nullptr; // device ptr to __nv_bfloat16 (seq * feedforward_dimension)
 		void* d_intermediate_up =
-		    nullptr; // device ptr to __nv_bfloat16 (seq * feedforward_network_dimension)
+		    nullptr; // device ptr to __nv_bfloat16 (seq * feedforward_dimension)
 		void* d_intermediate_swiglu =
-		    nullptr; // device ptr to __nv_bfloat16 (seq * feedforward_network_dimension)
+		    nullptr; // device ptr to __nv_bfloat16 (seq * feedforward_dimension)
 		void* d_ffn_output = nullptr;             // device ptr to __nv_bfloat16 (seq * dim)
 		void* d_residual_mid = nullptr;           // device ptr to __nv_bfloat16 (seq * dim)
 		void* d_residual_out = nullptr;           // device ptr to __nv_bfloat16 (seq * dim)

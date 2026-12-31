@@ -11,8 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef include_decompress_image
-#define include_decompress_image
+#ifndef AXIOM_DECOMPRESS_IMAGE_HPP
+#define AXIOM_DECOMPRESS_IMAGE_HPP
 
 #include <cstdint>
 #include <filesystem>
@@ -42,4 +42,4 @@ public:
 	static DecodedImage decompress_webp(const std::filesystem::path& file_path);
 };
 
-#endif // include_decompress_image
+#endif // AXIOM_DECOMPRESS_IMAGE_HPP

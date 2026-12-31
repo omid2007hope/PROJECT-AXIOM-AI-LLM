@@ -67,15 +67,15 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 			const TransformerLayout layout = resolve_transformer_layout();
 			const size_t model_dim = layout.model_dimension;
 			const size_t heads = layout.head_count;
-			const size_t feedforward_network_dimension = layout.feedforward_dimension;
+			const size_t feedforward_dimension = layout.feedforward_dimension;
 
 			bool layers_ready =
-			    (layer_weights.size() == layout.layer_count && !layer_weights.empty());
+			    (layer_weights.size() == layout.transformer_layer_count && !layer_weights.empty());
 			for (size_t l = 0; layers_ready && l < layer_weights.size(); ++l)
 			{
 				if (layer_weights[l].d_query_weights == nullptr ||
 				    layer_weights[l].transformer_dim != model_dim ||
-				    layer_weights[l].transformer_ffn != feedforward_network_dimension)
+				    layer_weights[l].transformer_ffn != feedforward_dimension)
 				{
 					layers_ready = false;
 				}
@@ -84,9 +84,9 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 			{
 				if (!build_transformer_block(model_dim,
 				                             heads,
-				                             feedforward_network_dimension,
-				                             layout.layer_count,
-				                             config::default_transformer_randomizer_seed))
+				                             feedforward_dimension,
+				                             layout.transformer_layer_count,
+				                             config::transformer_random_seed))
 				{
 					std::cerr << "[AI Brain] Failed to build transformer block.\n";
 					return TrainStatus::Failed;
@@ -176,7 +176,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 				                               sequence_length,
 				                               model_dim,
 				                               heads,
-				                               feedforward_network_dimension,
+				                               feedforward_dimension,
 				                               stream))
 				{
 					std::cerr << "[AI Brain] Transformer forward block failed at layer " << l
@@ -237,7 +237,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 				                                sequence_length,
 				                                model_dim,
 				                                heads,
-				                                feedforward_network_dimension,
+				                                feedforward_dimension,
 				                                learning_rate,
 				                                stream,
 				                                false /* advance_step */,
@@ -522,13 +522,14 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 	    (enable_transformer && !layer_weights.empty() &&
 	     layer_weights[0].d_query_weights != nullptr && layer_weights[0].transformer_dim > 0 &&
 	     layer_weights[0].transformer_ffn > 0);
-	const size_t xform_layers = has_transformer ? layer_weights.size() : 0;
-	const size_t xform_dim = has_transformer ? layer_weights[0].transformer_dim : 0;
-	const size_t xform_ffn = has_transformer ? layer_weights[0].transformer_ffn : 0;
+	const size_t saved_layer_count = has_transformer ? layer_weights.size() : 0;
+	const size_t saved_embedding_dimension = has_transformer ? layer_weights[0].transformer_dim : 0;
+	const size_t saved_feedforward_dimension =
+	    has_transformer ? layer_weights[0].transformer_ffn : 0;
 	if (has_transformer)
 	{
-		const size_t dd_elements = xform_dim * xform_dim;
-		const size_t df_elements = xform_dim * xform_ffn;
+		const size_t dd_elements = saved_embedding_dimension * saved_embedding_dimension;
+		const size_t df_elements = saved_embedding_dimension * saved_feedforward_dimension;
 
 		std::vector<float> host_q(dd_elements);
 		std::vector<float> host_k(dd_elements);
@@ -537,9 +538,9 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 		std::vector<float> host_gate(df_elements);
 		std::vector<float> host_up(df_elements);
 		std::vector<float> host_down(df_elements);
-		std::vector<float> host_attn_scale(xform_dim, 1.0f);
-		std::vector<float> host_ffn_scale(xform_dim, 1.0f);
-		std::vector<float> host_final_scale(xform_dim, 1.0f);
+		std::vector<float> host_attn_scale(saved_embedding_dimension, 1.0f);
+		std::vector<float> host_ffn_scale(saved_embedding_dimension, 1.0f);
+		std::vector<float> host_final_scale(saved_embedding_dimension, 1.0f);
 
 		auto check_finite = [](const std::vector<float>& vec)
 		{
@@ -552,7 +553,7 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 		};
 
 		if (gpu_embeddings.final_scale_master != nullptr &&
-		    gpu_embeddings.embedding_dim == xform_dim)
+		    gpu_embeddings.embedding_dim == saved_embedding_dimension)
 		{
 			if (!download_final_scale(host_final_scale.data(), &gpu_embeddings) ||
 			    !check_finite(host_final_scale))
@@ -566,18 +567,22 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 			}
 		}
 
-		const uint64_t xform_v3_magic = config::xform_v3_magic;
-		const uint64_t xform_layers_u64 = xform_layers;
-		const uint64_t xform_dim_u64 = xform_dim;
-		const uint64_t xform_ffn_u64 = xform_ffn;
-		out.write(reinterpret_cast<const char*>(&xform_v3_magic), sizeof(xform_v3_magic));
-		out.write(reinterpret_cast<const char*>(&xform_layers_u64), sizeof(xform_layers_u64));
-		out.write(reinterpret_cast<const char*>(&xform_dim_u64), sizeof(xform_dim_u64));
-		out.write(reinterpret_cast<const char*>(&xform_ffn_u64), sizeof(xform_ffn_u64));
+		const uint64_t transformer_magic_v3 = config::transformer_magic_v3;
+		const uint64_t serialized_layer_count = saved_layer_count;
+		const uint64_t serialized_embedding_dimension = saved_embedding_dimension;
+		const uint64_t serialized_feedforward_dimension = saved_feedforward_dimension;
+		out.write(reinterpret_cast<const char*>(&transformer_magic_v3),
+		          sizeof(transformer_magic_v3));
+		out.write(reinterpret_cast<const char*>(&serialized_layer_count),
+		          sizeof(serialized_layer_count));
+		out.write(reinterpret_cast<const char*>(&serialized_embedding_dimension),
+		          sizeof(serialized_embedding_dimension));
+		out.write(reinterpret_cast<const char*>(&serialized_feedforward_dimension),
+		          sizeof(serialized_feedforward_dimension));
 		out.write(reinterpret_cast<const char*>(host_final_scale.data()),
-		          xform_dim * sizeof(float));
+		          saved_embedding_dimension * sizeof(float));
 
-		for (size_t l = 0; l < xform_layers; ++l)
+		for (size_t l = 0; l < saved_layer_count; ++l)
 		{
 			if (!download_transformer_weights(&layer_weights[l],
 			                                  host_q.data(),
@@ -587,8 +592,8 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 			                                  host_gate.data(),
 			                                  host_up.data(),
 			                                  host_down.data(),
-			                                  xform_dim,
-			                                  xform_ffn))
+			                                  saved_embedding_dimension,
+			                                  saved_feedforward_dimension))
 			{
 				std::cerr << "[AI Brain] Failed to download transformer layer " << l
 				          << " weights from GPU.\n";
@@ -604,7 +609,7 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 				if (!download_norm_scales(host_attn_scale.data(),
 				                          host_ffn_scale.data(),
 				                          &layer_weights[l],
-				                          xform_dim))
+				                          saved_embedding_dimension))
 				{
 					std::cerr << "[AI Brain] Failed to download transformer layer " << l
 					          << " RMSNorm scales from GPU.\n";
@@ -641,9 +646,9 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 			out.write(reinterpret_cast<const char*>(host_up.data()), df_elements * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_down.data()), df_elements * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_attn_scale.data()),
-			          xform_dim * sizeof(float));
+			          saved_embedding_dimension * sizeof(float));
 			out.write(reinterpret_cast<const char*>(host_ffn_scale.data()),
-			          xform_dim * sizeof(float));
+			          saved_embedding_dimension * sizeof(float));
 		}
 	}
 
@@ -685,11 +690,13 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 	if (has_transformer)
 	{
 		const size_t xform_total =
-		    xform_layers * (4 * (xform_dim * xform_dim) + 3 * (xform_dim * xform_ffn));
+		    saved_layer_count *
+		    (4 * (saved_embedding_dimension * saved_embedding_dimension) +
+		     3 * (saved_embedding_dimension * saved_feedforward_dimension));
 		std::cout << "[AI Brain] Saved " << header.weight_count << " weights, " << header.bias_count
 		          << " biases, " << (header.vocab_size * header.embedding_dim)
-		          << " embeddings, and " << xform_total << " transformer weights (" << xform_layers
-		          << " layers) to " << path << "\n"
+		          << " embeddings, and " << xform_total << " transformer weights ("
+		          << saved_layer_count << " layers) to " << path << "\n"
 		          << std::flush;
 	}
 	else
@@ -794,14 +801,15 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 	{
 		const size_t model_dim = layout.model_dimension;
 		const size_t heads = layout.head_count;
-		const size_t feedforward_network_dimension = layout.feedforward_dimension;
+		const size_t feedforward_dimension = layout.feedforward_dimension;
 
-		bool layers_ready = (layer_weights.size() == layout.layer_count && !layer_weights.empty());
+		bool layers_ready =
+		    (layer_weights.size() == layout.transformer_layer_count && !layer_weights.empty());
 		for (size_t l = 0; layers_ready && l < layer_weights.size(); ++l)
 		{
 			if (layer_weights[l].d_query_weights == nullptr ||
 			    layer_weights[l].transformer_dim != model_dim ||
-			    layer_weights[l].transformer_ffn != feedforward_network_dimension)
+			    layer_weights[l].transformer_ffn != feedforward_dimension)
 			{
 				layers_ready = false;
 			}
@@ -810,9 +818,9 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 		{
 			if (!build_transformer_block(model_dim,
 			                             heads,
-			                             feedforward_network_dimension,
-			                             layout.layer_count,
-			                             config::default_transformer_randomizer_seed))
+			                             feedforward_dimension,
+			                             layout.transformer_layer_count,
+			                             config::transformer_random_seed))
 			{
 				return false;
 			}
@@ -868,7 +876,7 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 		{
 			const size_t model_dim = layout.model_dimension;
 			const size_t heads = layout.head_count;
-			const size_t feedforward_network_dimension = layout.feedforward_dimension;
+			const size_t feedforward_dimension = layout.feedforward_dimension;
 
 			launch_gather_embeddings_batched(
 			    static_cast<const uint32_t*>(gpu_portion.d_token_ids[0]),
@@ -887,7 +895,7 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 				                               window_size,
 				                               model_dim,
 				                               heads,
-				                               feedforward_network_dimension,
+				                               feedforward_dimension,
 				                               gpu_portion.stream[0]))
 				{
 					return false;

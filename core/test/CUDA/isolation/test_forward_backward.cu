@@ -442,12 +442,12 @@ static void* test_alloc_dual_grad_buffer(size_t float_count)
 	return ptr;
 }
 
-static uint32_t* test_alloc_token_ids(size_t count, uint32_t start_id, uint32_t vocab_sz)
+static uint32_t* test_alloc_token_ids(size_t count, uint32_t start_id, uint32_t vocabulary_size)
 {
 	std::vector<uint32_t> host(count);
 	for (size_t i = 0; i < count; ++i)
 	{
-		uint32_t id = (start_id + static_cast<uint32_t>(i)) % vocab_sz;
+		uint32_t id = (start_id + static_cast<uint32_t>(i)) % vocabulary_size;
 		host[i] = (id < 2u) ? 2u : id; // Keep token IDs non-PAD (0) and non-UNK (1)
 	}
 	uint32_t* ptr = nullptr;
@@ -534,8 +534,8 @@ bool call_launch_gather_embeddings_batched = (AXIOM_ISOLATION_TRANSFORMER != 0);
 bool call_transformer_forward_block = (AXIOM_ISOLATION_TRANSFORMER != 0);
 bool call_forward_pass_with_embeddings = true;
 bool call_forward_pass = false;
-bool call_run_cutlass_saturation_benchmark = false;
-bool call_run_vram_saturation_benchmark = false;
+bool call_benchmark_cutlass_saturation = false;
+bool call_benchmark_vram_saturation = false;
 bool call_batched_gemm_multiply = false;
 bool call_fused_causal_attention = false;
 bool call_swiglu_forward = false;
@@ -876,9 +876,9 @@ static bool test_forward()
 		}
 	}
 
-	if (call_run_cutlass_saturation_benchmark == true)
+	if (call_benchmark_cutlass_saturation == true)
 	{
-		if (!run_cutlass_saturation_benchmark(test_M,
+		if (!benchmark_cutlass_saturation(test_M,
 		                                      test_N,
 		                                      test_K,
 		                                      test_iterations,
@@ -886,19 +886,19 @@ static bool test_forward()
 		                                      test_out_bandwidth_gb_s,
 		                                      test_out_avg_ms))
 		{
-			std::cerr << "[FAIL] run_cutlass_saturation_benchmark returned false\n";
+			std::cerr << "[FAIL] benchmark_cutlass_saturation returned false\n";
 			return false;
 		}
 	}
 
-	if (call_run_vram_saturation_benchmark == true)
+	if (call_benchmark_vram_saturation == true)
 	{
-		if (!run_vram_saturation_benchmark(test_safety_headroom_bytes,
+		if (!benchmark_vram_saturation(test_safety_headroom_bytes,
 		                                   test_out_allocated_bytes,
 		                                   test_out_bandwidth_gb_s,
 		                                   test_out_elapsed_ms))
 		{
-			std::cerr << "[FAIL] run_vram_saturation_benchmark returned false\n";
+			std::cerr << "[FAIL] benchmark_vram_saturation returned false\n";
 			return false;
 		}
 	}
@@ -1153,19 +1153,19 @@ static bool verify_multilayer_finite_diff()
 	constexpr size_t check_dim = 32;
 	constexpr size_t check_heads = 2;
 	constexpr size_t check_ffn = 64;
-	constexpr size_t check_layers = 2;
+	constexpr size_t test_layer_count = 2;
 	constexpr size_t check_input_dim = check_seq * check_dim;
 
 	GpuPortion p {};
 	GpuEmbeddings emb {};
-	GpuWeights layers[check_layers] = {};
-	GpuActivations layer_acts[check_layers] = {};
+	GpuWeights layers[test_layer_count] = {};
+	GpuActivations layer_acts[test_layer_count] = {};
 	GpuActivations readout_act {};
-	void* layer_inputs[check_layers] = {nullptr, nullptr};
+	void* layer_inputs[test_layer_count] = {nullptr, nullptr};
 
 	auto cleanup = [&]()
 	{
-		for (size_t l = 0; l < check_layers; ++l)
+		for (size_t l = 0; l < test_layer_count; ++l)
 		{
 			if (layer_inputs[l])
 			{
@@ -1184,10 +1184,10 @@ static bool verify_multilayer_finite_diff()
 		cleanup();
 		return false;
 	}
-	for (size_t l = 0; l < check_layers; ++l)
+	for (size_t l = 0; l < test_layer_count; ++l)
 	{
 		if (!allocate_transformer_weights(
-		        &layers[l], check_dim, check_ffn, check_layers, 101u + static_cast<uint32_t>(l)))
+		        &layers[l], check_dim, check_ffn, test_layer_count, 101u + static_cast<uint32_t>(l)))
 		{
 			cleanup();
 			return false;
@@ -1221,7 +1221,7 @@ static bool verify_multilayer_finite_diff()
 		                                 static_cast<uint32_t>(check_dim),
 		                                 static_cast<uint32_t>(check_vocab),
 		                                 p.stream[0]);
-		for (size_t l = 0; l < check_layers; ++l)
+		for (size_t l = 0; l < test_layer_count; ++l)
 		{
 			cudaMemcpyAsync(layer_inputs[l],
 			                p.d_context_window[0],
@@ -1275,7 +1275,7 @@ static bool verify_multilayer_finite_diff()
 		cleanup();
 		return false;
 	}
-	for (size_t idx = check_layers; idx-- > 0;)
+	for (size_t idx = test_layer_count; idx-- > 0;)
 	{
 		if (!transformer_backward_block(p.d_dx[0],
 		                                p.d_dx[0],

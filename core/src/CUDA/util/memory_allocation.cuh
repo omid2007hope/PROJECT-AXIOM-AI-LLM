@@ -36,11 +36,11 @@ extern "C"
 	CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, uint32_t seed);
 	CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb);
 
-	CUDA_API bool upload_embeddings(const float* h_embeddings,
-	                                GpuEmbeddings* gpu_emb,
+	CUDA_API bool upload_embeddings(const float* host_embeddings,
+	                                GpuEmbeddings* gpu_embeddings,
 	                                void* stream = nullptr);
 
-	CUDA_API bool download_embeddings(float* h_embeddings, const GpuEmbeddings* gpu_emb);
+	CUDA_API bool download_embeddings(float* host_embeddings, const GpuEmbeddings* gpu_embeddings);
 
 	CUDA_API bool upload_norm_scales(const float* attention_scale,
 	                                 const float* feedforward_scale,
@@ -95,13 +95,13 @@ extern "C"
 	CUDA_API bool allocate_transformer_weights(
 	    GpuWeights* gpu,
 	    size_t hidden_dim,
-	    size_t feedforward_network_dimension,
+	    size_t feedforward_dimension,
 	    size_t transformer_layer_count = axiom::TRANSFORMER_LAYER_COUNT,
 	    uint32_t transformer_randomizer_seed = axiom::TRANSFORMER_RANDOMIZER_SEED);
 
 	CUDA_API bool allocate_expert_weights(GpuWeights* gpu,
 	                                      size_t hidden_dim,
-	                                      size_t feedforward_network_dimension,
+	                                      size_t feedforward_dimension,
 	                                      size_t num_experts);
 
 	CUDA_API void free_expert_weights(GpuWeights* gpu);

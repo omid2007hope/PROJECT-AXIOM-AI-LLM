@@ -248,13 +248,13 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 		const size_t model_dim = layout.model_dimension;
 		const size_t sequence_length = context_ids.size();
 		const size_t heads = layout.head_count;
-		const size_t feedforward_network_dimension = layout.feedforward_dimension;
+		const size_t feedforward_dimension = layout.feedforward_dimension;
 
 		for (size_t l = 0; l < layer_weights.size(); ++l)
 		{
 			if (layer_weights[l].d_query_weights == nullptr ||
 			    layer_weights[l].transformer_dim != model_dim ||
-			    layer_weights[l].transformer_ffn != feedforward_network_dimension)
+			    layer_weights[l].transformer_ffn != feedforward_dimension)
 			{
 				std::cerr << "[AI Brain] Transformer dimension mismatch at layer " << l
 				          << " during prediction.\n";
@@ -278,7 +278,7 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 			                               sequence_length,
 			                               model_dim,
 			                               heads,
-			                               feedforward_network_dimension,
+			                               feedforward_dimension,
 			                               gpu_portion.stream[0]))
 			{
 				std::cerr
@@ -369,7 +369,7 @@ bool AI::generate(const std::string& prompt,
 
 	gpu_embeddings.temperature = (config.temperature > 1e-4f)
 	                                 ? config.temperature
-	                                 : config::fallback_gpu_embedding_temperature;
+	                                 : config::embedding_temperature_fallback;
 
 	if (prompt.empty() || max_new_tokens == 0)
 	{
@@ -387,19 +387,19 @@ bool AI::generate(const std::string& prompt,
 	{
 		active_vocab_size = active_bound;
 	}
-	const size_t vocab_sz =
+	const size_t vocabulary_size =
 	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
-	if (vocab_sz <= 1)
+	if (vocabulary_size <= 1)
 	{
 		return false;
 	}
 
 	// Build allowed-token mask: active text/media tokens only (mask specials [0..7] and dormant EXP slots)
-	std::vector<uint8_t> allowed_token(vocab_sz, 0U);
+	std::vector<uint8_t> allowed_token(vocabulary_size, 0U);
 	size_t allowed_count = 0;
 	auto allow_id = [&](uint32_t id)
 	{
-		if (id < vocab_sz && id > vocab::END_OF_TURN && id <= vocab::TEXT_MAX_ID &&
+		if (id < vocabulary_size && id > vocab::END_OF_TURN && id <= vocab::TEXT_MAX_ID &&
 		    allowed_token[id] == 0U)
 		{
 			allowed_token[id] = 1U;
@@ -434,16 +434,16 @@ bool AI::generate(const std::string& prompt,
 	if (allowed_count == 0)
 	{
 		const size_t fallback_start =
-		    (vocab_sz > vocab::TEXT_START_ID) ? vocab::TEXT_START_ID : (vocab::END_OF_TURN + 1U);
+		    (vocabulary_size > vocab::TEXT_START_ID) ? vocab::TEXT_START_ID : (vocab::END_OF_TURN + 1U);
 		const size_t fallback_end =
-		    std::min<size_t>(vocab_sz, static_cast<size_t>(vocab::TEXT_MAX_ID) + 1ULL);
+		    std::min<size_t>(vocabulary_size, static_cast<size_t>(vocab::TEXT_MAX_ID) + 1ULL);
 		for (size_t id = fallback_start; id < fallback_end; ++id)
 		{
 			allowed_token[id] = 1U;
 			++allowed_count;
 		}
 	}
-	const bool allow_stop_tokens = (vocab::EOS < vocab_sz);
+	const bool allow_stop_tokens = (vocab::EOS < vocabulary_size);
 	auto is_stop_token = [](uint32_t id) -> bool
 	{ return id == vocab::EOS || id == vocab::IM_END || id == vocab::END_OF_TURN; };
 
@@ -465,7 +465,7 @@ bool AI::generate(const std::string& prompt,
 
 			uint32_t best_id = 0;
 
-			for (uint32_t id = 1; id < vocab_sz; ++id)
+			for (uint32_t id = 1; id < vocabulary_size; ++id)
 			{
 				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
@@ -488,13 +488,13 @@ bool AI::generate(const std::string& prompt,
 		const float penalty = (config.repetition_penalty > 1.0f) ? config.repetition_penalty : 1.0f;
 
 		std::vector<std::pair<float, uint32_t>> candidates;
-		candidates.reserve(std::min<size_t>(vocab_sz, allowed_count + 1));
+		candidates.reserve(std::min<size_t>(vocabulary_size, allowed_count + 1));
 
 		if (is_logits)
 		{
 			float max_scaled = -1e30f;
 
-			for (uint32_t id = 1; id < vocab_sz; ++id)
+			for (uint32_t id = 1; id < vocabulary_size; ++id)
 			{
 				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 
@@ -550,7 +550,7 @@ bool AI::generate(const std::string& prompt,
 		}
 		else
 		{
-			for (uint32_t id = 1; id < vocab_sz; ++id)
+			for (uint32_t id = 1; id < vocabulary_size; ++id)
 			{
 				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
@@ -683,10 +683,10 @@ bool AI::generate(const std::string& prompt,
 
 	if (use_trained_kv_cache)
 	{
-		const size_t max_cache_len = (tokens.size() < config::max_seq_len_cap &&
-		                              max_new_tokens < config::max_seq_len_cap - tokens.size())
+		const size_t max_cache_len = (tokens.size() < config::maximum_sequence_tokens &&
+		                              max_new_tokens < config::maximum_sequence_tokens - tokens.size())
 		                                 ? (tokens.size() + max_new_tokens + 1U)
-		                                 : config::max_seq_len_cap;
+		                                 : config::maximum_sequence_tokens;
 		size_t target_capacity = trained_cache_capacity;
 		if (target_capacity < max_cache_len)
 		{
@@ -694,12 +694,12 @@ bool AI::generate(const std::string& prompt,
 			if (trained_cache_capacity > 0U)
 			{
 				const size_t doubled_capacity =
-				    (trained_cache_capacity <= config::max_seq_len_cap / 2U)
+				    (trained_cache_capacity <= config::maximum_sequence_tokens / 2U)
 				        ? (trained_cache_capacity * 2U)
-				        : config::max_seq_len_cap;
+				        : config::maximum_sequence_tokens;
 				target_capacity = std::max<size_t>(target_capacity, doubled_capacity);
 			}
-			target_capacity = std::min<size_t>(config::max_seq_len_cap, target_capacity);
+			target_capacity = std::min<size_t>(config::maximum_sequence_tokens, target_capacity);
 		}
 		if (!ensure_trained_cache(target_capacity) &&
 		    (target_capacity == max_cache_len || !ensure_trained_cache(max_cache_len)))
@@ -729,7 +729,7 @@ bool AI::generate(const std::string& prompt,
 			cached_prefix_tokens.resize(prefix_match);
 		}
 
-		std::vector<float> logits(vocab_sz, 0.0f);
+		std::vector<float> logits(vocabulary_size, 0.0f);
 
 		//! Chat -> step_chat_transformer(ai.cpp) -> transformer_forward_block_chat(forwardpass.cu)
 		if (!step_chat_transformer(history.data() + prefix_match,
@@ -804,7 +804,7 @@ bool AI::generate(const std::string& prompt,
 	const size_t context_token_count = input_elements_x_total / embedding_dim;
 	std::vector<uint32_t> context_ids = parser.build_context_ids(tokens, context_token_count);
 	std::vector<float> prediction(target_elements_y_total, 0.0f);
-	std::vector<float> probabilities(vocab_sz, 0.0f);
+	std::vector<float> probabilities(vocabulary_size, 0.0f);
 
 	for (size_t step = 0; step < max_new_tokens; ++step)
 	{
@@ -827,7 +827,7 @@ bool AI::generate(const std::string& prompt,
 		}
 
 		uint32_t token_id = 0;
-		if (download_probabilities(&gpu_activations, probabilities.data(), vocab_sz))
+		if (download_probabilities(&gpu_activations, probabilities.data(), vocabulary_size))
 		{
 			token_id = sample_from_scores(probabilities, false, step, recent_tokens);
 		}

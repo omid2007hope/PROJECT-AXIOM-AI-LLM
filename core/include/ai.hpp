@@ -38,7 +38,7 @@ struct TransformerLayout
 	size_t model_dimension = 0;
 	size_t head_count = 0;
 	size_t feedforward_dimension = 0;
-	size_t layer_count = 0;
+	size_t transformer_layer_count = 0;
 };
 
 class AI
@@ -63,7 +63,7 @@ public:
 
 	AI& operator=(const AI&) = delete;
 
-	size_t vocab_size = config::default_vocab_size;
+	size_t vocab_size = config::default_vocabulary_size;
 	size_t embedding_dim = axiom::TOKEN_DIM;
 	size_t active_vocab_size = 0;
 	uint64_t vocabulary_checksum = 0;
@@ -88,7 +88,7 @@ public:
 	// Multi Layer Transformer
 
 	// Transformer layer memory Allocation
-	size_t training_layers = config::default_training_layers;
+	size_t transformer_layer_count = config::training_layer_count;
 
 	// Multi-Layered Transformer
 	std::vector<GpuWeights> layer_weights;
@@ -142,10 +142,10 @@ public:
 	// KV cache for trained AXIOM_V1 transformer decoding
 	// Per-layer GPU Key cache [max_seq_len * dim]; host vector of opaque device pointers (underlying: __nv_bfloat16*).
 	// Origin: allocated in AI::ensure_trained_cache (ai.cpp), written from scratch->d_key in forward_trained_step (forward_pass.cu).
-	std::vector<void*> cached_attention_keys;
+	std::vector<void*> kv_key_caches;
 	// Per-layer GPU Value cache [max_seq_len * dim]; host vector of opaque device pointers (underlying: __nv_bfloat16*).
 	// Origin: allocated in AI::ensure_trained_cache (ai.cpp), written from scratch->d_value in forward_trained_step (forward_pass.cu).
-	std::vector<void*> cached_attention_values;
+	std::vector<void*> kv_value_caches;
 	// Prefix-cache token IDs currently mirrored in the KV cache; CPU-side std::vector<uint32_t> for fast prefix matching.
 	// Origin: added for INF-01 (sprint_1.md); cleared in AI::clear_attention_cache and AI::release_trained_cache (ai.cpp).
 	std::vector<uint32_t> cached_prefix_tokens;
@@ -227,7 +227,7 @@ public:
 	bool generate(const std::string& prompt,
 	              Parser& parser,
 	              Input& input,
-	              size_t max_new_tokens = config::default_max_new_tokens,
+	              size_t max_new_tokens = config::max_output_tokens,
 	              const SamplingConfig& config = {},
 	              std::function<void(const std::string&)> token_callback = nullptr);
 
@@ -235,9 +235,9 @@ public:
 	bool build_transformer_block(
 	    size_t hidden_dim,
 	    size_t heads = axiom::NUM_HEADS,
-	    size_t feedforward_network_dimension = axiom::FFN_DIM,
-	    size_t transformer_layer_count = config::default_training_layers,
-	    uint32_t transformer_randomizer_seed = config::default_transformer_randomizer_seed);
+	    size_t feedforward_dimension = axiom::FFN_DIM,
+	    size_t transformer_layer_count = config::training_layer_count,
+	    uint32_t transformer_randomizer_seed = config::transformer_random_seed);
 
 	bool forward_transformer(std::vector<std::bfloat16_t>& hidden_states, size_t sequence_length);
 
@@ -248,8 +248,8 @@ public:
 	                          float learning_rate);
 
 	// Phase 4: PagedAttention KV-Cache & Block Management
-	bool build_paged_cache(size_t total_blocks = config::paged_total_blocks,
-	                       size_t block_size = config::paged_block_size);
+	bool build_paged_cache(size_t total_blocks = config::cache_block_count,
+	                       size_t block_size = config::cache_block_tokens);
 	void free_paged_cache_memory();
 	bool fork_sequence_context(const SequenceContext& parent, SequenceContext& child);
 	bool append_sequence_token(SequenceContext& sequence,
@@ -266,12 +266,12 @@ public:
 	bool launch_training_graph_step();
 	void free_training_graph_resources();
 	float benchmark_graph_launch_latency(
-	    int iterations = config::default_graph_benchmark_iterations);
+	    int iterations = config::graph_benchmark_iterations);
 
 	// Phase 6: Sparse Mixture of Experts (MoE) Routing
 	bool build_expert_layers(size_t hidden_dim,
-	                         size_t feedforward_network_dimension,
-	                         size_t num_experts = config::default_num_experts);
+	                         size_t feedforward_dimension,
+	                         size_t num_experts = config::default_expert_count);
 
 	bool forward_mixture_experts(std::vector<std::bfloat16_t>& hidden_states,
 	                             size_t sequence_length,
@@ -279,7 +279,7 @@ public:
 
 	bool verify_routing_balance(const std::vector<int>& routing_histogram,
 	                            size_t total_tokens,
-	                            size_t num_experts = config::default_num_experts);
+	                            size_t num_experts = config::default_expert_count);
 
 	// Opaque CUDA stream handle for ordering AI compute/transfers (underlying: cudaStream_t).
 	// Origin: created via create_cuda_stream() in AI constructors (ai.cpp), destroyed via destroy_cuda_stream() in ~AI.

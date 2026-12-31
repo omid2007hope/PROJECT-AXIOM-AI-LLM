@@ -425,7 +425,7 @@ bool test_ai()
 
 		test_check(
 		    ai.build_transformer_block(
-		        test_dim, test_heads, test_ffn, 1, config::default_transformer_randomizer_seed),
+		        test_dim, test_heads, test_ffn, 1, config::transformer_random_seed),
 		    "build_transformer_block allocates GPU attention & FFN weights",
 		    s_pass,
 		    s_fail);
@@ -1454,12 +1454,12 @@ bool test_ai()
 		AI moe_ai(512, 4, -0.05f, 0.05f, moe_elems);
 
 		size_t hidden_dim = 32;
-		size_t feedforward_network_dimension = 64;
+		size_t feedforward_dimension = 64;
 		size_t num_experts = 8;
 		size_t sequence_length = 256;
 
 		bool build_ok =
-		    moe_ai.build_expert_layers(hidden_dim, feedforward_network_dimension, num_experts);
+		    moe_ai.build_expert_layers(hidden_dim, feedforward_dimension, num_experts);
 		test_check(build_ok,
 		           "build_expert_layers allocates 8-expert stack and router weights",
 		           s_pass,

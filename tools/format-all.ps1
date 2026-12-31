@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: LicenseRef-Axiom-Proprietary-2.0
+# SPDX-License-Identifier: LicenseRef-Axiom-Proprietary-2.0
 # Copyright (c) 2026 Omid Teimory. All Rights Reserved.
 #
 # PROPRIETARY SOURCE-AVAILABLE SOFTWARE — NOT OPEN SOURCE.
@@ -14,21 +14,21 @@ param(
   [switch]$Check
 )
 
-$exts = @("*.cpp", "*.hpp", "*.c", "*.h", "*.cu", "*.cuh")
+$file_extensions = @("*.cpp", "*.hpp", "*.c", "*.h", "*.cu", "*.cuh")
 $mode = if ($Check) { @("--dry-run", "--Werror") } else { @("-i") }
-$failed = 0
+$failed_count = 0
 
 foreach ($root in $Roots) {
   if (-not (Test-Path $root)) { continue }
-  Get-ChildItem -Path $root -Recurse -File -Include $exts |
+  Get-ChildItem -Path $root -Recurse -File -Include $file_extensions |
     Where-Object { $_.FullName -notmatch '\\(build|out|third_party|external|\.git|\.venv|venv|node_modules|__pycache__)\\' } |
     ForEach-Object {
       clang-format @mode -style=file $_.FullName
-      if ($LASTEXITCODE -ne 0) { $failed++ }
+      if ($LASTEXITCODE -ne 0) { $failed_count++ }
     }
 }
 
-if ($Check -and $failed -gt 0) {
-  Write-Error "clang-format check failed on $failed file(s)."
+if ($Check -and $failed_count -gt 0) {
+  Write-Error "clang-format check failed on $failed_count file(s)."
   exit 1
 }
