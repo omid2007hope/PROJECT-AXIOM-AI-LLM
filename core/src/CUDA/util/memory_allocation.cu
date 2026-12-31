@@ -132,17 +132,29 @@ extern "C" CUDA_API void free_gpu(GpuPortion* gpu)
 	{
 		if (gpu->stream[i])
 		{
-			cudaStreamDestroy((cudaStream_t)gpu->stream[i]);
+			cudaError_t err = cudaStreamDestroy((cudaStream_t)gpu->stream[i]);
+			if (err != cudaSuccess && err != cudaErrorCudartUnloading)
+			{
+				fprintf(stderr, "[CUDA] cudaStreamDestroy failed: %s\n", cudaGetErrorString(err));
+			}
 			gpu->stream[i] = nullptr;
 		}
 		if (gpu->compute_done[i])
 		{
-			cudaEventDestroy((cudaEvent_t)gpu->compute_done[i]);
+			cudaError_t err = cudaEventDestroy((cudaEvent_t)gpu->compute_done[i]);
+			if (err != cudaSuccess && err != cudaErrorCudartUnloading)
+			{
+				fprintf(stderr, "[CUDA] cudaEventDestroy failed: %s\n", cudaGetErrorString(err));
+			}
 			gpu->compute_done[i] = nullptr;
 		}
 		if (gpu->loss_ready_event[i])
 		{
-			cudaEventDestroy((cudaEvent_t)gpu->loss_ready_event[i]);
+			cudaError_t err = cudaEventDestroy((cudaEvent_t)gpu->loss_ready_event[i]);
+			if (err != cudaSuccess && err != cudaErrorCudartUnloading)
+			{
+				fprintf(stderr, "[CUDA] cudaEventDestroy failed: %s\n", cudaGetErrorString(err));
+			}
 			gpu->loss_ready_event[i] = nullptr;
 		}
 		gpu->compute_done_recorded[i] = false;
@@ -434,11 +446,16 @@ extern "C" CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, ui
 		constexpr int scale_threads = 256;
 		const int scale_blocks =
 		    static_cast<int>((embeddings->embedding_dim + scale_threads - 1) / scale_threads);
+		cudaGetLastError();
 		fill_scales_kernel<<<scale_blocks, scale_threads>>>(
 		    static_cast<float*>(embeddings->final_scale_master),
 		    static_cast<__nv_bfloat16*>(embeddings->final_scale),
 		    embeddings->embedding_dim,
 		    1.0f);
+		if (!CUDA_CHECK(cudaGetLastError()))
+		{
+			return false;
+		}
 	}
 
 	const float bound = 1.0f / sqrtf(static_cast<float>(embeddings->embedding_dim));
@@ -777,25 +794,42 @@ extern "C" CUDA_API void* allocate_readback_memory(size_t bytes)
 extern "C" CUDA_API void pinned_free(void* ptr)
 {
 	if (ptr)
-		cudaFreeHost(ptr);
+	{
+		cudaError_t err = cudaFreeHost(ptr);
+		if (err != cudaSuccess && err != cudaErrorCudartUnloading)
+		{
+			fprintf(stderr, "[CUDA] cudaFreeHost failed: %s\n", cudaGetErrorString(err));
+		}
+	}
 }
 
 extern "C" CUDA_API void* allocate_device_memory(size_t bytes)
 {
 	void* ptr = nullptr;
-	if (cudaMalloc(&ptr, bytes) == cudaSuccess)
+	cudaError_t err = cudaMalloc(&ptr, bytes);
+	if (err == cudaSuccess)
 	{
 		return ptr;
 	}
 	cudaGetLastError();
-	if (cudaMallocManaged(&ptr, bytes) == cudaSuccess)
+	size_t free_bytes = 0;
+	size_t total_bytes = 0;
+	if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess)
 	{
-		fprintf(stderr,
-		        "[CUDA] Warning: cudaMalloc failed (%zu MiB); fell back to cudaMallocManaged.\n",
-		        bytes >> 20);
-		return ptr;
+		cudaGetLastError();
+		free_bytes = 0;
+		total_bytes = 0;
 	}
-	cudaGetLastError();
+	fprintf(stderr,
+	        "[CUDA] OOM: cudaMalloc failed requesting %zu bytes (%zu MiB); "
+	        "available=%zu bytes (%zu MiB), total=%zu bytes (%zu MiB): %s\n",
+	        bytes,
+	        bytes >> 20,
+	        free_bytes,
+	        free_bytes >> 20,
+	        total_bytes,
+	        total_bytes >> 20,
+	        cudaGetErrorString(err));
 	return nullptr;
 }
 
@@ -803,7 +837,11 @@ extern "C" CUDA_API void free_device_memory(void* ptr)
 {
 	if (ptr)
 	{
-		cudaFree(ptr);
+		cudaError_t err = cudaFree(ptr);
+		if (err != cudaSuccess && err != cudaErrorCudartUnloading)
+		{
+			fprintf(stderr, "[CUDA] cudaFree failed: %s\n", cudaGetErrorString(err));
+		}
 	}
 }
 
@@ -847,7 +885,13 @@ extern "C" CUDA_API void* create_cuda_stream()
 extern "C" CUDA_API void destroy_cuda_stream(void* stream)
 {
 	if (stream)
-		cudaStreamDestroy(static_cast<cudaStream_t>(stream));
+	{
+		cudaError_t err = cudaStreamDestroy(static_cast<cudaStream_t>(stream));
+		if (err != cudaSuccess && err != cudaErrorCudartUnloading)
+		{
+			fprintf(stderr, "[CUDA] cudaStreamDestroy failed: %s\n", cudaGetErrorString(err));
+		}
+	}
 }
 
 extern "C" CUDA_API void sync_cuda_stream(void* stream)

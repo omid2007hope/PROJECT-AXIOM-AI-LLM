@@ -12,6 +12,7 @@
  */
 
 #include <cmath>
+#include <cstdio>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
@@ -72,13 +73,23 @@ __global__ static void swiglu_backward_kernel(const __nv_bfloat16* __restrict__ 
 extern "C" CUDA_API void launch_swiglu_bf16(
     const void* d_gate, const void* d_up, void* d_out, size_t total_elements, void* stream)
 {
+	if (!d_gate || !d_up || !d_out || total_elements == 0)
+	{
+		return;
+	}
 	int threads = 256;
 	int blocks = static_cast<int>((total_elements + threads - 1) / threads);
+	cudaGetLastError();
 	swiglu_bf16_kernel<<<blocks, threads, 0, static_cast<cudaStream_t>(stream)>>>(
 	    static_cast<const __nv_bfloat16*>(d_gate),
 	    static_cast<const __nv_bfloat16*>(d_up),
 	    static_cast<__nv_bfloat16*>(d_out),
 	    total_elements);
+	cudaError_t err = cudaGetLastError();
+	if (err != cudaSuccess)
+	{
+		std::fprintf(stderr, "[CUDA] launch_swiglu_bf16 failed: %s\n", cudaGetErrorString(err));
+	}
 }
 
 // Checked launcher for swiglu_bf16_kernel. Callers: forward_pass.cu, test_ai.cpp, test_forward_backward.cu.

@@ -73,14 +73,27 @@ static bool record_loss_event(GpuActivations* act, cudaStream_t stream)
 static bool ensure_device_buffer(void** ptr,
                                  size_t* capacity,
                                  size_t required_items,
-                                 size_t item_bytes)
+                                 size_t item_bytes,
+                                 cudaStream_t stream)
 {
 	if (!ptr || !capacity || required_items == 0 || item_bytes == 0)
+		return false;
+	if (required_items > (SIZE_MAX / item_bytes))
 		return false;
 	if (*ptr != nullptr && *capacity >= required_items)
 		return true;
 	if (*ptr != nullptr)
 	{
+		if (stream != nullptr)
+		{
+			if (!CUDA_CHECK(cudaStreamSynchronize(stream)))
+				return false;
+		}
+		else
+		{
+			if (!CUDA_CHECK(cudaDeviceSynchronize()))
+				return false;
+		}
 		cudaFree(*ptr);
 		*ptr = nullptr;
 		*capacity = 0;
@@ -1908,7 +1921,8 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 		if (!ensure_device_buffer(&non_const_act->d_seq_logits,
 		                          &non_const_act->logits_capacity,
 		                          tile_total_bytes,
-		                          1U))
+		                          1U,
+		                          stream))
 		{
 			return false;
 		}
@@ -1920,7 +1934,8 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 		if (!ensure_device_buffer(&non_const_act->d_dh_bf16,
 		                          &non_const_act->dh_capacity,
 		                          dh_tile_elements,
-		                          sizeof(__nv_bfloat16)))
+		                          sizeof(__nv_bfloat16),
+		                          stream))
 		{
 			return false;
 		}
@@ -1931,7 +1946,8 @@ extern "C" CUDA_API bool backward_pass_with_embeddings(const GpuPortion* gpu_por
 			if (!ensure_device_buffer(&non_const_act->d_grad_table,
 			                          &non_const_act->grad_table_capacity,
 			                          grad_e_elements,
-			                          sizeof(float)))
+			                          sizeof(float),
+			                          stream))
 			{
 				return false;
 			}
@@ -2398,8 +2414,11 @@ extern "C" CUDA_API bool evaluate_sequence_loss(const GpuPortion* gpu_portion,
 	constexpr size_t logit_tile_rows = 128U;
 	const size_t tile_rows = std::min(sequence_length, logit_tile_rows);
 	const size_t tile_bytes = tile_rows * vocabulary_size * sizeof(float);
-	if (!ensure_device_buffer(
-	        &gpu_activations->d_seq_logits, &gpu_activations->logits_capacity, tile_bytes, 1U))
+	if (!ensure_device_buffer(&gpu_activations->d_seq_logits,
+	                          &gpu_activations->logits_capacity,
+	                          tile_bytes,
+	                          1U,
+	                          stream))
 	{
 		return false;
 	}
@@ -3756,8 +3775,11 @@ extern "C" CUDA_API bool transformer_backward_block(const void* grad_output,
 
 	GpuActivations* scratch_act =
 	    scratch_owner ? scratch_owner : const_cast<GpuActivations*>(gpu_activations);
-	if (!ensure_device_buffer(
-	        &scratch_act->d_bwd_scratch, &scratch_act->bwd_scratch_bytes, total_scratch_bytes, 1U))
+	if (!ensure_device_buffer(&scratch_act->d_bwd_scratch,
+	                          &scratch_act->bwd_scratch_bytes,
+	                          total_scratch_bytes,
+	                          1U,
+	                          s))
 	{
 		return false;
 	}

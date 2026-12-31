@@ -11,6 +11,7 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
+#include <cstdio>
 #include <cstring>
 #include <cuda_runtime.h>
 #include <iostream>
@@ -40,7 +41,8 @@ extern "C" void get_hardware_specs(char* name_buf,
                                    double* peak_dense_tflops)
 {
 	cudaDeviceProp prop;
-	if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess)
+	cudaError_t prop_err = cudaGetDeviceProperties(&prop, 0);
+	if (prop_err == cudaSuccess)
 	{
 		if (name_buf && name_buf_len > 0)
 		{
@@ -48,14 +50,32 @@ extern "C" void get_hardware_specs(char* name_buf,
 			name_buf[name_buf_len - 1] = '\0';
 		}
 	}
+	else
+	{
+		std::fprintf(stderr,
+		             "[CUDA] cudaGetDeviceProperties failed: %s\n",
+		             cudaGetErrorString(prop_err));
+	}
 
 	int major = 0, minor = 0, bus_width = 0, mem_clk = 0, sm_clk = 0, sm_count = 0;
-	cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0);
-	cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, 0);
-	cudaDeviceGetAttribute(&bus_width, cudaDevAttrGlobalMemoryBusWidth, 0);
-	cudaDeviceGetAttribute(&mem_clk, cudaDevAttrMemoryClockRate, 0);
-	cudaDeviceGetAttribute(&sm_clk, cudaDevAttrClockRate, 0);
-	cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, 0);
+	auto query_attr = [](int* out, cudaDeviceAttr attr, const char* label)
+	{
+		cudaError_t err = cudaDeviceGetAttribute(out, attr, 0);
+		if (err != cudaSuccess)
+		{
+			std::fprintf(stderr,
+			             "[CUDA] cudaDeviceGetAttribute(%s) failed: %s\n",
+			             label,
+			             cudaGetErrorString(err));
+			*out = 0;
+		}
+	};
+	query_attr(&major, cudaDevAttrComputeCapabilityMajor, "ComputeCapabilityMajor");
+	query_attr(&minor, cudaDevAttrComputeCapabilityMinor, "ComputeCapabilityMinor");
+	query_attr(&bus_width, cudaDevAttrGlobalMemoryBusWidth, "GlobalMemoryBusWidth");
+	query_attr(&mem_clk, cudaDevAttrMemoryClockRate, "MemoryClockRate");
+	query_attr(&sm_clk, cudaDevAttrClockRate, "ClockRate");
+	query_attr(&sm_count, cudaDevAttrMultiProcessorCount, "MultiProcessorCount");
 
 	if (sm_major)
 		*sm_major = major;
@@ -115,10 +135,12 @@ extern "C" void get_hardware_specs(char* name_buf,
 extern "C" void* create_cuda_event()
 {
 	cudaEvent_t evt = nullptr;
-	if (cudaEventCreate(&evt) == cudaSuccess)
+	cudaError_t err = cudaEventCreate(&evt);
+	if (err == cudaSuccess)
 	{
 		return (void*)evt;
 	}
+	std::fprintf(stderr, "[CUDA] cudaEventCreate failed: %s\n", cudaGetErrorString(err));
 	return nullptr;
 }
 
@@ -126,7 +148,11 @@ extern "C" void destroy_cuda_event(void* event)
 {
 	if (event)
 	{
-		cudaEventDestroy((cudaEvent_t)event);
+		cudaError_t err = cudaEventDestroy((cudaEvent_t)event);
+		if (err != cudaSuccess)
+		{
+			std::fprintf(stderr, "[CUDA] cudaEventDestroy failed: %s\n", cudaGetErrorString(err));
+		}
 	}
 }
 
@@ -134,7 +160,11 @@ extern "C" void record_cuda_event(void* event, void* stream)
 {
 	if (event)
 	{
-		cudaEventRecord((cudaEvent_t)event, (cudaStream_t)stream);
+		cudaError_t err = cudaEventRecord((cudaEvent_t)event, (cudaStream_t)stream);
+		if (err != cudaSuccess)
+		{
+			std::fprintf(stderr, "[CUDA] cudaEventRecord failed: %s\n", cudaGetErrorString(err));
+		}
 	}
 }
 
@@ -142,7 +172,12 @@ extern "C" void sync_cuda_event(void* event)
 {
 	if (event)
 	{
-		cudaEventSynchronize((cudaEvent_t)event);
+		cudaError_t err = cudaEventSynchronize((cudaEvent_t)event);
+		if (err != cudaSuccess)
+		{
+			std::fprintf(
+			    stderr, "[CUDA] cudaEventSynchronize failed: %s\n", cudaGetErrorString(err));
+		}
 	}
 }
 
@@ -151,7 +186,14 @@ extern "C" float elapsed_cuda_events_ms(void* start_event, void* stop_event)
 	float ms = 0.0f;
 	if (start_event && stop_event)
 	{
-		cudaEventElapsedTime(&ms, (cudaEvent_t)start_event, (cudaEvent_t)stop_event);
+		cudaError_t err =
+		    cudaEventElapsedTime(&ms, (cudaEvent_t)start_event, (cudaEvent_t)stop_event);
+		if (err != cudaSuccess)
+		{
+			std::fprintf(
+			    stderr, "[CUDA] cudaEventElapsedTime failed: %s\n", cudaGetErrorString(err));
+			return 0.0f;
+		}
 	}
 	return ms;
 }

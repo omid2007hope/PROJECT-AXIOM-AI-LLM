@@ -11,6 +11,7 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
+#include <cstdio>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
@@ -40,11 +41,11 @@ __global__ void rmsnorm_bf16_kernel(const __nv_bfloat16* __restrict__ d_in,
                                     int hidden_dim,
                                     float eps)
 {
-	int row = blockIdx.x;
+	const size_t row_offset = static_cast<size_t>(blockIdx.x) * static_cast<size_t>(hidden_dim);
 	int tid = threadIdx.x;
 
-	const __nv_bfloat16* row_in = d_in + row * hidden_dim;
-	__nv_bfloat16* row_out = d_out + row * hidden_dim;
+	const __nv_bfloat16* row_in = d_in + row_offset;
+	__nv_bfloat16* row_out = d_out + row_offset;
 
 	float sum_sq = 0.0f;
 	for (int i = tid; i < hidden_dim; i += blockDim.x)
@@ -113,13 +114,23 @@ extern "C" CUDA_API void launch_rmsnorm_bf16(const void* d_in,
                                              float eps,
                                              void* stream)
 {
+	if (!d_in || !d_weight || !d_out || num_tokens <= 0 || hidden_dim <= 0)
+	{
+		return;
+	}
 	int threads = (hidden_dim >= 512) ? 256 : 128;
+	cudaGetLastError();
 	rmsnorm_bf16_kernel<<<num_tokens, threads, 0, static_cast<cudaStream_t>(stream)>>>(
 	    static_cast<const __nv_bfloat16*>(d_in),
 	    static_cast<const __nv_bfloat16*>(d_weight),
 	    static_cast<__nv_bfloat16*>(d_out),
 	    hidden_dim,
 	    eps);
+	cudaError_t err = cudaGetLastError();
+	if (err != cudaSuccess)
+	{
+		std::fprintf(stderr, "[CUDA] launch_rmsnorm_bf16 failed: %s\n", cudaGetErrorString(err));
+	}
 }
 
 // Launch residual_add_bf16_kernel over hidden_dim elements.
@@ -132,10 +143,20 @@ extern "C" CUDA_API void launch_residual_add_bf16(void* d_residual_stream,
                                                   int hidden_dim,
                                                   void* stream)
 {
+	if (!d_residual_stream || !d_proj_tmp || hidden_dim <= 0)
+	{
+		return;
+	}
 	int threads = 256;
 	int blocks = (hidden_dim + threads - 1) / threads;
+	cudaGetLastError();
 	residual_add_bf16_kernel<<<blocks, threads, 0, static_cast<cudaStream_t>(stream)>>>(
 	    static_cast<__nv_bfloat16*>(d_residual_stream),
 	    static_cast<const __nv_bfloat16*>(d_proj_tmp),
 	    hidden_dim);
+	cudaError_t err = cudaGetLastError();
+	if (err != cudaSuccess)
+	{
+		std::fprintf(stderr, "[CUDA] launch_residual_add_bf16 failed: %s\n", cudaGetErrorString(err));
+	}
 }

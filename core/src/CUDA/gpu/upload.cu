@@ -37,15 +37,46 @@ extern "C" CUDA_API bool upload_to_gpu(const void* h_context,
 	{
 		if (gpu->stream[i] == nullptr)
 		{
-			CUDA_CHECK(
-			    cudaStreamCreateWithFlags((cudaStream_t*)&gpu->stream[i], cudaStreamNonBlocking));
+			if (!CUDA_CHECK(cudaStreamCreateWithFlags((cudaStream_t*)&gpu->stream[i],
+			                                          cudaStreamNonBlocking)))
+			{
+				for (size_t j = 0; j < gpu->context_ptr; ++j)
+				{
+					if (gpu->compute_done[j])
+					{
+						cudaEventDestroy((cudaEvent_t)gpu->compute_done[j]);
+						gpu->compute_done[j] = nullptr;
+					}
+					if (gpu->stream[j])
+					{
+						cudaStreamDestroy((cudaStream_t)gpu->stream[j]);
+						gpu->stream[j] = nullptr;
+					}
+				}
+				return false;
+			}
 		}
 
 		if (gpu->compute_done[i] == nullptr)
 		{
 			if (!CUDA_CHECK(cudaEventCreateWithFlags((cudaEvent_t*)&gpu->compute_done[i],
 			                                         cudaEventDisableTiming)))
+			{
+				for (size_t j = 0; j < gpu->context_ptr; ++j)
+				{
+					if (gpu->compute_done[j])
+					{
+						cudaEventDestroy((cudaEvent_t)gpu->compute_done[j]);
+						gpu->compute_done[j] = nullptr;
+					}
+					if (gpu->stream[j])
+					{
+						cudaStreamDestroy((cudaStream_t)gpu->stream[j]);
+						gpu->stream[j] = nullptr;
+					}
+				}
 				return false;
+			}
 		}
 	}
 
@@ -62,7 +93,18 @@ extern "C" CUDA_API bool upload_to_gpu(const void* h_context,
 			gpu->d_context_window[i] =
 			    allocate_vram(context_elements * sizeof(__nv_bfloat16), gpu->stream[i]);
 			if (!gpu->d_context_window[i])
+			{
+				for (size_t j = 0; j < i; ++j)
+				{
+					if (gpu->d_context_window[j])
+					{
+						free_vram(gpu->d_context_window[j], gpu->stream[j]);
+						gpu->d_context_window[j] = nullptr;
+					}
+				}
+				gpu->context_elements = 0;
 				return false;
+			}
 		}
 		gpu->context_elements = context_elements;
 	}
@@ -88,7 +130,18 @@ extern "C" CUDA_API bool upload_to_gpu(const void* h_context,
 			gpu->d_target[i] =
 			    allocate_vram(target_elements * sizeof(__nv_bfloat16), gpu->stream[i]);
 			if (!gpu->d_target[i])
+			{
+				for (size_t j = 0; j < i; ++j)
+				{
+					if (gpu->d_target[j])
+					{
+						free_vram(gpu->d_target[j], gpu->stream[j]);
+						gpu->d_target[j] = nullptr;
+					}
+				}
+				gpu->target_elements = 0;
 				return false;
+			}
 		}
 		gpu->target_elements = target_elements;
 	}
@@ -122,15 +175,46 @@ extern "C" CUDA_API bool upload_tokens_to_gpu(const uint32_t* h_token_ids,
 	{
 		if (gpu->stream[i] == nullptr)
 		{
-			CUDA_CHECK(
-			    cudaStreamCreateWithFlags((cudaStream_t*)&gpu->stream[i], cudaStreamNonBlocking));
+			if (!CUDA_CHECK(cudaStreamCreateWithFlags((cudaStream_t*)&gpu->stream[i],
+			                                          cudaStreamNonBlocking)))
+			{
+				for (size_t j = 0; j < gpu->context_ptr; ++j)
+				{
+					if (gpu->compute_done[j])
+					{
+						cudaEventDestroy((cudaEvent_t)gpu->compute_done[j]);
+						gpu->compute_done[j] = nullptr;
+					}
+					if (gpu->stream[j])
+					{
+						cudaStreamDestroy((cudaStream_t)gpu->stream[j]);
+						gpu->stream[j] = nullptr;
+					}
+				}
+				return false;
+			}
 		}
 
 		if (gpu->compute_done[i] == nullptr)
 		{
 			if (!CUDA_CHECK(cudaEventCreateWithFlags((cudaEvent_t*)&gpu->compute_done[i],
 			                                         cudaEventDisableTiming)))
+			{
+				for (size_t j = 0; j < gpu->context_ptr; ++j)
+				{
+					if (gpu->compute_done[j])
+					{
+						cudaEventDestroy((cudaEvent_t)gpu->compute_done[j]);
+						gpu->compute_done[j] = nullptr;
+					}
+					if (gpu->stream[j])
+					{
+						cudaStreamDestroy((cudaStream_t)gpu->stream[j]);
+						gpu->stream[j] = nullptr;
+					}
+				}
 				return false;
+			}
 		}
 	}
 
@@ -146,7 +230,18 @@ extern "C" CUDA_API bool upload_tokens_to_gpu(const uint32_t* h_token_ids,
 			}
 			gpu->d_token_ids[i] = allocate_vram(token_count * sizeof(uint32_t), gpu->stream[i]);
 			if (!gpu->d_token_ids[i])
+			{
+				for (size_t j = 0; j < i; ++j)
+				{
+					if (gpu->d_token_ids[j])
+					{
+						free_vram(gpu->d_token_ids[j], gpu->stream[j]);
+						gpu->d_token_ids[j] = nullptr;
+					}
+				}
+				gpu->token_count = 0;
 				return false;
+			}
 		}
 		gpu->token_count = token_count;
 	}
@@ -172,7 +267,18 @@ extern "C" CUDA_API bool upload_tokens_to_gpu(const uint32_t* h_token_ids,
 			gpu->d_target[i] =
 			    allocate_vram(target_elements * sizeof(__nv_bfloat16), gpu->stream[i]);
 			if (!gpu->d_target[i])
+			{
+				for (size_t j = 0; j < i; ++j)
+				{
+					if (gpu->d_target[j])
+					{
+						free_vram(gpu->d_target[j], gpu->stream[j]);
+						gpu->d_target[j] = nullptr;
+					}
+				}
+				gpu->target_elements = 0;
 				return false;
+			}
 		}
 		gpu->target_elements = target_elements;
 	}
@@ -443,35 +549,60 @@ extern "C" CUDA_API bool init_gpu_portion(GpuPortion* gpu,
 	{
 		if (!gpu->stream[s])
 		{
-			cudaStreamCreateWithFlags(reinterpret_cast<cudaStream_t*>(&gpu->stream[s]),
-			                          cudaStreamNonBlocking);
+			if (!CUDA_CHECK(cudaStreamCreateWithFlags(reinterpret_cast<cudaStream_t*>(&gpu->stream[s]),
+			                                          cudaStreamNonBlocking)))
+			{
+				return false;
+			}
 		}
 		if (!gpu->loss_ready_event[s])
 		{
-			cudaEventCreateWithFlags(reinterpret_cast<cudaEvent_t*>(&gpu->loss_ready_event[s]),
-			                         cudaEventDisableTiming);
+			if (!CUDA_CHECK(cudaEventCreateWithFlags(
+			        reinterpret_cast<cudaEvent_t*>(&gpu->loss_ready_event[s]),
+			        cudaEventDisableTiming)))
+			{
+				return false;
+			}
 		}
 
 		if (!gpu->d_token_ids[s])
+		{
 			gpu->d_token_ids[s] =
 			    allocate_vram(max_batch_tokens * sizeof(uint32_t), gpu->stream[s]);
+			if (!gpu->d_token_ids[s])
+				return false;
+		}
 		if (!gpu->d_context_window[s])
+		{
 			gpu->d_context_window[s] = allocate_vram(
 			    max_batch_tokens * hidden_dim * sizeof(__nv_bfloat16), gpu->stream[s]);
+			if (!gpu->d_context_window[s])
+				return false;
+		}
 		if (!gpu->d_hidden_state[s])
+		{
 			gpu->d_hidden_state[s] = allocate_vram(
 			    max_batch_tokens * hidden_dim * sizeof(__nv_bfloat16), gpu->stream[s]);
+			if (!gpu->d_hidden_state[s])
+				return false;
+		}
 		if (!gpu->d_loss_scalar[s])
+		{
 			gpu->d_loss_scalar[s] =
 			    static_cast<float*>(allocate_vram(sizeof(float), gpu->stream[s]));
+			if (!gpu->d_loss_scalar[s])
+				return false;
+		}
 
 		if (!gpu->h_pinned_loss[s])
 		{
-			cudaHostAlloc(reinterpret_cast<void**>(&gpu->h_pinned_loss[s]),
-			              sizeof(float),
-			              cudaHostAllocPortable);
-			if (gpu->h_pinned_loss[s])
-				*(gpu->h_pinned_loss[s]) = 0.0f;
+			if (!CUDA_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&gpu->h_pinned_loss[s]),
+			                              sizeof(float),
+			                              cudaHostAllocPortable)))
+			{
+				return false;
+			}
+			*(gpu->h_pinned_loss[s]) = 0.0f;
 		}
 	}
 	gpu->is_allocated = true;
@@ -486,9 +617,9 @@ extern "C" CUDA_API void upload_tokens_async(GpuPortion* gpu,
 	if (!gpu || !h_pinned_tokens || count == 0 || stream_idx < 0 || stream_idx >= 2 ||
 	    !gpu->d_token_ids[stream_idx])
 		return;
-	cudaMemcpyAsync(gpu->d_token_ids[stream_idx],
-	                h_pinned_tokens,
-	                count * sizeof(uint32_t),
-	                cudaMemcpyHostToDevice,
-	                static_cast<cudaStream_t>(gpu->stream[stream_idx]));
+	CUDA_CHECK(cudaMemcpyAsync(gpu->d_token_ids[stream_idx],
+	                           h_pinned_tokens,
+	                           count * sizeof(uint32_t),
+	                           cudaMemcpyHostToDevice,
+	                           static_cast<cudaStream_t>(gpu->stream[stream_idx])));
 }

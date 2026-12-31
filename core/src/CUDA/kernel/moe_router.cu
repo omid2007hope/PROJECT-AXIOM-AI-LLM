@@ -736,9 +736,15 @@ extern "C" CUDA_API bool backward_mixture_experts(const void* upstream_gradient,
 	{
 		if (!*slot)
 		{
-			if (!CUDA_CHECK(cudaMalloc(slot, elems * sizeof(float))) ||
-			    !CUDA_CHECK(cudaMemsetAsync(*slot, 0, elems * sizeof(float), s)))
+			if (!CUDA_CHECK(cudaMalloc(slot, elems * sizeof(float))))
 			{
+				*slot = nullptr;
+				return false;
+			}
+			if (!CUDA_CHECK(cudaMemsetAsync(*slot, 0, elems * sizeof(float), s)))
+			{
+				cudaFree(*slot);
+				*slot = nullptr;
 				return false;
 			}
 		}

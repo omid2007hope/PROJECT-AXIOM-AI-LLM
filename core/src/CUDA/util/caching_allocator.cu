@@ -14,12 +14,22 @@
 #include <algorithm>
 #include <cstdio>
 #include <cuda_runtime.h>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
 
 #include "caching_allocator.cuh"
 #include "cuda_utils.cuh"
+
+static void check_cuda_teardown(cudaError_t err, const char* op)
+{
+	if (err != cudaSuccess && err != cudaErrorCudartUnloading)
+	{
+		cudaGetLastError();
+		std::fprintf(stderr, "[CachingAllocator] %s failed: %s\n", op, cudaGetErrorString(err));
+	}
+}
 
 struct MemoryBlock
 {
@@ -31,6 +41,15 @@ struct MemoryBlock
 	cudaStream_t release_stream = nullptr;
 	MemoryBlock* previous_block = nullptr;
 	MemoryBlock* next_block = nullptr;
+
+	~MemoryBlock()
+	{
+		if (release_event != nullptr)
+		{
+			check_cuda_teardown(cudaEventDestroy(release_event), "cudaEventDestroy");
+			release_event = nullptr;
+		}
+	}
 };
 
 class CachingAllocator
@@ -39,7 +58,8 @@ private:
 	uint8_t* arena_base = nullptr;
 	size_t arena_size = 0;
 	size_t allocated_bytes = 0;
-	std::vector<MemoryBlock*> block_list;
+	std::vector<std::unique_ptr<MemoryBlock>> block_list;
+	std::vector<MemoryBlock*> newly_ready_;
 	std::unordered_map<void*, size_t> fallback_blocks;
 	std::mutex allocator_mutex;
 
@@ -47,16 +67,24 @@ private:
 	static constexpr size_t MEMORY_ALIGNMENT = 256;                // 256-byte Tensor Core alignment
 	static constexpr size_t MIN_SPLIT_SIZE = 256;
 
-	void destroy_block(MemoryBlock* block)
+	void erase_owned_block(MemoryBlock* target)
 	{
-		if (!block)
-			return;
-		if (block->release_event != nullptr)
+		auto it = std::find_if(block_list.begin(),
+		                       block_list.end(),
+		                       [target](const std::unique_ptr<MemoryBlock>& entry)
+		                       { return entry.get() == target; });
+		if (it != block_list.end())
 		{
-			cudaEventDestroy(block->release_event);
-			block->release_event = nullptr;
+			block_list.erase(it);
 		}
-		delete block;
+	}
+
+	bool contains_block(const MemoryBlock* target) const
+	{
+		return std::any_of(block_list.begin(),
+		                   block_list.end(),
+		                   [target](const std::unique_ptr<MemoryBlock>& entry)
+		                   { return entry.get() == target; });
 	}
 
 	void coalesce_free_neighbors(MemoryBlock* block)
@@ -74,12 +102,7 @@ private:
 			{
 				next->next_block->previous_block = block;
 			}
-			auto it = std::find(block_list.begin(), block_list.end(), next);
-			if (it != block_list.end())
-			{
-				block_list.erase(it);
-			}
-			destroy_block(next);
+			erase_owned_block(next);
 		}
 
 		while (block->previous_block != nullptr && block->previous_block->is_free &&
@@ -92,20 +115,15 @@ private:
 			{
 				block->next_block->previous_block = prev;
 			}
-			auto it = std::find(block_list.begin(), block_list.end(), block);
-			if (it != block_list.end())
-			{
-				block_list.erase(it);
-			}
-			destroy_block(block);
+			erase_owned_block(block);
 			block = prev;
 		}
 	}
 
 	void reclaim_completed_blocks()
 	{
-		std::vector<MemoryBlock*> newly_ready;
-		for (MemoryBlock* block : block_list)
+		newly_ready_.clear();
+		for (const std::unique_ptr<MemoryBlock>& block : block_list)
 		{
 			if (block->is_free && block->event_pending && block->release_event != nullptr)
 			{
@@ -114,20 +132,20 @@ private:
 				{
 					block->event_pending = false;
 					block->release_stream = nullptr;
-					newly_ready.push_back(block);
+					newly_ready_.push_back(block.get());
 				}
 				else if (status != cudaErrorNotReady)
 				{
 					cudaGetLastError();
 					block->event_pending = false;
 					block->release_stream = nullptr;
-					newly_ready.push_back(block);
+					newly_ready_.push_back(block.get());
 				}
 			}
 		}
-		for (MemoryBlock* ready : newly_ready)
+		for (MemoryBlock* ready : newly_ready_)
 		{
-			if (std::find(block_list.begin(), block_list.end(), ready) != block_list.end())
+			if (contains_block(ready))
 			{
 				coalesce_free_neighbors(ready);
 			}
@@ -160,13 +178,13 @@ private:
 		}
 
 		arena_size = target_size;
-		MemoryBlock* root = new MemoryBlock();
+		auto root = std::make_unique<MemoryBlock>();
 		root->address = arena_base;
 		root->size = arena_size;
 		root->is_free = true;
 		root->previous_block = nullptr;
 		root->next_block = nullptr;
-		block_list.push_back(root);
+		block_list.push_back(std::move(root));
 		return true;
 	}
 
@@ -185,6 +203,10 @@ private:
 
 public:
 	CachingAllocator() = default;
+	CachingAllocator(const CachingAllocator&) = delete;
+	CachingAllocator& operator=(const CachingAllocator&) = delete;
+	CachingAllocator(CachingAllocator&&) = delete;
+	CachingAllocator& operator=(CachingAllocator&&) = delete;
 
 	~CachingAllocator()
 	{
@@ -216,13 +238,13 @@ public:
 
 			MemoryBlock* best_fit = nullptr;
 			// Pass 1: Prefer blocks whose release event has already completed on GPU
-			for (MemoryBlock* block : block_list)
+			for (const std::unique_ptr<MemoryBlock>& block : block_list)
 			{
 				if (block->is_free && !block->event_pending && block->size >= aligned_bytes)
 				{
 					if (!best_fit || block->size < best_fit->size)
 					{
-						best_fit = block;
+						best_fit = block.get();
 						if (best_fit->size == aligned_bytes)
 						{
 							break;
@@ -234,13 +256,13 @@ public:
 			// Pass 2: Reuse a stream-deferred block by ordering stream after release_event
 			if (best_fit == nullptr)
 			{
-				for (MemoryBlock* block : block_list)
+				for (const std::unique_ptr<MemoryBlock>& block : block_list)
 				{
 					if (block->is_free && block->event_pending && block->size >= aligned_bytes)
 					{
 						if (!best_fit || block->size < best_fit->size)
 						{
-							best_fit = block;
+							best_fit = block.get();
 							if (best_fit->size == aligned_bytes)
 							{
 								break;
@@ -258,7 +280,17 @@ public:
 				{
 					if (best_fit->release_stream != stream)
 					{
-						cudaStreamWaitEvent(stream, best_fit->release_event, 0);
+						cudaError_t wait_err =
+						    cudaStreamWaitEvent(stream, best_fit->release_event, 0);
+						if (wait_err != cudaSuccess)
+						{
+							cudaGetLastError();
+							std::fprintf(
+							    stderr,
+							    "[CachingAllocator] cudaStreamWaitEvent failed: %s\n",
+							    cudaGetErrorString(wait_err));
+							return nullptr;
+						}
 					}
 					best_fit->event_pending = false;
 					best_fit->release_stream = nullptr;
@@ -266,7 +298,7 @@ public:
 
 				if (best_fit->size >= aligned_bytes + MIN_SPLIT_SIZE)
 				{
-					MemoryBlock* remaining_block = new MemoryBlock();
+					auto remaining_block = std::make_unique<MemoryBlock>();
 					remaining_block->address = best_fit->address + aligned_bytes;
 					remaining_block->size = best_fit->size - aligned_bytes;
 					remaining_block->is_free = true;
@@ -287,11 +319,11 @@ public:
 
 					if (best_fit->next_block != nullptr)
 					{
-						best_fit->next_block->previous_block = remaining_block;
+						best_fit->next_block->previous_block = remaining_block.get();
 					}
-					best_fit->next_block = remaining_block;
+					best_fit->next_block = remaining_block.get();
 					best_fit->size = aligned_bytes;
-					block_list.push_back(remaining_block);
+					block_list.push_back(std::move(remaining_block));
 				}
 
 				best_fit->is_free = false;
@@ -346,8 +378,9 @@ public:
 		uint8_t* byte_ptr = static_cast<uint8_t*>(ptr);
 		if (arena_base != nullptr && byte_ptr >= arena_base && byte_ptr < arena_base + arena_size)
 		{
-			for (MemoryBlock* block : block_list)
+			for (const std::unique_ptr<MemoryBlock>& block_owner : block_list)
 			{
+				MemoryBlock* block = block_owner.get();
 				if (block->address == byte_ptr)
 				{
 					if (block->is_free)
@@ -400,6 +433,12 @@ public:
 					return;
 				}
 			}
+			std::fprintf(stderr,
+			             "[CachingAllocator] Invalid free: pointer %p inside arena [%p, %p) "
+			             "does not match any allocated block.\n",
+			             ptr,
+			             static_cast<void*>(arena_base),
+			             static_cast<void*>(arena_base + arena_size));
 			return;
 		}
 
@@ -422,34 +461,28 @@ public:
 		if (free_err != cudaSuccess)
 		{
 			cudaGetLastError(); // Clear sticky error if pointer was not from stream pool
-			cudaFree(ptr);
-			cudaGetLastError();
+			check_cuda_teardown(cudaFree(ptr), "cudaFree(fallback)");
 		}
 	}
 
 	void purge()
 	{
 		std::lock_guard<std::mutex> lock(allocator_mutex);
-		for (MemoryBlock* block : block_list)
-		{
-			destroy_block(block);
-		}
+		newly_ready_.clear();
 		block_list.clear();
 
 		for (const auto& entry : fallback_blocks)
 		{
 			if (entry.first != nullptr)
 			{
-				cudaFree(entry.first);
-				cudaGetLastError();
+				check_cuda_teardown(cudaFree(entry.first), "cudaFree(fallback_purge)");
 			}
 		}
 		fallback_blocks.clear();
 
 		if (arena_base != nullptr)
 		{
-			cudaFree(arena_base);
-			cudaGetLastError();
+			check_cuda_teardown(cudaFree(arena_base), "cudaFree(arena)");
 			arena_base = nullptr;
 		}
 		arena_size = 0;
@@ -462,7 +495,7 @@ public:
 		uint8_t* byte_ptr = static_cast<uint8_t*>(ptr);
 		if (arena_base != nullptr && byte_ptr >= arena_base && byte_ptr < arena_base + arena_size)
 		{
-			for (MemoryBlock* block : block_list)
+			for (const std::unique_ptr<MemoryBlock>& block : block_list)
 			{
 				if (block->address == byte_ptr)
 				{

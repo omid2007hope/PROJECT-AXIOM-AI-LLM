@@ -557,16 +557,24 @@ bool AI::ensure_trained_cache(size_t max_seq_len)
 		trained_cache_dim = dim;
 	}
 
-	if (!trained_logits_buffer || trained_logits_capacity < vocab_bound)
+	if (!trained_logits_buffer || !trained_host_logits_ || trained_logits_capacity < vocab_bound)
 	{
 		if (trained_logits_buffer)
 		{
 			free_device_memory(trained_logits_buffer);
 			trained_logits_buffer = nullptr;
-			trained_logits_capacity = 0;
 		}
-		trained_logits_buffer = allocate_device_memory(vocab_bound * sizeof(float));
-		if (!trained_logits_buffer)
+		if (trained_host_logits_)
+		{
+			pinned_free(trained_host_logits_);
+			trained_host_logits_ = nullptr;
+		}
+		trained_logits_capacity = 0;
+
+		const size_t logits_bytes = vocab_bound * sizeof(float);
+		trained_logits_buffer = allocate_device_memory(logits_bytes);
+		trained_host_logits_ = static_cast<float*>(allocate_readback_memory(logits_bytes));
+		if (!trained_logits_buffer || !trained_host_logits_)
 		{
 			release_trained_cache();
 			return false;
@@ -606,10 +614,14 @@ void AI::release_trained_cache()
 	if (trained_logits_buffer)
 	{
 		free_device_memory(trained_logits_buffer);
-
 		trained_logits_buffer = nullptr;
-		trained_logits_capacity = 0;
 	}
+	if (trained_host_logits_)
+	{
+		pinned_free(trained_host_logits_);
+		trained_host_logits_ = nullptr;
+	}
+	trained_logits_capacity = 0;
 }
 
 // Single-token KV-cached decode via forward_trained_step; downloads FP32 logits if out_logits != nullptr. Callers: interface.cpp, main.cpp.
@@ -637,7 +649,7 @@ bool AI::step_trained_transformer(uint32_t token_id,
 
 	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
 
-	if (out_logits && (!logits_ptr || trained_logits_capacity < vocab_bound))
+	if (out_logits && (!logits_ptr || !trained_host_logits_ || trained_logits_capacity < vocab_bound))
 	{
 		std::cerr << "Logits buffer not ready in step_trained_transformer()\n";
 		return false;
@@ -663,14 +675,16 @@ bool AI::step_trained_transformer(uint32_t token_id,
 
 	if (out_logits)
 	{
-		sync_cuda_stream(compute_stream_);
-		out_logits->resize(vocab_bound);
-		if (!download_device_buffer(
-		        out_logits->data(), trained_logits_buffer, vocab_bound * sizeof(float)))
+		if (!download_device_buffer_async(trained_host_logits_,
+		                                  trained_logits_buffer,
+		                                  vocab_bound * sizeof(float),
+		                                  compute_stream_))
 		{
-			std::cerr << "Logits download failed in step_trained_transformer()\n";
+			std::cerr << "Logits async download failed in step_trained_transformer()\n";
 			return false;
 		}
+		sync_cuda_stream(compute_stream_);
+		out_logits->assign(trained_host_logits_, trained_host_logits_ + vocab_bound);
 	}
 	return true;
 }
@@ -702,7 +716,7 @@ bool AI::step_chat_transformer(const uint32_t* token_ids,
 
 	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
 
-	if (out_logits && (!logits_ptr || trained_logits_capacity < vocab_bound))
+	if (out_logits && (!logits_ptr || !trained_host_logits_ || trained_logits_capacity < vocab_bound))
 	{
 		std::cerr << "Logits buffer not ready in step_chat_transformer()\n";
 		return false;
@@ -737,6 +751,13 @@ bool AI::step_chat_transformer(const uint32_t* token_ids,
 	                                               logits_ptr,
 	                                               compute_stream_);
 
+	const bool download_queued =
+	    ok && out_logits &&
+	    download_device_buffer_async(trained_host_logits_,
+	                                 trained_logits_buffer,
+	                                 vocab_bound * sizeof(float),
+	                                 compute_stream_);
+
 	sync_cuda_stream(compute_stream_);
 	free_device_memory(d_token_ids);
 	if (!ok)
@@ -747,13 +768,12 @@ bool AI::step_chat_transformer(const uint32_t* token_ids,
 
 	if (out_logits)
 	{
-		out_logits->resize(vocab_bound);
-		if (!download_device_buffer(
-		        out_logits->data(), trained_logits_buffer, vocab_bound * sizeof(float)))
+		if (!download_queued)
 		{
-			std::cerr << "Logits download failed in step_chat_transformer()\n";
+			std::cerr << "Logits async download failed in step_chat_transformer()\n";
 			return false;
 		}
+		out_logits->assign(trained_host_logits_, trained_host_logits_ + vocab_bound);
 	}
 
 	return true;

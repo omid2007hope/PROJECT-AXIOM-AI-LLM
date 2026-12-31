@@ -60,8 +60,9 @@ private:
 
 public:
 	AI(const AI&) = delete;
-
 	AI& operator=(const AI&) = delete;
+	AI(AI&&) = delete;
+	AI& operator=(AI&&) = delete;
 
 	size_t vocab_size = config::default_vocabulary_size;
 	size_t embedding_dim = axiom::TOKEN_DIM;
@@ -158,6 +159,9 @@ public:
 	// GPU output logits buffer [vocab_bound]; opaque device pointer (underlying: float*).
 	// Origin: allocated in AI::ensure_trained_cache (ai.cpp), written by forward_trained_step (forward_pass.cu), freed in AI::release_trained_cache.
 	void* trained_logits_buffer = nullptr;
+	// Persistent pinned host readback buffer [vocab_bound] for async D2H logits download (INF-06).
+	// Origin: allocated via allocate_readback_memory in AI::ensure_trained_cache, freed via pinned_free in AI::release_trained_cache.
+	float* trained_host_logits_ = nullptr;
 	bool ensure_trained_cache(size_t max_seq_len);
 	void clear_attention_cache();
 	void release_trained_cache();

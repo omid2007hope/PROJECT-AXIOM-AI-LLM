@@ -1340,13 +1340,13 @@ extern "C" CUDA_API bool forward_pass(const GpuPortion* gpu_portion,
 //   out_avg_ms         -> &sat_avg_ms (nullable)
 //   out_stability_pct  -> &sat_stability_pct (nullable; % within +-15% median)
 extern "C" CUDA_API bool benchmark_cutlass_saturation(int M,
-                                                          int N,
-                                                          int K,
-                                                          int iterations,
-                                                          double* out_tflops,
-                                                          double* out_bandwidth_gb_s,
-                                                          float* out_avg_ms,
-                                                          double* out_stability_pct)
+                                                      int N,
+                                                      int K,
+                                                      int iterations,
+                                                      double* out_tflops,
+                                                      double* out_bandwidth_gb_s,
+                                                      float* out_avg_ms,
+                                                      double* out_stability_pct)
 {
 	if (M <= 0 || N <= 0 || K <= 0 || iterations <= 0)
 	{
@@ -1366,25 +1366,33 @@ extern "C" CUDA_API bool benchmark_cutlass_saturation(int M,
 	size_t size_bias = static_cast<size_t>(N) * sizeof(__nv_bfloat16);
 	size_t size_out = static_cast<size_t>(M) * N * sizeof(__nv_bfloat16);
 
-	__nv_bfloat16* d_A = nullptr;
-	__nv_bfloat16* d_B = nullptr;
-	__nv_bfloat16* d_bias = nullptr;
-	__nv_bfloat16* d_out = nullptr;
-
-	if (cudaMalloc(&d_A, size_A) != cudaSuccess || cudaMalloc(&d_B, size_B) != cudaSuccess ||
-	    cudaMalloc(&d_bias, size_bias) != cudaSuccess ||
-	    cudaMalloc(&d_out, size_out) != cudaSuccess)
+	struct ScopedDeviceBuffer
 	{
-		if (d_A)
-			cudaFree(d_A);
-		if (d_B)
-			cudaFree(d_B);
-		if (d_bias)
-			cudaFree(d_bias);
-		if (d_out)
-			cudaFree(d_out);
+		void* ptr = nullptr;
+		ScopedDeviceBuffer() = default;
+		ScopedDeviceBuffer(const ScopedDeviceBuffer&) = delete;
+		ScopedDeviceBuffer& operator=(const ScopedDeviceBuffer&) = delete;
+		~ScopedDeviceBuffer()
+		{
+			if (ptr)
+			{
+				cudaFree(ptr);
+				ptr = nullptr;
+			}
+		}
+		bool allocate(size_t bytes) { return cudaMalloc(&ptr, bytes) == cudaSuccess; }
+	};
+
+	ScopedDeviceBuffer guard_A, guard_B, guard_bias, guard_out;
+	if (!guard_A.allocate(size_A) || !guard_B.allocate(size_B) ||
+	    !guard_bias.allocate(size_bias) || !guard_out.allocate(size_out))
+	{
 		return false;
 	}
+	__nv_bfloat16* d_A = static_cast<__nv_bfloat16*>(guard_A.ptr);
+	__nv_bfloat16* d_B = static_cast<__nv_bfloat16*>(guard_B.ptr);
+	__nv_bfloat16* d_bias = static_cast<__nv_bfloat16*>(guard_bias.ptr);
+	__nv_bfloat16* d_out = static_cast<__nv_bfloat16*>(guard_out.ptr);
 
 	cudaMemset(d_A, 0x3c, size_A);
 	cudaMemset(d_B, 0x3c, size_B);
@@ -1424,26 +1432,16 @@ extern "C" CUDA_API bool benchmark_cutlass_saturation(int M,
 	cutlass::Status status = gemm_op.can_implement(arguments);
 	if (status != cutlass::Status::kSuccess)
 	{
-		cudaFree(d_A);
-		cudaFree(d_B);
-		cudaFree(d_bias);
-		cudaFree(d_out);
 		return false;
 	}
 
 	size_t workspace_size = Gemm::get_workspace_size(arguments);
-	void* d_workspace = nullptr;
-	if (workspace_size > 0)
+	ScopedDeviceBuffer guard_workspace;
+	if (workspace_size > 0 && !guard_workspace.allocate(workspace_size))
 	{
-		if (cudaMalloc(&d_workspace, workspace_size) != cudaSuccess)
-		{
-			cudaFree(d_A);
-			cudaFree(d_B);
-			cudaFree(d_bias);
-			cudaFree(d_out);
-			return false;
-		}
+		return false;
 	}
+	void* d_workspace = guard_workspace.ptr;
 
 	cudaStream_t stream = nullptr;
 
@@ -1490,13 +1488,6 @@ extern "C" CUDA_API bool benchmark_cutlass_saturation(int M,
 
 	cudaEventDestroy(start);
 	cudaEventDestroy(stop);
-
-	if (d_workspace)
-		cudaFree(d_workspace);
-	cudaFree(d_A);
-	cudaFree(d_B);
-	cudaFree(d_bias);
-	cudaFree(d_out);
 
 	if (total_ms <= 0.0f || completed <= 0)
 	{
@@ -1570,9 +1561,9 @@ __global__ void vram_saturation_kernel(const uint4* __restrict__ src,
 //   num_elements   -> buf_size / sizeof(uint4)
 //   mismatch_count -> d_mismatches (device uint32_t, zeroed)
 __global__ static void verify_vram_kernel(const uint4* __restrict__ src,
-                                        const uint4* __restrict__ dst,
-                                        size_t num_elements,
-                                        uint32_t* __restrict__ mismatch_count)
+                                          const uint4* __restrict__ dst,
+                                          size_t num_elements,
+                                          uint32_t* __restrict__ mismatch_count)
 {
 	size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 	size_t stride = static_cast<size_t>(blockDim.x) * gridDim.x;
@@ -1599,10 +1590,10 @@ __global__ static void verify_vram_kernel(const uint4* __restrict__ src,
 //   out_elapsed_ms        -> &vram_elapsed_ms (nullable)
 //   out_remaining_bytes   -> &vram_remaining_bytes (nullable)
 extern "C" CUDA_API bool benchmark_vram_saturation(size_t safety_headroom_bytes,
-                                                       size_t* out_allocated_bytes,
-                                                       double* out_bandwidth_gb_s,
-                                                       float* out_elapsed_ms,
-                                                       size_t* out_remaining_bytes)
+                                                   size_t* out_allocated_bytes,
+                                                   double* out_bandwidth_gb_s,
+                                                   float* out_elapsed_ms,
+                                                   size_t* out_remaining_bytes)
 {
 	size_t free_vram = 0, total_vram = 0;
 	if (cudaMemGetInfo(&free_vram, &total_vram) != cudaSuccess)
@@ -1624,22 +1615,32 @@ extern "C" CUDA_API bool benchmark_vram_saturation(size_t safety_headroom_bytes,
 		buf_size = MAX_BUF_PER_SIDE;
 	}
 
-	uint4* d_src = nullptr;
-	uint4* d_dst = nullptr;
-	uint32_t* d_mismatches = nullptr;
-
-	if (cudaMalloc(&d_src, buf_size) != cudaSuccess ||
-	    cudaMalloc(&d_dst, buf_size) != cudaSuccess ||
-	    cudaMalloc(&d_mismatches, sizeof(uint32_t)) != cudaSuccess)
+	struct ScopedDeviceBuffer
 	{
-		if (d_src)
-			cudaFree(d_src);
-		if (d_dst)
-			cudaFree(d_dst);
-		if (d_mismatches)
-			cudaFree(d_mismatches);
+		void* ptr = nullptr;
+		ScopedDeviceBuffer() = default;
+		ScopedDeviceBuffer(const ScopedDeviceBuffer&) = delete;
+		ScopedDeviceBuffer& operator=(const ScopedDeviceBuffer&) = delete;
+		~ScopedDeviceBuffer()
+		{
+			if (ptr)
+			{
+				cudaFree(ptr);
+				ptr = nullptr;
+			}
+		}
+		bool allocate(size_t bytes) { return cudaMalloc(&ptr, bytes) == cudaSuccess; }
+	};
+
+	ScopedDeviceBuffer guard_src, guard_dst, guard_mismatches;
+	if (!guard_src.allocate(buf_size) || !guard_dst.allocate(buf_size) ||
+	    !guard_mismatches.allocate(sizeof(uint32_t)))
+	{
 		return false;
 	}
+	uint4* d_src = static_cast<uint4*>(guard_src.ptr);
+	uint4* d_dst = static_cast<uint4*>(guard_dst.ptr);
+	uint32_t* d_mismatches = static_cast<uint32_t*>(guard_mismatches.ptr);
 
 	size_t remaining_free = 0, remaining_total = 0;
 	if (cudaMemGetInfo(&remaining_free, &remaining_total) == cudaSuccess && out_remaining_bytes)
@@ -1647,14 +1648,14 @@ extern "C" CUDA_API bool benchmark_vram_saturation(size_t safety_headroom_bytes,
 		*out_remaining_bytes = remaining_free;
 	}
 
-	cudaMemset(d_src, 0x3c, buf_size);
-	cudaMemset(d_dst, 0x00, buf_size);
-	cudaMemset(d_mismatches, 0, sizeof(uint32_t));
+	bool bench_ok = CUDA_CHECK(cudaMemset(d_src, 0x3c, buf_size)) &&
+	                CUDA_CHECK(cudaMemset(d_dst, 0x00, buf_size)) &&
+	                CUDA_CHECK(cudaMemset(d_mismatches, 0, sizeof(uint32_t)));
 
 	int device_id = 0;
 	int sm_count = 0;
-	cudaGetDevice(&device_id);
-	cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device_id);
+	CUDA_CHECK(cudaGetDevice(&device_id));
+	CUDA_CHECK(cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device_id));
 	if (sm_count <= 0)
 	{
 		sm_count = 32;
@@ -1665,38 +1666,49 @@ extern "C" CUDA_API bool benchmark_vram_saturation(size_t safety_headroom_bytes,
 	int blocks = sm_count * 8;
 
 	// Warmup
-	vram_saturation_kernel<<<blocks, threads>>>(d_src, d_dst, num_elements);
-	cudaDeviceSynchronize();
+	if (bench_ok)
+	{
+		cudaGetLastError();
+		vram_saturation_kernel<<<blocks, threads>>>(d_src, d_dst, num_elements);
+		bench_ok = CUDA_CHECK(cudaGetLastError()) && CUDA_CHECK(cudaDeviceSynchronize());
+	}
 
 	cudaEvent_t start = nullptr, stop = nullptr;
-	cudaEventCreate(&start);
-	cudaEventCreate(&stop);
-
-	constexpr int passes = 15;
-	cudaEventRecord(start);
-	for (int p = 0; p < passes; ++p)
-	{
-		vram_saturation_kernel<<<blocks, threads>>>(d_src, d_dst, num_elements);
-	}
-	cudaEventRecord(stop);
-	cudaEventSynchronize(stop);
-
 	float total_ms = 0.0f;
-	cudaEventElapsedTime(&total_ms, start, stop);
+	bool verify_ok = false;
+	constexpr int passes = 15;
 
-	verify_vram_kernel<<<blocks, threads>>>(d_src, d_dst, num_elements, d_mismatches);
-	uint32_t h_mismatches = 1U;
-	const bool verify_ok =
-	    (cudaMemcpy(&h_mismatches, d_mismatches, sizeof(uint32_t), cudaMemcpyDeviceToHost) ==
-		 cudaSuccess) &&
-	    (h_mismatches == 0U);
+	if (bench_ok && CUDA_CHECK(cudaEventCreate(&start)) && CUDA_CHECK(cudaEventCreate(&stop)))
+	{
+		bool timed_ok = CUDA_CHECK(cudaEventRecord(start));
+		for (int p = 0; p < passes && timed_ok; ++p)
+		{
+			cudaGetLastError();
+			vram_saturation_kernel<<<blocks, threads>>>(d_src, d_dst, num_elements);
+			timed_ok = CUDA_CHECK(cudaGetLastError());
+		}
+		timed_ok = timed_ok && CUDA_CHECK(cudaEventRecord(stop)) &&
+		           CUDA_CHECK(cudaEventSynchronize(stop)) &&
+		           CUDA_CHECK(cudaEventElapsedTime(&total_ms, start, stop));
 
-	cudaEventDestroy(start);
-	cudaEventDestroy(stop);
+		if (timed_ok)
+		{
+			cudaGetLastError();
+			verify_vram_kernel<<<blocks, threads>>>(d_src, d_dst, num_elements, d_mismatches);
+			uint32_t h_mismatches = 1U;
+			verify_ok = CUDA_CHECK(cudaGetLastError()) &&
+			            CUDA_CHECK(cudaMemcpy(&h_mismatches,
+			                                  d_mismatches,
+			                                  sizeof(uint32_t),
+			                                  cudaMemcpyDeviceToHost)) &&
+			            (h_mismatches == 0U);
+		}
+	}
 
-	cudaFree(d_mismatches);
-	cudaFree(d_src);
-	cudaFree(d_dst);
+	if (start)
+		CUDA_CHECK(cudaEventDestroy(start));
+	if (stop)
+		CUDA_CHECK(cudaEventDestroy(stop));
 
 	if (total_ms <= 0.0f || !verify_ok)
 	{
@@ -1903,13 +1915,13 @@ extern "C" CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 //   common_dim               -> rows of A and B
 //   alpha, beta              -> scales for A^T*B and prior C
 __global__ static void transpose_left_kernel(const __nv_bfloat16* __restrict__ matrix_a,
-                                               const __nv_bfloat16* __restrict__ matrix_b,
-                                               float* __restrict__ matrix_c,
-                                               int rows_out,
-                                               int cols_out,
-                                               int common_dim,
-                                               float alpha,
-                                               float beta)
+                                             const __nv_bfloat16* __restrict__ matrix_b,
+                                             float* __restrict__ matrix_c,
+                                             int rows_out,
+                                             int cols_out,
+                                             int common_dim,
+                                             float alpha,
+                                             float beta)
 {
 	__shared__ float tile_a[16][17];
 	__shared__ float tile_b[16][17];
@@ -1956,11 +1968,11 @@ __global__ static void transpose_left_kernel(const __nv_bfloat16* __restrict__ m
 //   rows_out, cols_out -> rows of A, rows of B
 //   common_dim         -> cols of A and B
 __global__ static void transpose_right_kernel(const __nv_bfloat16* __restrict__ matrix_a,
-                                                const __nv_bfloat16* __restrict__ matrix_b,
-                                                float* __restrict__ matrix_c,
-                                                int rows_out,
-                                                int cols_out,
-                                                int common_dim)
+                                              const __nv_bfloat16* __restrict__ matrix_b,
+                                              float* __restrict__ matrix_c,
+                                              int rows_out,
+                                              int cols_out,
+                                              int common_dim)
 {
 	__shared__ float tile_a[16][17];
 	__shared__ float tile_b[16][17];
@@ -2158,13 +2170,13 @@ extern "C" CUDA_API bool multiply_transpose_right(const void* matrix_a,
 //   head_dim                  -> embedding_dim / num_heads
 //   scale                     -> 1.0f / sqrtf(head_dim)
 __global__ static void flash_attention_kernel(const __nv_bfloat16* __restrict__ query,
-                                               const __nv_bfloat16* __restrict__ key,
-                                               const __nv_bfloat16* __restrict__ value,
-                                               __nv_bfloat16* __restrict__ output,
-                                               size_t sequence_length,
-                                               size_t embedding_dim,
-                                               size_t head_dim,
-                                               float scale)
+                                              const __nv_bfloat16* __restrict__ key,
+                                              const __nv_bfloat16* __restrict__ value,
+                                              __nv_bfloat16* __restrict__ output,
+                                              size_t sequence_length,
+                                              size_t embedding_dim,
+                                              size_t head_dim,
+                                              float scale)
 {
 	constexpr size_t query_tile = 4;
 	constexpr size_t key_tile = 32;
@@ -2327,12 +2339,12 @@ __device__ __forceinline__ void load_head_tile(const __nv_bfloat16* __restrict__
 //   embedding_dim             -> embedding_dim
 //   scale                     -> 1.0f / sqrtf(64.0f)
 __global__ static void tensor_attention_kernel(const __nv_bfloat16* __restrict__ query,
-                                                const __nv_bfloat16* __restrict__ key,
-                                                const __nv_bfloat16* __restrict__ value,
-                                                __nv_bfloat16* __restrict__ output,
-                                                size_t sequence_length,
-                                                size_t embedding_dim,
-                                                float scale)
+                                               const __nv_bfloat16* __restrict__ key,
+                                               const __nv_bfloat16* __restrict__ value,
+                                               __nv_bfloat16* __restrict__ output,
+                                               size_t sequence_length,
+                                               size_t embedding_dim,
+                                               float scale)
 {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
 	using namespace nvcuda::wmma;
@@ -2574,12 +2586,12 @@ extern "C" CUDA_API bool fused_causal_attention(const void* query,
 		          static_cast<unsigned int>(num_heads));
 		dim3 block(128);
 		tensor_attention_kernel<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(query),
-		                                                static_cast<const __nv_bfloat16*>(key),
-		                                                static_cast<const __nv_bfloat16*>(value),
-		                                                static_cast<__nv_bfloat16*>(output),
-		                                                sequence_length,
-		                                                embedding_dim,
-		                                                scale);
+		                                               static_cast<const __nv_bfloat16*>(key),
+		                                               static_cast<const __nv_bfloat16*>(value),
+		                                               static_cast<__nv_bfloat16*>(output),
+		                                               sequence_length,
+		                                               embedding_dim,
+		                                               scale);
 		return CUDA_CHECK(cudaGetLastError());
 	}
 
@@ -2588,13 +2600,13 @@ extern "C" CUDA_API bool fused_causal_attention(const void* query,
 	dim3 block(128);
 
 	flash_attention_kernel<<<grid, block, 0, s>>>(static_cast<const __nv_bfloat16*>(query),
-	                                               static_cast<const __nv_bfloat16*>(key),
-	                                               static_cast<const __nv_bfloat16*>(value),
-	                                               static_cast<__nv_bfloat16*>(output),
-	                                               sequence_length,
-	                                               embedding_dim,
-	                                               head_dim,
-	                                               scale);
+	                                              static_cast<const __nv_bfloat16*>(key),
+	                                              static_cast<const __nv_bfloat16*>(value),
+	                                              static_cast<__nv_bfloat16*>(output),
+	                                              sequence_length,
+	                                              embedding_dim,
+	                                              head_dim,
+	                                              scale);
 
 	return CUDA_CHECK(cudaGetLastError());
 }
@@ -2966,8 +2978,8 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
                                                         void* stream)
 {
 	if (!d_token_ids || token_count == 0 || !embeddings || !embeddings->d_table ||
-	    embeddings->embedding_dim == 0 || !layers || transformer_layer_count == 0 || num_heads == 0 ||
-	    ffn_dim == 0 || !kv_key_caches || !kv_value_caches || !scratch ||
+	    embeddings->embedding_dim == 0 || !layers || transformer_layer_count == 0 ||
+	    num_heads == 0 || ffn_dim == 0 || !kv_key_caches || !kv_value_caches || !scratch ||
 	    (embeddings->embedding_dim % num_heads) != 0 ||
 	    start_pos + token_count > max_sequence_length)
 	{
@@ -3291,13 +3303,13 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
 //   head_dim       -> hidden_dim / num_heads
 //   scale          -> 1.0f / sqrtf(head_dim)
 __global__ static void cached_attention_kernel(const __nv_bfloat16* __restrict__ query,
-                                             const __nv_bfloat16* __restrict__ key_cache,
-                                             const __nv_bfloat16* __restrict__ value_cache,
-                                             __nv_bfloat16* __restrict__ output,
-                                             size_t context_length,
-                                             size_t embedding_dim,
-                                             size_t head_dim,
-                                             float scale)
+                                               const __nv_bfloat16* __restrict__ key_cache,
+                                               const __nv_bfloat16* __restrict__ value_cache,
+                                               __nv_bfloat16* __restrict__ output,
+                                               size_t context_length,
+                                               size_t embedding_dim,
+                                               size_t head_dim,
+                                               float scale)
 {
 	const size_t head_index = blockIdx.x;
 	const size_t head_offset = head_index * head_dim;

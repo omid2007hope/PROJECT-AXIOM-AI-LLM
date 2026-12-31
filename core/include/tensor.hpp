@@ -114,6 +114,7 @@ public:
 	DeviceType device = DeviceType::CPU;
 	DataType data_type = DataType::Float32;
 	void* data_pointer = nullptr;
+	std::unique_ptr<std::byte[]> cpu_storage;
 	bool owns_memory = true;
 	std::shared_ptr<TensorImplementation> storage_owner;
 	std::shared_ptr<TensorImplementation> gradient;
@@ -158,7 +159,7 @@ public:
 		{
 			if (device == DeviceType::CPU)
 			{
-				delete[] static_cast<char*>(data_pointer);
+				cpu_storage.reset();
 			}
 			else if (device == DeviceType::CUDA)
 			{
@@ -348,10 +349,8 @@ private:
 		}
 		if (device == DeviceType::CPU)
 		{
-			data_pointer = new char[total_bytes];
-			std::fill(static_cast<char*>(data_pointer),
-			          static_cast<char*>(data_pointer) + total_bytes,
-			          0);
+			cpu_storage = std::make_unique<std::byte[]>(total_bytes);
+			data_pointer = cpu_storage.get();
 		}
 		else if (device == DeviceType::CUDA)
 		{

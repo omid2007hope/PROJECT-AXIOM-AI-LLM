@@ -459,11 +459,11 @@ extern "C" CUDA_API bool copy_physical_block(
 	__nv_bfloat16* k_base = static_cast<__nv_bfloat16*>(cache->d_key_blocks);
 	__nv_bfloat16* v_base = static_cast<__nv_bfloat16*>(cache->d_value_blocks);
 
-	const __nv_bfloat16* src_k = k_base + src_block * block_elements;
-	__nv_bfloat16* dst_k = k_base + dst_block * block_elements;
+	const __nv_bfloat16* src_k = k_base + static_cast<size_t>(src_block) * block_elements;
+	__nv_bfloat16* dst_k = k_base + static_cast<size_t>(dst_block) * block_elements;
 
-	const __nv_bfloat16* src_v = v_base + src_block * block_elements;
-	__nv_bfloat16* dst_v = v_base + dst_block * block_elements;
+	const __nv_bfloat16* src_v = v_base + static_cast<size_t>(src_block) * block_elements;
+	__nv_bfloat16* dst_v = v_base + static_cast<size_t>(dst_block) * block_elements;
 
 	if (!CUDA_CHECK(cudaMemcpyAsync(dst_k, src_k, copy_bytes, cudaMemcpyDeviceToDevice, s)) ||
 	    !CUDA_CHECK(cudaMemcpyAsync(dst_v, src_v, copy_bytes, cudaMemcpyDeviceToDevice, s)))
@@ -497,7 +497,7 @@ extern "C" CUDA_API bool append_paged_kv(const GpuPagedCache* cache,
 	cudaStream_t s = static_cast<cudaStream_t>(stream);
 	size_t block_elements = cache->block_size * cache->hidden_dimension;
 	size_t element_offset =
-	    physical_block * block_elements + block_offset * cache->hidden_dimension;
+	    static_cast<size_t>(physical_block) * block_elements + block_offset * cache->hidden_dimension;
 	size_t copy_bytes = cache->hidden_dimension * sizeof(__nv_bfloat16);
 
 	__nv_bfloat16* k_base = static_cast<__nv_bfloat16*>(cache->d_key_blocks);
