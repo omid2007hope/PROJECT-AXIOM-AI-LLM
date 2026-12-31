@@ -803,6 +803,10 @@ size_t AxiomTokenizer::build_vocabulary(
 				{
 					pc_it->second =
 					    (pc_it->second > word.frequency) ? (pc_it->second - word.frequency) : 0ULL;
+					if (old_pair != top.pair && pc_it->second >= frequency_floor)
+					{
+						dirty_pairs.push_back(old_pair);
+					}
 				}
 			}
 
