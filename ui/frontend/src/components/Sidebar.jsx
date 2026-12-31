@@ -26,17 +26,25 @@ export function Sidebar({
   runningMode,
   status,
   latestStep,
+  benchResults,
   passedSuites,
   totalSuites,
   onRefreshStatus,
 }) {
-  const vramTotal = latestStep?.vram_total_mb || status?.vram_total_mb || 0;
+  const vramTotal = status?.vram_total_mb || latestStep?.vram_total_mb || 0;
   const vramFree =
-    typeof latestStep?.vram_free_mb === 'number'
-      ? latestStep.vram_free_mb
-      : (status?.vram_free_mb ?? 0);
+    typeof status?.vram_free_mb === 'number'
+      ? status.vram_free_mb
+      : (latestStep?.vram_free_mb ?? 0);
   const vramUsed = Math.max(0, vramTotal - vramFree);
   const vramPct = vramTotal > 0 ? Math.min(100, (vramUsed / vramTotal) * 100) : 0;
+
+  const isMha =
+    typeof status?.heads === 'number' &&
+    typeof status?.kv_heads === 'number' &&
+    status.heads === status.kv_heads;
+  const archLabel = isMha ? 'Causal Transformer (MHA)' : 'Causal GQA Transformer';
+  const benchDone = Boolean(benchResults?.stage3);
 
   return (
     <aside className="lg:col-span-3 space-y-4">
@@ -50,7 +58,9 @@ export function Sidebar({
           const badgeText =
             item.id === 'tests' && passedSuites > 0
               ? `${passedSuites}/${totalSuites}`
-              : item.flag;
+              : item.id === 'benchmark' && benchDone
+                ? `${benchResults.stage3.tflops.toFixed(0)} TF`
+                : item.flag;
 
           return (
             <button
@@ -70,7 +80,8 @@ export function Sidebar({
                       ? 'bg-emerald-400 shadow-[0_0_8px_#10b981] animate-pulse'
                       : isActive
                         ? 'bg-sky-400 shadow-[0_0_8px_#38bdf8]'
-                        : item.id === 'tests' && passedSuites === totalSuites
+                        : (item.id === 'tests' && passedSuites === totalSuites) ||
+                            (item.id === 'benchmark' && benchDone)
                           ? 'bg-emerald-500'
                           : 'bg-slate-600'
                   }`}
@@ -79,7 +90,7 @@ export function Sidebar({
               </span>
               <span
                 className={`text-[10px] font-mono tabular-nums ${
-                  isModeRunning
+                  isModeRunning || (item.id === 'benchmark' && benchDone)
                     ? 'text-emerald-400 font-semibold'
                     : isActive
                       ? 'text-sky-300/90'
@@ -134,7 +145,7 @@ export function Sidebar({
         <ul className="space-y-1.5 text-xs text-slate-300 tabular-nums">
           <li className="flex justify-between gap-2">
             <span className="text-slate-400">Architecture</span>
-            <span className="font-mono">GQA Transformer</span>
+            <span className="font-mono">{archLabel}</span>
           </li>
           <li className="flex justify-between gap-2">
             <span className="text-slate-400">Context Window</span>
@@ -151,7 +162,7 @@ export function Sidebar({
           <li className="flex justify-between gap-2">
             <span className="text-slate-400">FFN / Heads</span>
             <span className="font-mono">
-              {status?.ffn_dim ? `${status.ffn_dim} • H=${status.heads}/${status.kv_heads}` : '—'}
+              {status?.ffn_dim ? `${status.ffn_dim} • ${status.heads}H/${status.kv_heads}KV` : '—'}
             </span>
           </li>
           <li className="flex justify-between gap-2">

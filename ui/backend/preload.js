@@ -22,6 +22,15 @@ contextBridge.exposeInMainWorld('axiomBridge', {
   sendLine(text) {
     return ipcRenderer.invoke('axiom:sendLine', text);
   },
+  sendControl(frame) {
+    return ipcRenderer.invoke('axiom:sendControl', frame);
+  },
+  openDiagFolder(dirPath) {
+    return ipcRenderer.invoke('axiom:openDiagFolder', dirPath);
+  },
+  getDiagTail(dirPath, maxLines = 50) {
+    return ipcRenderer.invoke('axiom:getDiagTail', dirPath, maxLines);
+  },
   stop() {
     return ipcRenderer.invoke('axiom:stop');
   },

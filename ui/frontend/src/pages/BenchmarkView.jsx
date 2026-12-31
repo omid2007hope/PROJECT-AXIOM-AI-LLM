@@ -11,6 +11,8 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
+import { useEffect, useRef } from 'react';
+
 export function BenchmarkView({
   runningMode,
   bridgeConnected,
@@ -24,6 +26,13 @@ export function BenchmarkView({
   const s1 = benchResults.stage1;
   const s2 = benchResults.stage2;
   const s3 = benchResults.stage3;
+  const logContainerRef = useRef(null);
+
+  useEffect(() => {
+    if (logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [benchLogs]);
 
   const stabilityPct = s3?.stability_pct ?? 0;
   const mfuPct = s3?.mfu ?? 0;
@@ -200,9 +209,21 @@ export function BenchmarkView({
         </div>
 
         {benchLogs.length > 0 && (
-          <div className="bg-[#070b12] border border-[#1a2639] rounded-xl p-3 font-mono text-xs h-[120px] overflow-y-auto scrollbar-thin space-y-1">
+          <div
+            ref={logContainerRef}
+            className="bg-[#070b12] border border-[#1a2639] rounded-xl p-3 font-mono text-xs h-[150px] overflow-y-auto scrollbar-thin space-y-1"
+          >
             {benchLogs.map((entry) => (
-              <div key={entry.id} className="text-slate-300">
+              <div
+                key={entry.id}
+                className={
+                  entry.level === 'error'
+                    ? 'text-rose-400'
+                    : entry.level === 'ok'
+                      ? 'text-emerald-400'
+                      : 'text-slate-300'
+                }
+              >
                 {entry.text}
               </div>
             ))}

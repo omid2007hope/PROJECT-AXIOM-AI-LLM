@@ -693,6 +693,61 @@ bool test_tokenization()
 	           s_pass,
 	           s_fail);
 
+	// JSON vocabulary export: unique keys, unique IDs, and no out-of-band EXP_* slots
+	{
+		const std::filesystem::path test_json_name = "test_vocab_export_check.json";
+		const std::filesystem::path test_json_full =
+		    std::filesystem::path(config::core_path) / config::json_folder / test_json_name;
+		test_check(stream_parser.save_vocabulary_JSON(
+		               test_json_name, config::json_folder, stream_input),
+		           "save_vocabulary_JSON() succeeds",
+		           s_pass,
+		           s_fail);
+		std::ifstream json_in(test_json_full);
+		std::string line;
+		std::unordered_map<std::string, uint32_t> seen_keys;
+		std::unordered_map<uint32_t, std::string> seen_ids;
+		bool dup_key = false;
+		bool dup_id = false;
+		bool has_exp_slot = false;
+		while (std::getline(json_in, line))
+		{
+			const size_t first_quote = line.find('"');
+			const size_t last_quote = line.rfind("\": ");
+			if (first_quote == std::string::npos || last_quote == std::string::npos ||
+			    last_quote <= first_quote)
+			{
+				continue;
+			}
+			const std::string key = line.substr(first_quote + 1, last_quote - first_quote - 1);
+			const uint32_t id = static_cast<uint32_t>(std::stoul(line.substr(last_quote + 3)));
+			if (seen_keys.contains(key))
+			{
+				dup_key = true;
+			}
+			if (seen_ids.contains(id))
+			{
+				dup_id = true;
+			}
+			if (id >= vocab::EXPANSION_START_ID || key.starts_with("EXP_"))
+			{
+				has_exp_slot = true;
+			}
+			seen_keys[key] = id;
+			seen_ids[id] = key;
+		}
+		json_in.close();
+		std::filesystem::remove(test_json_full, ec);
+		test_check(!seen_keys.empty() && !dup_key && !dup_id,
+		           "vocab.json export guarantees 100% unique keys and unique IDs",
+		           s_pass,
+		           s_fail);
+		test_check(!has_exp_slot,
+		           "vocab.json export omits out-of-band EXP_* expansion slots",
+		           s_pass,
+		           s_fail);
+	}
+
 	std::filesystem::remove(shuffled_bin, ec);
 	std::filesystem::remove_all(stream_dir, ec);
 

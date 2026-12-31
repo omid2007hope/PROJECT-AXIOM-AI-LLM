@@ -372,8 +372,11 @@ bool AI::generate(const std::string& prompt,
 
 	if (prompt.empty() || max_new_tokens == 0)
 	{
+		last_stop_reason = "error";
 		return false;
 	}
+
+	last_stop_reason = "max_tokens";
 
 	std::vector<uint32_t> tokens = parser.tokenize_for_inference(input, prompt);
 	if (tokens.empty())
@@ -861,8 +864,16 @@ bool AI::generate(const std::string& prompt,
 
 			uint32_t token_id =
 			    sample_from_scores(logits_view, logits_count, true, step, active_stamp);
-			if (token_id == 0 || (is_stop_token(token_id) && step >= 1))
+			if (token_id == 0)
 			{
+				last_stop_reason = "null_token";
+				break;
+			}
+			if (is_stop_token(token_id) && step >= 1)
+			{
+				last_stop_reason = (token_id == vocab::EOS)
+				                       ? "eos"
+				                       : ((token_id == vocab::IM_END) ? "im_end" : "end_of_turn");
 				break;
 			}
 
@@ -870,6 +881,7 @@ bool AI::generate(const std::string& prompt,
 
 			if (!emit_token(parser.token_to_string(input, token_id)))
 			{
+				last_stop_reason = "stop_sequence";
 				break;
 			}
 
@@ -916,13 +928,22 @@ bool AI::generate(const std::string& prompt,
 		{
 			token_id = parser.decode_token(input, prediction);
 		}
-		if (token_id == 0 || (is_stop_token(token_id) && step >= 1))
+		if (token_id == 0)
 		{
+			last_stop_reason = "null_token";
+			break;
+		}
+		if (is_stop_token(token_id) && step >= 1)
+		{
+			last_stop_reason = (token_id == vocab::EOS)
+			                       ? "eos"
+			                       : ((token_id == vocab::IM_END) ? "im_end" : "end_of_turn");
 			break;
 		}
 
 		if (!emit_token(parser.token_to_string(input, token_id)))
 		{
+			last_stop_reason = "stop_sequence";
 			break;
 		}
 

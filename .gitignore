@@ -40,3 +40,6 @@ __pycache__/
 core/third_party/ui/
 core/third_party/osint/
 core/src/CUDA/4D Tensor building.jpeg
+
+# Per-run diagnostic telemetry logs
+core/logs/

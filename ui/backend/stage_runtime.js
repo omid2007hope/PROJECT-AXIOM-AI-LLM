@@ -23,6 +23,12 @@ const stageDir = path.join(uiRoot, 'dist-core');
 const CORE_ARTIFACTS = [
   { src: path.join(coreDir, 'app.exe'), dest: 'app.exe', required: true },
   { src: path.join(coreDir, 'test.exe'), dest: 'test.exe', required: true },
+  { src: path.join(coreDir, 'test_loss.exe'), dest: 'test_loss.exe', required: false },
+  {
+    src: path.join(coreDir, 'test_forward_backward.exe'),
+    dest: 'test_forward_backward.exe',
+    required: false,
+  },
   { src: path.join(coreDir, 'cuda_transfer.dll'), dest: 'cuda_transfer.dll', required: true },
   { src: path.join(coreDir, 'build', 'axiom_core.dll'), dest: 'axiom_core.dll', required: false },
 ];

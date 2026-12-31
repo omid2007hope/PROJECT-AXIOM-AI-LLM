@@ -12,17 +12,21 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { DiagStrip } from '../components/DiagStrip';
+import { MarkdownMessage } from '../components/MarkdownMessage';
 
 export function ChatView({
   runningMode,
   bridgeConnected,
   status,
+  diagState,
   messages,
+  chatLogs,
   streamingReply,
   chatMetrics,
   onStartChat,
   onSendPrompt,
-  onSendCommand,
+  onSendControl,
   onClearChat,
   onStop,
 }) {
@@ -33,8 +37,10 @@ export function ChatView({
   const [topK, setTopK] = useState(40);
   const [topP, setTopP] = useState(0.9);
   const [maxTokens, setMaxTokens] = useState(512);
-  const [promptMode, setPromptMode] = useState('chat');
+  const [promptMode, setPromptMode] = useState('raw');
+  const [logsExpanded, setLogsExpanded] = useState(false);
   const scrollRef = useRef(null);
+  const syncedOnConnectRef = useRef(false);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -42,13 +48,36 @@ export function ChatView({
     }
   }, [messages, streamingReply]);
 
+  // Sync any pre-configured UI sliders to the engine right after --chat emits its initial status
+  useEffect(() => {
+    if (!isChatRunning) {
+      syncedOnConnectRef.current = false;
+      return;
+    }
+    if (status?.mode === 'chat' && !syncedOnConnectRef.current) {
+      syncedOnConnectRef.current = true;
+      onSendControl({ type: 'set_param', key: 'mode', value: promptMode });
+      onSendControl({ type: 'set_param', key: 'temp', value: Number(temp.toFixed(2)) });
+      onSendControl({ type: 'set_param', key: 'rep', value: Number(repPenalty.toFixed(2)) });
+      onSendControl({ type: 'set_param', key: 'topk', value: topK });
+      onSendControl({ type: 'set_param', key: 'topp', value: Number(topP.toFixed(2)) });
+      onSendControl({ type: 'set_param', key: 'max', value: maxTokens });
+    }
+  }, [isChatRunning, status?.mode, promptMode, temp, repPenalty, topK, topP, maxTokens, onSendControl]);
+
   const cacheUsed = chatMetrics.cachedPrefix ?? status?.cached_prefix ?? 0;
   const cacheCap = chatMetrics.cacheCapacity ?? status?.cache_capacity ?? status?.context_window ?? 1024;
   const kvPct = cacheCap > 0 ? Math.min(100, (cacheUsed / cacheCap) * 100) : 0;
 
-  const pushSetting = (cmd) => {
+  const isMha =
+    typeof status?.heads === 'number' &&
+    typeof status?.kv_heads === 'number' &&
+    status.heads === status.kv_heads;
+  const archShort = isMha ? 'Causal Transformer (MHA)' : 'Causal GQA Transformer';
+
+  const pushParam = (key, value) => {
     if (isChatRunning) {
-      onSendCommand(cmd);
+      onSendControl({ type: 'set_param', key, value });
     }
   };
 
@@ -60,8 +89,12 @@ export function ChatView({
     onSendPrompt(trimmed);
   };
 
+  const errorLogCount = chatLogs.filter((entry) => entry.level === 'error').length;
+
   return (
     <section className="space-y-4">
+      <DiagStrip mode="chat" diagState={diagState} status={status} />
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-4 glass-panel rounded-xl p-4 space-y-4">
           <div className="space-y-2">
@@ -106,8 +139,8 @@ export function ChatView({
               </div>
               <div className="text-[11px] text-slate-400 mt-1">
                 {status?.layers
-                  ? `${status.layers}-Layer Causal GQA Transformer • D=${status.dim} • BF16`
-                  : 'Causal GQA Transformer • BF16'}
+                  ? `${status.layers}-Layer ${archShort} • D=${status.dim} • BF16`
+                  : `${archShort} • BF16`}
               </div>
               <div className="mt-2 flex justify-between text-[10px] font-mono text-slate-400">
                 <span>
@@ -131,23 +164,10 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={() => {
-                    setPromptMode('chat');
-                    pushSetting('mode chat');
-                  }}
-                  className={`px-2 py-0.5 rounded cursor-pointer ${
-                    promptMode === 'chat'
-                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  chat
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
                     setPromptMode('raw');
-                    pushSetting('mode raw');
+                    pushParam('mode', 'raw');
                   }}
+                  title="Direct base-model completion (no untrained chat template tokens)"
                   className={`px-2 py-0.5 rounded cursor-pointer ${
                     promptMode === 'raw'
                       ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
@@ -155,6 +175,21 @@ export function ChatView({
                   }`}
                 >
                   raw
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPromptMode('chat');
+                    pushParam('mode', 'chat');
+                  }}
+                  title="Wraps turns with <|im_start|>/<|assistance|> tokens (requires Stage-2 SFT)"
+                  className={`px-2 py-0.5 rounded cursor-pointer ${
+                    promptMode === 'chat'
+                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  chat
                 </button>
               </div>
             </div>
@@ -171,8 +206,9 @@ export function ChatView({
                 step="0.05"
                 value={temp}
                 onChange={(e) => setTemp(Number(e.target.value))}
-                onMouseUp={() => pushSetting(`temp ${temp.toFixed(2)}`)}
-                onTouchEnd={() => pushSetting(`temp ${temp.toFixed(2)}`)}
+                onMouseUp={() => pushParam('temp', Number(temp.toFixed(2)))}
+                onTouchEnd={() => pushParam('temp', Number(temp.toFixed(2)))}
+                onKeyUp={() => pushParam('temp', Number(temp.toFixed(2)))}
                 className="w-full"
               />
             </div>
@@ -189,8 +225,9 @@ export function ChatView({
                 step="0.01"
                 value={repPenalty}
                 onChange={(e) => setRepPenalty(Number(e.target.value))}
-                onMouseUp={() => pushSetting(`rep ${repPenalty.toFixed(2)}`)}
-                onTouchEnd={() => pushSetting(`rep ${repPenalty.toFixed(2)}`)}
+                onMouseUp={() => pushParam('rep', Number(repPenalty.toFixed(2)))}
+                onTouchEnd={() => pushParam('rep', Number(repPenalty.toFixed(2)))}
+                onKeyUp={() => pushParam('rep', Number(repPenalty.toFixed(2)))}
                 className="w-full"
               />
             </div>
@@ -207,8 +244,9 @@ export function ChatView({
                 step="1"
                 value={topK}
                 onChange={(e) => setTopK(Number(e.target.value))}
-                onMouseUp={() => pushSetting(`topk ${topK}`)}
-                onTouchEnd={() => pushSetting(`topk ${topK}`)}
+                onMouseUp={() => pushParam('topk', topK)}
+                onTouchEnd={() => pushParam('topk', topK)}
+                onKeyUp={() => pushParam('topk', topK)}
                 className="w-full"
               />
             </div>
@@ -225,8 +263,9 @@ export function ChatView({
                 step="0.05"
                 value={topP}
                 onChange={(e) => setTopP(Number(e.target.value))}
-                onMouseUp={() => pushSetting(`topp ${topP.toFixed(2)}`)}
-                onTouchEnd={() => pushSetting(`topp ${topP.toFixed(2)}`)}
+                onMouseUp={() => pushParam('topp', Number(topP.toFixed(2)))}
+                onTouchEnd={() => pushParam('topp', Number(topP.toFixed(2)))}
+                onKeyUp={() => pushParam('topp', Number(topP.toFixed(2)))}
                 className="w-full"
               />
             </div>
@@ -243,8 +282,9 @@ export function ChatView({
                 step="32"
                 value={Math.min(maxTokens, status?.context_window || 1024)}
                 onChange={(e) => setMaxTokens(Number(e.target.value))}
-                onMouseUp={() => pushSetting(`max ${maxTokens}`)}
-                onTouchEnd={() => pushSetting(`max ${maxTokens}`)}
+                onMouseUp={() => pushParam('max', maxTokens)}
+                onTouchEnd={() => pushParam('max', maxTokens)}
+                onKeyUp={() => pushParam('max', maxTokens)}
                 className="w-full"
               />
             </div>
@@ -267,37 +307,74 @@ export function ChatView({
         </div>
 
         <div className="xl:col-span-8 glass-panel rounded-xl flex flex-col h-[540px]">
-          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2">
+          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <span
-                className={`w-2 h-2 rounded-full ${
+                className={`w-2 h-2 rounded-full shrink-0 ${
                   isChatRunning ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'
                 }`}
               />
-              <span className="text-sm font-semibold text-slate-100">
-                Interactive AI Chat (--chat)
+              <span className="text-sm font-semibold text-slate-100 truncate">
+                Interactive AI Chat (--chat • {promptMode.toUpperCase()})
               </span>
             </div>
-            <button
-              type="button"
-              onClick={onClearChat}
-              className="text-[11px] font-mono px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
-            >
-              Clear Context
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setLogsExpanded((prev) => !prev)}
+                className={`text-[11px] font-mono px-2.5 py-1 rounded border transition cursor-pointer ${
+                  errorLogCount > 0
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300'
+                }`}
+              >
+                Engine Logs ({chatLogs.length}){logsExpanded ? ' ▴' : ' ▾'}
+              </button>
+              <button
+                type="button"
+                onClick={onClearChat}
+                className="text-[11px] font-mono px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+              >
+                Clear Context
+              </button>
+            </div>
           </div>
+
+          {logsExpanded && (
+            <div className="px-4 py-2.5 bg-[#070b12] border-b border-slate-800 font-mono text-[11px] max-h-[130px] overflow-y-auto scrollbar-thin space-y-1">
+              {chatLogs.length === 0 ? (
+                <div className="text-slate-500">No engine startup logs yet.</div>
+              ) : (
+                chatLogs.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className={
+                      entry.level === 'error'
+                        ? 'text-rose-400'
+                        : entry.level === 'ok'
+                          ? 'text-emerald-400'
+                          : entry.level === 'warn'
+                            ? 'text-amber-300'
+                            : 'text-slate-400'
+                    }
+                  >
+                    {entry.text}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
 
           <div
             ref={scrollRef}
             className="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-3 text-sm"
           >
             <div className="p-3 rounded-lg bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-400">
-              <span className="text-sky-400">&lt;|im_start|&gt;system</span> Native C++23 CUDA GQA
-              Transformer ({status?.device || 'CUDA GPU'}, {status?.arch || 'sm_??'}) —{' '}
+              <span className="text-sky-400">[{promptMode.toUpperCase()}]</span> Native C++23 CUDA{' '}
+              {archShort} ({status?.device || 'CUDA GPU'}, {status?.arch || 'sm_??'}) —{' '}
               {isChatRunning
                 ? 'Live stdin/stdout pipe connected.'
                 : 'Click "Start Engine" to load weights.axiom into VRAM.'}
-              <span className="text-sky-400">&lt;|im_end|&gt;</span>
             </div>
 
             {messages.map((msg) =>
@@ -310,7 +387,7 @@ export function ChatView({
               ) : msg.role === 'system' ? (
                 <div
                   key={msg.id}
-                  className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 text-xs font-mono text-amber-300"
+                  className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs font-mono text-rose-300"
                 >
                   {msg.text}
                 </div>
@@ -320,8 +397,9 @@ export function ChatView({
                     <div className="text-[10px] font-mono text-emerald-400 tabular-nums">
                       Axiom ❯ TTFT: {msg.ttftMs?.toFixed(1) ?? '—'} ms | Speed:{' '}
                       {msg.tokS?.toFixed(1) ?? '—'} t/s | Tokens: {msg.tokens ?? 0}
+                      {msg.reason ? ` | Stop: ${msg.reason}` : ''}
                     </div>
-                    <div className="whitespace-pre-wrap break-words leading-relaxed">{msg.text}</div>
+                    <MarkdownMessage text={msg.text} />
                   </div>
                 </div>
               )
@@ -334,8 +412,8 @@ export function ChatView({
                     Generating... TTFT: {streamingReply.ttftMs?.toFixed(1) ?? '—'} ms | Speed:{' '}
                     {streamingReply.tokS?.toFixed(1) ?? '—'} t/s | Tokens: {streamingReply.tokens}
                   </div>
-                  <div className="whitespace-pre-wrap break-words leading-relaxed">
-                    {streamingReply.text}
+                  <div>
+                    <MarkdownMessage text={streamingReply.text} />
                     <span className="inline-block w-2 h-4 bg-sky-400 align-middle ml-0.5 animate-pulse" />
                   </div>
                 </div>
@@ -351,7 +429,9 @@ export function ChatView({
               onChange={(e) => setPromptText(e.target.value)}
               placeholder={
                 isChatRunning
-                  ? 'Ask Axiom... (Enter to send prompt)'
+                  ? promptMode === 'raw'
+                    ? 'Enter continuation prompt (RAW base mode)...'
+                    : 'Ask Axiom (CHAT instruct mode)...'
                   : 'Start the chat engine to send prompts...'
               }
               className="flex-1 bg-[#0a101b] border border-slate-700/80 focus:border-sky-500 rounded-lg px-3.5 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none disabled:opacity-50"

@@ -23,6 +23,8 @@ export const TEST_SUITE_NAMES = [
   'test_inference',
   'test_identifier',
   'test_decompressor',
+  'test_loss',
+  'test_forward_backward',
 ];
 
 export function hasDesktopBridge() {
@@ -42,6 +44,27 @@ export const axiomBridge = {
       throw new Error('Desktop host bridge unavailable.');
     }
     return window.axiomBridge.sendLine(text);
+  },
+
+  async sendControl(frame) {
+    if (!hasDesktopBridge()) {
+      throw new Error('Desktop host bridge unavailable.');
+    }
+    return window.axiomBridge.sendControl(frame);
+  },
+
+  async openDiagFolder(dirPath) {
+    if (!hasDesktopBridge() || typeof window.axiomBridge.openDiagFolder !== 'function') {
+      return false;
+    }
+    return window.axiomBridge.openDiagFolder(dirPath);
+  },
+
+  async getDiagTail(dirPath, maxLines = 50) {
+    if (!hasDesktopBridge() || typeof window.axiomBridge.getDiagTail !== 'function') {
+      return '';
+    }
+    return window.axiomBridge.getDiagTail(dirPath, maxLines);
   },
 
   async stop() {

@@ -11,6 +11,7 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
+import { useEffect, useRef } from 'react';
 import { TEST_SUITE_NAMES } from '../lib/axiomBridge';
 
 const STATUS_STYLE = {
@@ -51,6 +52,13 @@ export function TestsView({
     (sum, s) => sum + (suiteStates[s]?.passed || 0),
     0
   );
+  const logContainerRef = useRef(null);
+
+  useEffect(() => {
+    if (logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [testLogs]);
 
   return (
     <section className="space-y-4">
@@ -61,8 +69,9 @@ export function TestsView({
               Automated Test Suites (--test)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              11 native C++23 / CUDA verification suites from{' '}
-              <span className="font-mono text-slate-300">core/test.exe</span>
+              11 C++23 suites (<span className="font-mono text-slate-300">core/test.exe</span>) + 2
+              CUDA kernel suites (<span className="font-mono text-slate-300">test_loss.exe</span>,{' '}
+              <span className="font-mono text-slate-300">test_forward_backward.exe</span>)
               {totalAssertionsPassed > 0 && (
                 <span className="font-mono text-emerald-400">
                   {' '}
@@ -93,7 +102,7 @@ export function TestsView({
                 onClick={onRunTests}
                 className="px-3.5 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-mono font-semibold transition cursor-pointer"
               >
-                Run All 11 Suites
+                Run All {TEST_SUITE_NAMES.length} Suites
               </button>
             ) : (
               <button
@@ -140,7 +149,10 @@ export function TestsView({
         </div>
 
         {testLogs.length > 0 && (
-          <div className="bg-[#070b12] border border-[#1a2639] rounded-xl p-3 font-mono text-xs h-[180px] overflow-y-auto scrollbar-thin space-y-1">
+          <div
+            ref={logContainerRef}
+            className="bg-[#070b12] border border-[#1a2639] rounded-xl p-3 font-mono text-xs h-[180px] overflow-y-auto scrollbar-thin space-y-1"
+          >
             {testLogs.map((entry) => (
               <div
                 key={entry.id}

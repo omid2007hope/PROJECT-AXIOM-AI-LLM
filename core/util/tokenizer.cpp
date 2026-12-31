@@ -22,6 +22,7 @@
 #include <queue>
 #include <sstream>
 #include <system_error>
+#include <unordered_set>
 #include <unicode/normalizer2.h>
 #include <unicode/uchar.h>
 #include <unicode/unistr.h>
@@ -1289,16 +1290,21 @@ bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
 
 	constexpr char hex_digits[] = "0123456789ABCDEF";
 	bool is_first = true;
+	std::unordered_set<std::string> emitted_keys;
+	std::unordered_set<uint32_t> emitted_ids;
+	emitted_keys.reserve(input.main_dictionary.size() + 800U);
+	emitted_ids.reserve(input.main_dictionary.size() + 800U);
 	out_json << "{\n";
 
 	auto write_json_entry = [&](std::string_view raw_key, uint32_t token_id)
 	{
-		if (!is_first)
+		if (emitted_ids.contains(token_id))
 		{
-			out_json << ",\n";
+			return;
 		}
-		is_first = false;
-		out_json << "  \"";
+
+		std::string escaped_key;
+		escaped_key.reserve(raw_key.size() + 8U);
 
 		const auto* bytes = reinterpret_cast<const uint8_t*>(raw_key.data());
 		const int32_t length = static_cast<int32_t>(raw_key.size());
@@ -1310,35 +1316,36 @@ bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
 				switch (byte_value)
 				{
 					case '"':
-						out_json << "\\\"";
+						escaped_key += "\\\"";
 						break;
 					case '\\':
-						out_json << "\\\\";
+						escaped_key += "\\\\";
 						break;
 					case '\b':
-						out_json << "\\b";
+						escaped_key += "\\b";
 						break;
 					case '\f':
-						out_json << "\\f";
+						escaped_key += "\\f";
 						break;
 					case '\n':
-						out_json << "\\n";
+						escaped_key += "\\n";
 						break;
 					case '\r':
-						out_json << "\\r";
+						escaped_key += "\\r";
 						break;
 					case '\t':
-						out_json << "\\t";
+						escaped_key += "\\t";
 						break;
 					default:
 						if (byte_value < 0x20U || byte_value == 0x7FU)
 						{
-							out_json << "\\u00" << hex_digits[(byte_value >> 4) & 0xF]
-							         << hex_digits[byte_value & 0xF];
+							escaped_key += "\\u00";
+							escaped_key.push_back(hex_digits[(byte_value >> 4) & 0xF]);
+							escaped_key.push_back(hex_digits[byte_value & 0xF]);
 						}
 						else
 						{
-							out_json.put(static_cast<char>(byte_value));
+							escaped_key.push_back(static_cast<char>(byte_value));
 						}
 						break;
 				}
@@ -1351,18 +1358,31 @@ bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
 			U8_NEXT(bytes, idx, length, codepoint);
 			if (codepoint >= 0)
 			{
-				out_json.write(raw_key.data() + seq_start,
-				               static_cast<std::streamsize>(idx - seq_start));
+				escaped_key.append(raw_key.data() + seq_start, static_cast<size_t>(idx - seq_start));
 			}
 			else
 			{
-				out_json << "<0x" << hex_digits[(byte_value >> 4) & 0xF]
-				         << hex_digits[byte_value & 0xF] << '>';
+				escaped_key += "<0x";
+				escaped_key.push_back(hex_digits[(byte_value >> 4) & 0xF]);
+				escaped_key.push_back(hex_digits[byte_value & 0xF]);
+				escaped_key.push_back('>');
 				idx = seq_start + 1;
 			}
 		}
 
-		out_json << "\": " << token_id;
+		if (emitted_keys.contains(escaped_key))
+		{
+			return;
+		}
+		emitted_keys.insert(escaped_key);
+		emitted_ids.insert(token_id);
+
+		if (!is_first)
+		{
+			out_json << ",\n";
+		}
+		is_first = false;
+		out_json << "  \"" << escaped_key << "\": " << token_id;
 	};
 
 	// 1. Slots [0 .. 7]: Special & chat control tokens
@@ -1414,17 +1434,8 @@ bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
 		write_json_entry(*word_ptr, token_id);
 	}
 
-	// 4. Slots [151,044 .. 151,555]: Reserved expansion slots (EXP_000..EXP_1FF)
-	for (uint32_t expansion_id = vocab::EXPANSION_START_ID; expansion_id <= vocab::EXPANSION_MAX_ID;
-	     ++expansion_id)
-	{
-		const uint32_t slot_index = expansion_id - vocab::EXPANSION_START_ID;
-		std::string token = "EXP_";
-		token.push_back(hex_digits[(slot_index >> 8) & 0xF]);
-		token.push_back(hex_digits[(slot_index >> 4) & 0xF]);
-		token.push_back(hex_digits[slot_index & 0xF]);
-		write_json_entry(token, expansion_id);
-	}
+	// Expansion slots [151,044 .. 151,555] are intentionally omitted from text vocab.json
+	// so flat text lookup maps remain contiguous through [0 .. active_text_max].
 
 	out_json << "\n}\n";
 	out_json.close();

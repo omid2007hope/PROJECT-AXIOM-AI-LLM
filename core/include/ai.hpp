@@ -74,6 +74,7 @@ public:
 
 	// Milestone 3: Discrete Autoregressive Token Classification
 	uint32_t last_predicted_token_id = 0;
+	std::string last_stop_reason = "unknown";
 
 	// Phase 3: Transformer Multi-Head Attention & SwiGLU FFN
 	bool enable_transformer = false;

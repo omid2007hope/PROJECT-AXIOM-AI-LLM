@@ -26,32 +26,63 @@ export function HeaderBar({
   bridgeConnected,
   status,
   latestStep,
+  chatMetrics,
   testProgressPct,
+  completedSuites,
+  passedSuites,
+  failedSuites,
+  totalSuites,
   benchStage,
   lastExitCode,
 }) {
   const isRunning = runningMode !== null;
   const archLabel = status?.arch || 'sm_??';
 
+  const kvUsed = chatMetrics?.cachedPrefix ?? status?.cached_prefix ?? 0;
+  const kvCap = chatMetrics?.cacheCapacity ?? status?.cache_capacity ?? status?.context_window ?? 1024;
+  const kvPct = kvCap > 0 ? Math.min(100, (kvUsed / kvCap) * 100) : 0;
+
   let progressPct = 0;
+  let progressLabel = null;
   let metaLine = 'Engine standby • Select a mode to launch core/app.exe';
+  let latchedStatus = null;
 
   if (runningMode === '--bulk' || (activeTab === 'bulk' && latestStep)) {
     if (latestStep && latestStep.max_steps > 0) {
       progressPct = Math.min(100, (latestStep.step / latestStep.max_steps) * 100);
       metaLine = `Step ${latestStep.step.toLocaleString()} / ${latestStep.max_steps.toLocaleString()} • Epoch ${latestStep.epoch}/${latestStep.total_epochs} • Elapsed: ${formatDuration(latestStep.elapsed_s)} • ETA: ${formatDuration(latestStep.eta_s)}`;
+      if (!isRunning && latestStep.step >= latestStep.max_steps) {
+        latchedStatus = 'COMPLETE';
+      }
     } else if (runningMode === '--bulk') {
       metaLine = 'Ingesting corpus & initializing BF16 Tensor Core graph...';
     }
-  } else if (runningMode === '--chat') {
-    progressPct = 100;
-    metaLine = `Checkpoint: ${status?.weights_file || 'weights.axiom'} • KV Cache: ${(status?.cached_prefix ?? 0).toLocaleString()} / ${(status?.cache_capacity ?? status?.context_window ?? 1024).toLocaleString()} tokens`;
-  } else if (runningMode === '--benchmark') {
+  } else if (runningMode === '--chat' || (activeTab === 'chat' && kvUsed > 0)) {
+    progressPct = kvPct;
+    progressLabel = `KV ${kvPct.toFixed(1)}%`;
+    const layerTag = status?.layers ? `${status.layers}L D=${status.dim}` : 'Transformer';
+    const vocabTag = status?.active_vocab
+      ? `Vocab: ${status.active_vocab.toLocaleString()}`
+      : status?.vocab_size
+        ? `Vocab: ${status.vocab_size.toLocaleString()}`
+        : 'Vocab: —';
+    metaLine = `Weights: ${status?.weights_file || 'weights.axiom'} • ${layerTag} • ${vocabTag} • KV: ${kvUsed.toLocaleString()} / ${kvCap.toLocaleString()}`;
+  } else if (runningMode === '--benchmark' || (activeTab === 'benchmark' && benchStage > 0)) {
     progressPct = Math.min(100, (benchStage / 3) * 100);
-    metaLine = `Running Stage ${Math.min(3, benchStage + 1)} / 3 on ${status?.device || 'CUDA GPU'}...`;
-  } else if (runningMode === '--test') {
+    if (runningMode === '--benchmark') {
+      metaLine = `Running Stage ${Math.min(3, benchStage + 1)} / 3 on ${status?.device || 'CUDA GPU'}...`;
+    } else {
+      latchedStatus = benchStage >= 3 ? 'COMPLETE' : 'PARTIAL';
+      metaLine = `Benchmark finished (${benchStage}/3 stages) on ${status?.device || 'CUDA GPU'} • ${status?.vram_free_mb?.toLocaleString() ?? '—'} / ${status?.vram_total_mb?.toLocaleString() ?? '—'} MiB VRAM free`;
+    }
+  } else if (runningMode === '--test' || (activeTab === 'tests' && completedSuites > 0)) {
     progressPct = testProgressPct;
-    metaLine = `Executing native C++23 / CUDA verification suites (${Math.round(testProgressPct)}%)...`;
+    if (runningMode === '--test') {
+      metaLine = `Executing native C++23 / CUDA verification suites (${completedSuites}/${totalSuites})...`;
+    } else {
+      latchedStatus = failedSuites > 0 ? 'FAILED' : passedSuites === totalSuites ? 'PASSED' : 'COMPLETE';
+      metaLine = `Verification complete: ${passedSuites}/${totalSuites} passed${failedSuites > 0 ? ` • ${failedSuites} failed` : ' (100% GREEN)'}`;
+    }
   } else if (status?.device) {
     metaLine = `${status.device} • ${status.vram_free_mb?.toLocaleString() ?? '—'} / ${status.vram_total_mb?.toLocaleString() ?? '—'} MiB VRAM free`;
   }
@@ -60,7 +91,9 @@ export function HeaderBar({
     ? `SESSION: ${SESSION_LABELS[activeTab] || 'ENGINE'} RUNNING`
     : lastExitCode && lastExitCode !== 0
       ? `SESSION: EXITED WITH CODE ${lastExitCode}`
-      : `SESSION: ${SESSION_LABELS[activeTab] || 'STANDBY'} READY`;
+      : latchedStatus
+        ? `SESSION: ${SESSION_LABELS[activeTab] || 'ENGINE'} ${latchedStatus}`
+        : `SESSION: ${SESSION_LABELS[activeTab] || 'STANDBY'} READY`;
 
   const badgeTone = !bridgeConnected
     ? {
@@ -78,13 +111,29 @@ export function HeaderBar({
           sub: 'ACTIVE',
           text: 'text-emerald-400',
         }
-      : {
-          box: 'bg-sky-500/10 border-sky-500/30',
-          dot: 'bg-sky-400',
-          label: 'READY',
-          sub: 'IDLE',
-          text: 'text-sky-300',
-        };
+      : latchedStatus === 'FAILED'
+        ? {
+            box: 'bg-rose-500/10 border-rose-500/40',
+            dot: 'bg-rose-400',
+            label: 'FAILED',
+            sub: 'ERROR',
+            text: 'text-rose-400',
+          }
+        : latchedStatus === 'PASSED' || latchedStatus === 'COMPLETE'
+          ? {
+              box: 'bg-emerald-500/10 border-emerald-500/35',
+              dot: 'bg-emerald-400',
+              label: latchedStatus === 'PASSED' ? 'PASS' : 'DONE',
+              sub: latchedStatus,
+              text: 'text-emerald-400',
+            }
+          : {
+              box: 'bg-sky-500/10 border-sky-500/30',
+              dot: 'bg-sky-400',
+              label: 'READY',
+              sub: 'IDLE',
+              text: 'text-sky-300',
+            };
 
   return (
     <header className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -120,7 +169,7 @@ export function HeaderBar({
             </span>
           </div>
           <p className="text-[11px] text-slate-300/90 mt-0.5 truncate">
-            C++23 • CUDA • GQA Transformer • CUTLASS Tensor Cores
+            C++23 • CUDA • Causal Transformer • CUTLASS Tensor Cores
           </p>
           <p className="text-[10px] text-slate-500 font-mono truncate">
             LicenseRef-Axiom-Proprietary-2.0 • © 2026 Omid Teimory
@@ -160,12 +209,18 @@ export function HeaderBar({
 
         <div className="sm:text-right shrink-0 min-w-[138px]">
           <div className="text-sm font-mono font-bold text-sky-400 tabular-nums">
-            {progressPct.toFixed(1)}%
+            {progressLabel || `${progressPct.toFixed(1)}%`}
           </div>
           <div className="w-full sm:w-36 h-2.5 bg-slate-900 rounded-full overflow-hidden border border-slate-700/80 mt-1">
             <div
               className={`h-full rounded-full transition-all duration-300 ${
-                isRunning ? 'progress-stripes' : 'bg-sky-500/70'
+                isRunning
+                  ? 'progress-stripes'
+                  : latchedStatus === 'FAILED'
+                    ? 'bg-rose-500/80'
+                    : latchedStatus === 'PASSED' || latchedStatus === 'COMPLETE'
+                      ? 'bg-emerald-400'
+                      : 'bg-sky-500/70'
               }`}
               style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
             />

@@ -31,21 +31,39 @@ function createInitialSuites() {
   return map;
 }
 
+function createInitialDiagState() {
+  return {
+    syncState: 'idle',
+    syncReason: null,
+    lastSeq: 0,
+    effectiveParams: {},
+    logDir: null,
+    ffdCount: 0,
+    eosStops: 0,
+    capHits: 0,
+    errCount: 0,
+    alerts: [],
+  };
+}
+
 export default function App() {
   const bridgeConnected = hasDesktopBridge();
   const [activeTab, setActiveTab] = useState('bulk');
   const [runningMode, setRunningMode] = useState(null);
   const [lastExitCode, setLastExitCode] = useState(null);
   const [status, setStatus] = useState(null);
+  const [diagState, setDiagState] = useState(createInitialDiagState);
 
   // Bulk training state
   const [latestStep, setLatestStep] = useState(null);
+  const [bestValLoss, setBestValLoss] = useState(null);
   const [trainPoints, setTrainPoints] = useState([]);
   const [valPoints, setValPoints] = useState([]);
   const [bulkLogs, setBulkLogs] = useState([]);
 
   // Chat state
   const [chatMessages, setChatMessages] = useState([]);
+  const [chatLogs, setChatLogs] = useState([]);
   const [streamingReply, setStreamingReply] = useState(null);
   const [chatMetrics, setChatMetrics] = useState({
     lastTtftMs: 0,
@@ -82,11 +100,58 @@ export default function App() {
     });
   }, []);
 
+  const updateVramFromEvent = useCallback((event) => {
+    if (typeof event.vram_free_mb === 'number' && typeof event.vram_total_mb === 'number' && event.vram_total_mb > 0) {
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              vram_free_mb: event.vram_free_mb,
+              vram_total_mb: event.vram_total_mb,
+            }
+          : prev
+      );
+    }
+  }, []);
+
   useEffect(() => {
     if (!bridgeConnected) return undefined;
 
     const unsubscribe = axiomBridge.onEvent((event) => {
       if (!event || typeof event.type !== 'string') return;
+
+      if (event.type === 'diag_session') {
+        setDiagState({
+          ...createInitialDiagState(),
+          logDir: event.logDir || null,
+        });
+        return;
+      }
+
+      if (event.type === 'diag_sync') {
+        setDiagState((prev) => ({
+          ...prev,
+          syncState: event.state || prev.syncState,
+          syncReason: event.reason || null,
+          lastSeq: typeof event.seq === 'number' ? event.seq : prev.lastSeq,
+          effectiveParams: event.effective ? { ...prev.effectiveParams, ...event.effective } : prev.effectiveParams,
+          logDir: event.logDir || prev.logDir,
+        }));
+        return;
+      }
+
+      if (event.type === 'diag_alert') {
+        setDiagState((prev) => ({
+          ...prev,
+          ffdCount:
+            event.code === 'utf8_replacement'
+              ? prev.ffdCount + Number(event.detail?.count || 1)
+              : prev.ffdCount,
+          errCount: prev.errCount + 1,
+          alerts: [...prev.alerts.slice(-19), event],
+        }));
+        return;
+      }
 
       if (event.type === 'status') {
         setStatus((prev) => {
@@ -117,15 +182,21 @@ export default function App() {
 
       if (event.type === 'step') {
         setLatestStep(event);
+        updateVramFromEvent(event);
         setTrainPoints((prev) => {
           const next = [...prev, { step: event.step, loss: event.loss }];
           return next.length > MAX_CHART_POINTS ? next.slice(next.length - MAX_CHART_POINTS) : next;
         });
-        if (event.has_val) {
+        if (event.has_val && Number.isFinite(event.val_loss)) {
           setValPoints((prev) => {
             const next = [...prev, { step: event.step, loss: event.val_loss }];
             return next.length > MAX_CHART_POINTS ? next.slice(next.length - MAX_CHART_POINTS) : next;
           });
+        }
+        if (event.has_best_val && Number.isFinite(event.best_val_loss)) {
+          setBestValLoss(event.best_val_loss);
+        } else if (event.has_val && Number.isFinite(event.val_loss)) {
+          setBestValLoss((prev) => (prev === null ? event.val_loss : Math.min(prev, event.val_loss)));
         }
         const valText = event.has_val ? ` | Val ${Number(event.val_loss).toFixed(4)}` : '';
         appendLog(
@@ -147,6 +218,15 @@ export default function App() {
           streamingReplyRef.current = updated;
           return updated;
         });
+        if (typeof event.cached_prefix === 'number') {
+          setChatMetrics((prev) => ({
+            ...prev,
+            lastTtftMs: event.ttft_ms ?? prev.lastTtftMs,
+            lastTokS: event.tok_s ?? prev.lastTokS,
+            cachedPrefix: event.cached_prefix,
+            cacheCapacity: event.cache_capacity || prev.cacheCapacity,
+          }));
+        }
         return;
       }
 
@@ -154,6 +234,7 @@ export default function App() {
         const finalStream = streamingReplyRef.current;
         streamingReplyRef.current = null;
         setStreamingReply(null);
+        updateVramFromEvent(event);
         setChatMessages((prev) => [
           ...prev,
           {
@@ -163,6 +244,7 @@ export default function App() {
             ttftMs: event.ttft_ms ?? finalStream?.ttftMs ?? 0,
             tokS: event.tok_s ?? finalStream?.tokS ?? 0,
             tokens: event.tokens ?? finalStream?.tokens ?? 0,
+            reason: event.reason || null,
           },
         ]);
         setChatMetrics({
@@ -171,6 +253,11 @@ export default function App() {
           cachedPrefix: event.cached_prefix ?? 0,
           cacheCapacity: event.cache_capacity ?? 1024,
         });
+        setDiagState((prev) => ({
+          ...prev,
+          eosStops: event.eos_hit ? prev.eosStops + 1 : prev.eosStops,
+          capHits: !event.eos_hit && event.reason === 'max_tokens' ? prev.capHits + 1 : prev.capHits,
+        }));
         return;
       }
 
@@ -184,9 +271,31 @@ export default function App() {
       }
 
       if (event.type === 'bench') {
-        if (event.stage === 1) setBenchResults((prev) => ({ ...prev, stage1: event }));
-        if (event.stage === 2) setBenchResults((prev) => ({ ...prev, stage2: event }));
-        if (event.stage === 3) setBenchResults((prev) => ({ ...prev, stage3: event }));
+        updateVramFromEvent(event);
+        if (event.stage === 1) {
+          setBenchResults((prev) => ({ ...prev, stage1: event }));
+          appendLog(
+            setBenchLogs,
+            'ok',
+            `[Stage 1/3] KV-Cached Decode (${event.passes} passes): TTFT ${Number(event.ttft_ms).toFixed(1)} ms | ${Number(event.tok_s).toFixed(1)} tok/s (${Number(event.latency_ms).toFixed(2)} ms/tok) | BW ${Number(event.bw_gbs).toFixed(1)} GB/s (${Number(event.bw_pct).toFixed(1)}%)`
+          );
+        }
+        if (event.stage === 2) {
+          setBenchResults((prev) => ({ ...prev, stage2: event }));
+          appendLog(
+            setBenchLogs,
+            'ok',
+            `[Stage 2/3] VRAM Bus Stress: Allocated ${Number(event.alloc_gb).toFixed(2)} GB (${Number(event.headroom_gb).toFixed(2)} GB headroom) | GDDR6 Stream ${Number(event.bw_gbs).toFixed(1)} GB/s (${Number(event.bw_pct).toFixed(1)}% bus)`
+          );
+        }
+        if (event.stage === 3) {
+          setBenchResults((prev) => ({ ...prev, stage3: event }));
+          appendLog(
+            setBenchLogs,
+            'ok',
+            `[Stage 3/3] CUTLASS Saturation (M=${event.m}, N=${event.n}, K=${event.k}, ${event.iters} sweeps): ${Number(event.tflops).toFixed(1)} TFLOPs (${Number(event.mfu).toFixed(1)}% MFU) | ${Number(event.sweep_ms).toFixed(2)} ms/sweep | Stability ${Number(event.stability_pct).toFixed(1)}%`
+          );
+        }
         return;
       }
 
@@ -210,17 +319,18 @@ export default function App() {
 
       if (event.type === 'log') {
         const mode = runningModeRef.current;
+        const level = event.level || 'info';
+        if (level === 'error') {
+          setDiagState((prev) => ({ ...prev, errCount: prev.errCount + 1 }));
+        }
         if (mode === '--benchmark') {
-          appendLog(setBenchLogs, event.level || 'info', event.text || '');
+          appendLog(setBenchLogs, level, event.text || '');
         } else if (mode === '--test') {
-          appendLog(setTestLogs, event.level || 'info', event.text || '');
+          appendLog(setTestLogs, level, event.text || '');
         } else if (mode === '--chat') {
-          setChatMessages((prev) => [
-            ...prev,
-            { id: nextId(), role: 'system', text: event.text || '' },
-          ]);
+          appendLog(setChatLogs, level, event.text || '');
         } else {
-          appendLog(setBulkLogs, event.level || 'info', event.text || '');
+          appendLog(setBulkLogs, level, event.text || '');
         }
         return;
       }
@@ -238,14 +348,26 @@ export default function App() {
             event.code === 0 ? 'ok' : 'error',
             `[Process] app.exe --bulk exited with code ${event.code ?? 0}`
           );
-          axiomBridge.start('--status').catch(() => {});
+        } else if (exitedMode === '--benchmark') {
+          appendLog(
+            setBenchLogs,
+            event.code === 0 ? 'ok' : 'error',
+            `[Process] app.exe --benchmark exited with code ${event.code ?? 0}`
+          );
+        } else if (exitedMode === '--chat') {
+          appendLog(
+            setChatLogs,
+            event.code === 0 ? 'info' : 'error',
+            `[Process] app.exe --chat exited with code ${event.code ?? 0}`
+          );
         }
+        axiomBridge.start('--status').catch(() => {});
       }
     });
 
     axiomBridge.start('--status').catch(() => {});
     return unsubscribe;
-  }, [appendLog, bridgeConnected]);
+  }, [appendLog, bridgeConnected, updateVramFromEvent]);
 
   const launchMode = async (mode, args = []) => {
     setLastExitCode(null);
@@ -262,6 +384,7 @@ export default function App() {
 
   const handleStartBulk = (args) => {
     setLatestStep(null);
+    setBestValLoss(null);
     setTrainPoints([]);
     setValPoints([]);
     setBulkLogs([]);
@@ -272,6 +395,7 @@ export default function App() {
   const handleStartChat = () => {
     setStreamingReply(null);
     streamingReplyRef.current = null;
+    setChatLogs([]);
     setActiveTab('chat');
     launchMode('--chat');
   };
@@ -296,7 +420,7 @@ export default function App() {
   const handleClearChat = async () => {
     setChatMessages([]);
     if (runningModeRef.current === '--chat') {
-      await axiomBridge.sendLine('clear').catch(() => {});
+      await axiomBridge.sendControl({ type: 'cmd', op: 'clear' }).catch(() => {});
     }
   };
 
@@ -322,12 +446,25 @@ export default function App() {
     }
   };
 
+  const handleSendControl = async (frame) => {
+    try {
+      await axiomBridge.sendControl(frame);
+    } catch (err) {
+      appendLog(
+        runningModeRef.current === '--chat' ? setChatLogs : setBulkLogs,
+        'error',
+        err.message || 'Failed to send control frame.'
+      );
+    }
+  };
+
   const handleStop = async () => {
     await axiomBridge.stop();
     runningModeRef.current = null;
     streamingReplyRef.current = null;
     setRunningMode(null);
     setStreamingReply(null);
+    axiomBridge.start('--status').catch(() => {});
   };
 
   const handleRefreshStatus = () => {
@@ -336,9 +473,8 @@ export default function App() {
   };
 
   const passedSuites = TEST_SUITE_NAMES.filter((s) => suiteStates[s]?.status === 'pass').length;
-  const completedSuites = TEST_SUITE_NAMES.filter(
-    (s) => suiteStates[s]?.status === 'pass' || suiteStates[s]?.status === 'fail'
-  ).length;
+  const failedSuites = TEST_SUITE_NAMES.filter((s) => suiteStates[s]?.status === 'fail').length;
+  const completedSuites = passedSuites + failedSuites;
   const testProgressPct = (completedSuites / TEST_SUITE_NAMES.length) * 100;
   const benchStage = [benchResults.stage1, benchResults.stage2, benchResults.stage3].filter(
     Boolean
@@ -364,7 +500,12 @@ export default function App() {
           bridgeConnected={bridgeConnected}
           status={status}
           latestStep={latestStep}
+          chatMetrics={chatMetrics}
           testProgressPct={testProgressPct}
+          completedSuites={completedSuites}
+          passedSuites={passedSuites}
+          failedSuites={failedSuites}
+          totalSuites={TEST_SUITE_NAMES.length}
           benchStage={benchStage}
           lastExitCode={lastExitCode}
         />
@@ -376,6 +517,7 @@ export default function App() {
             runningMode={runningMode}
             status={status}
             latestStep={latestStep}
+            benchResults={benchResults}
             passedSuites={passedSuites}
             totalSuites={TEST_SUITE_NAMES.length}
             onRefreshStatus={handleRefreshStatus}
@@ -388,11 +530,13 @@ export default function App() {
                 bridgeConnected={bridgeConnected}
                 status={status}
                 latestStep={latestStep}
+                bestValLoss={bestValLoss}
+                diagState={diagState}
                 trainPoints={trainPoints}
                 valPoints={valPoints}
                 logs={bulkLogs}
                 onStartBulk={handleStartBulk}
-                onSendCommand={handleSendCommand}
+                onSendControl={handleSendControl}
                 onStop={handleStop}
                 onClearLogs={() => setBulkLogs([])}
               />
@@ -403,11 +547,14 @@ export default function App() {
                 runningMode={runningMode}
                 bridgeConnected={bridgeConnected}
                 status={status}
+                diagState={diagState}
                 messages={chatMessages}
+                chatLogs={chatLogs}
                 streamingReply={streamingReply}
                 chatMetrics={chatMetrics}
                 onStartChat={handleStartChat}
                 onSendPrompt={handleSendChatPrompt}
+                onSendControl={handleSendControl}
                 onSendCommand={handleSendCommand}
                 onClearChat={handleClearChat}
                 onStop={handleStop}

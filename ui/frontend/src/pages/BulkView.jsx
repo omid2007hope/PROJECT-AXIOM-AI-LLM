@@ -12,9 +12,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { DiagStrip } from '../components/DiagStrip';
 import { formatCompactNumber } from '../lib/axiomBridge';
 
-function LossCurveSvg({ trainPoints, valPoints, maxSteps }) {
+function LossCurveSvg({ trainPoints, valPoints, maxSteps, targetLoss }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
   const W = 800;
   const H = 240;
@@ -41,6 +42,7 @@ function LossCurveSvg({ trainPoints, valPoints, maxSteps }) {
   const allLosses = [
     ...trainPoints.map((p) => p.loss),
     ...valPoints.map((p) => p.loss),
+    ...(Number.isFinite(targetLoss) && targetLoss > 0 ? [targetLoss] : []),
   ].filter(Number.isFinite);
   const rawMin = Math.min(...allLosses);
   const rawMax = Math.max(...allLosses);
@@ -78,6 +80,8 @@ function LossCurveSvg({ trainPoints, valPoints, maxSteps }) {
     firstPt && firstPt.loss > 0
       ? (((activePt.loss - firstPt.loss) / firstPt.loss) * 100).toFixed(1)
       : null;
+
+  const showTargetLine = Number.isFinite(targetLoss) && targetLoss >= yMin && targetLoss <= yMax;
 
   return (
     <div className="relative w-full h-[240px]">
@@ -129,6 +133,30 @@ function LossCurveSvg({ trainPoints, valPoints, maxSteps }) {
           );
         })}
 
+        {showTargetLine && (
+          <g>
+            <line
+              x1={padL}
+              y1={yMap(targetLoss)}
+              x2={W - padR}
+              y2={yMap(targetLoss)}
+              stroke="#10b981"
+              strokeWidth="1.25"
+              strokeDasharray="6,4"
+              strokeOpacity="0.7"
+            />
+            <text
+              x={padL + 6}
+              y={yMap(targetLoss) - 4}
+              fill="#10b981"
+              fontSize="10"
+              fontFamily="monospace"
+            >
+              Target {targetLoss.toFixed(2)}
+            </text>
+          </g>
+        )}
+
         {areaPath && <path d={areaPath} fill="url(#axiomCyanArea)" />}
         {valPath && (
           <path
@@ -149,12 +177,12 @@ function LossCurveSvg({ trainPoints, valPoints, maxSteps }) {
           />
         )}
 
-        {valPoints.map((p) => (
+        {valPoints.map((p, idx) => (
           <circle
-            key={`v-${p.step}`}
+            key={`v-${p.step}-${idx}`}
             cx={xMap(p.step)}
             cy={yMap(p.loss)}
-            r="3"
+            r="3.5"
             fill="#f59e0b"
           />
         ))}
@@ -210,11 +238,13 @@ export function BulkView({
   bridgeConnected,
   status,
   latestStep,
+  bestValLoss,
+  diagState,
   trainPoints,
   valPoints,
   logs,
   onStartBulk,
-  onSendCommand,
+  onSendControl,
   onStop,
   onClearLogs,
 }) {
@@ -261,11 +291,11 @@ export function BulkView({
       ? (((currentLoss - firstLoss) / firstLoss) * 100).toFixed(1)
       : null;
 
-  const vramTotal = latestStep?.vram_total_mb || status?.vram_total_mb || 0;
+  const vramTotal = status?.vram_total_mb || latestStep?.vram_total_mb || 0;
   const vramFree =
-    typeof latestStep?.vram_free_mb === 'number'
-      ? latestStep.vram_free_mb
-      : (status?.vram_free_mb ?? 0);
+    typeof status?.vram_free_mb === 'number'
+      ? status.vram_free_mb
+      : (latestStep?.vram_free_mb ?? 0);
   const vramUsed = Math.max(0, vramTotal - vramFree);
   const vramPct = vramTotal > 0 ? Math.min(100, (vramUsed / vramTotal) * 100) : 0;
 
@@ -279,6 +309,14 @@ export function BulkView({
 
   return (
     <section className="space-y-4">
+      <DiagStrip
+        mode="bulk"
+        diagState={diagState}
+        status={status}
+        latestStep={latestStep}
+        bestValLoss={bestValLoss}
+      />
+
       <div className="glass-panel rounded-xl p-4 md:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h2 className="font-display text-sm md:text-base font-bold tracking-wider uppercase text-slate-100">
@@ -298,21 +336,21 @@ export function BulkView({
               <>
                 <button
                   type="button"
-                  onClick={() => onSendCommand('S')}
+                  onClick={() => onSendControl({ type: 'cmd', op: 'save' })}
                   className="px-2.5 py-1.5 rounded-md text-xs font-mono bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 transition cursor-pointer"
                 >
                   [S] Save Checkpoint
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSendCommand('R')}
+                  onClick={() => onSendControl({ type: 'cmd', op: 'reset' })}
                   className="px-2.5 py-1.5 rounded-md text-xs font-mono bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 transition cursor-pointer"
                 >
                   [R] Reset Brain
                 </button>
                 <button
                   type="button"
-                  onClick={() => onSendCommand('Q')}
+                  onClick={() => onSendControl({ type: 'cmd', op: 'quit' })}
                   className="px-2.5 py-1.5 rounded-md text-xs font-mono bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 transition cursor-pointer"
                 >
                   [Q] Save &amp; Quit
@@ -356,7 +394,9 @@ export function BulkView({
             />
           </label>
           <label className="space-y-1">
-            <span className="block text-[10px] font-mono uppercase text-slate-400">Peak LR</span>
+            <span className="block text-[10px] font-mono uppercase text-slate-400">
+              Peak LR (Init)
+            </span>
             <input
               type="text"
               disabled={isBulkRunning}
@@ -399,6 +439,7 @@ export function BulkView({
               </span>
               <span className="flex items-center gap-1.5 text-amber-400">
                 <span className="w-2.5 h-2.5 rounded-full bg-amber-400" /> Val Loss
+                {typeof bestValLoss === 'number' ? ` (Best ${bestValLoss.toFixed(4)})` : ''}
               </span>
             </div>
           </div>
@@ -406,6 +447,7 @@ export function BulkView({
             trainPoints={trainPoints}
             valPoints={valPoints}
             maxSteps={latestStep?.max_steps || 0}
+            targetLoss={stopTarget}
           />
         </div>
 
@@ -447,7 +489,7 @@ export function BulkView({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 tabular-nums">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 tabular-nums">
         <div className="glass-panel rounded-xl p-4">
           <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
             Training Throughput
@@ -512,8 +554,8 @@ export function BulkView({
             {typeof currentLoss === 'number' ? currentLoss.toFixed(4) : '—'}
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
-            Rolling: {typeof rollingLoss === 'number' ? rollingLoss.toFixed(4) : '—'} (Target &lt;={' '}
-            {stopTarget.toFixed(2)})
+            Rolling EMA: {typeof rollingLoss === 'number' ? rollingLoss.toFixed(4) : '—'} (Target
+            &lt;= {stopTarget.toFixed(2)})
           </div>
           <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden mt-3">
             <div
@@ -523,7 +565,39 @@ export function BulkView({
           </div>
           <div className="text-[10px] font-mono text-slate-400 mt-1.5">
             {deltaPct !== null ? `${Number(deltaPct) > 0 ? `+${deltaPct}` : deltaPct}% vs first` : 'No baseline'} •
-            LR: {latestStep?.lr ? latestStep.lr.toExponential(2) : status?.lr ? Number(status.lr).toExponential(2) : '—'}
+            Live LR:{' '}
+            {latestStep?.lr
+              ? latestStep.lr.toExponential(2)
+              : status?.lr
+                ? Number(status.lr).toExponential(2)
+                : '—'}
+          </div>
+        </div>
+
+        <div className="glass-panel rounded-xl p-4">
+          <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+            Best Val Loss
+          </div>
+          <div className="text-2xl font-bold font-mono text-amber-300 mt-1">
+            {typeof bestValLoss === 'number' ? bestValLoss.toFixed(4) : '—'}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            {valPoints.length > 0
+              ? `${valPoints.length} held-out eval${valPoints.length === 1 ? '' : 's'} logged`
+              : 'Awaiting validation checkpoint'}
+          </div>
+          <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden mt-3">
+            <div
+              className="h-full bg-amber-400 rounded-full transition-all duration-300"
+              style={{
+                width: `${typeof bestValLoss === 'number' && bestValLoss > 0 ? Math.min(100, Math.max(10, (stopTarget / bestValLoss) * 100)) : 0}%`,
+              }}
+            />
+          </div>
+          <div className="text-[10px] font-mono text-slate-400 mt-1.5">
+            {valPoints.length > 0
+              ? `Latest Val: ${valPoints[valPoints.length - 1].loss.toFixed(4)}`
+              : 'Stratified 10% holdout'}
           </div>
         </div>
       </div>

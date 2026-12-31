@@ -13,7 +13,7 @@
 
 'use strict';
 
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('path');
 const { AxiomProcessManager } = require('./engine_bridge');
 
@@ -83,6 +83,23 @@ ipcMain.handle('axiom:start', async (_event, mode, args) => {
 
 ipcMain.handle('axiom:sendLine', async (_event, text) => {
   await engine.sendLine(text);
+});
+
+ipcMain.handle('axiom:sendControl', async (_event, frame) => {
+  return engine.sendControl(frame);
+});
+
+ipcMain.handle('axiom:openDiagFolder', async (_event, dirPath) => {
+  const target = dirPath || engine.getDiagDir();
+  if (!target || !engine.isPathInsideDiagRoot(target)) {
+    return false;
+  }
+  const err = await shell.openPath(target);
+  return err === '';
+});
+
+ipcMain.handle('axiom:getDiagTail', async (_event, dirPath, maxLines = 50) => {
+  return engine.readDiagTail(dirPath, maxLines);
 });
 
 ipcMain.handle('axiom:stop', async () => {
