@@ -3637,7 +3637,10 @@ int main(int argc, char* argv[])
 	                            custom_weights_path.empty() && custom_data_dir.empty();
 
 #ifdef _WIN32
-	if (is_interactive && !force_cli_menu && _isatty(_fileno(stdin)))
+	const char* ui_managed_env = std::getenv("AXIOM_UI_MANAGED");
+	const bool launched_by_ui = (ui_managed_env != nullptr && ui_managed_env[0] != '\0');
+	if (argc == 1 && is_interactive && !force_cli_menu && !launched_by_ui &&
+	    _isatty(_fileno(stdin)))
 	{
 		const std::filesystem::path core_dir_probe = locate_core_dir();
 		const std::filesystem::path repo_root = core_dir_probe.parent_path();

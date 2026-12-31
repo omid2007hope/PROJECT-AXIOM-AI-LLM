@@ -15,6 +15,7 @@
 
 const { spawn } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ALLOWED_MODES = new Set(['--bulk', '--chat', '--benchmark', '--test', '--status']);
@@ -51,20 +52,28 @@ function resolveCoreDirectory(customCoreDir) {
   return path.resolve(__dirname, '..', '..', 'core');
 }
 
+function isInsideTempDir(targetPath) {
+  if (!targetPath) return false;
+  const resolved = path.resolve(targetPath).toLowerCase();
+  const tmp = path.resolve(os.tmpdir()).toLowerCase();
+  return resolved === tmp || resolved.startsWith(tmp + path.sep);
+}
+
 function resolveWorkspaceDirectory(customWorkspaceDir, coreDir) {
   if (customWorkspaceDir) return customWorkspaceDir;
 
-  // Walk upward from portable executable location, cwd, and repo location to find existing core/asset_sample
+  // Walk upward from portable executable location, cwd, and repo location (never %TEMP%)
   const roots = [
     process.env.PORTABLE_EXECUTABLE_DIR,
     process.cwd(),
     path.resolve(__dirname, '..', '..'),
     coreDir,
-  ].filter(Boolean);
+  ].filter((candidate) => candidate && !isInsideTempDir(candidate) && !candidate.includes('.asar'));
 
   for (const root of roots) {
     let cursor = path.resolve(root);
     for (let depth = 0; depth < 5; depth += 1) {
+      if (isInsideTempDir(cursor)) break;
       if (fs.existsSync(path.join(cursor, 'asset_sample'))) {
         return cursor;
       }
@@ -77,9 +86,14 @@ function resolveWorkspaceDirectory(customWorkspaceDir, coreDir) {
     }
   }
 
-  // Standalone portable fallback beside Axiom.exe so data persists outside %TEMP%
-  const baseDir = process.env.PORTABLE_EXECUTABLE_DIR || process.cwd();
-  const dataDir = path.join(baseDir, 'axiom_data');
+  // Persistent fallback beside portable Axiom.exe or in %LOCALAPPDATA%\Axiom (never %TEMP%)
+  const persistentBase =
+    (process.env.PORTABLE_EXECUTABLE_DIR && !isInsideTempDir(process.env.PORTABLE_EXECUTABLE_DIR)
+      ? process.env.PORTABLE_EXECUTABLE_DIR
+      : null) ||
+    (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Axiom') : null) ||
+    path.join(os.homedir(), '.axiom');
+  const dataDir = path.join(persistentBase, 'axiom_data');
   for (const sub of ['asset_sample', 'training', 'models', 'database']) {
     fs.mkdirSync(path.join(dataDir, sub), { recursive: true });
   }
@@ -219,6 +233,7 @@ class AxiomProcessManager {
 
     const child = spawn(exePath, spawnArgs, {
       cwd: this.workspaceDir,
+      env: { ...process.env, AXIOM_UI_MANAGED: '1' },
       shell: false,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -303,6 +318,7 @@ class AxiomProcessManager {
     return new Promise((resolve) => {
       const child = spawn(exePath, ['--status', '--json-logs'], {
         cwd: this.workspaceDir,
+        env: { ...process.env, AXIOM_UI_MANAGED: '1' },
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],

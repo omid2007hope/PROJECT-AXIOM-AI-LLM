@@ -17,6 +17,9 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const { AxiomProcessManager } = require('./engine_bridge');
 
+// Keep Chromium off discrete CUDA VRAM so 100% of GPU memory stays dedicated to Axiom
+app.disableHardwareAcceleration();
+
 let mainWindow = null;
 const engine = new AxiomProcessManager();
 
