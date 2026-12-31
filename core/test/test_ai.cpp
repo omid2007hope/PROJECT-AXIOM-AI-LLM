@@ -369,27 +369,34 @@ bool test_ai()
 		              s_pass,
 		              s_fail);
 
-		// Legacy 56-byte AXIOM_V1 compatibility check
+		// Legacy 56-byte AXIOM_V1 rejection check (only strict 64-byte AXIOM_V2 is supported)
 		{
 			std::ofstream v1_out(v1_path, std::ios::binary | std::ios::trunc);
-			LegacyWeightHeader v1_hdr {};
-			v1_hdr.input_elements_x_total = in_dim;
-			v1_hdr.target_elements_y_total = out_dim;
-			v1_hdr.weight_count = ai.host_weights.size();
-			v1_hdr.bias_count = ai.host_bias.size();
-			v1_hdr.vocab_size = ai.vocab_size;
-			v1_hdr.embedding_dim = ai.embedding_dim;
-			v1_out.write(reinterpret_cast<const char*>(&v1_hdr), sizeof(v1_hdr));
-			v1_out.write(reinterpret_cast<const char*>(ai.host_weights.data()),
-			             static_cast<std::streamsize>(ai.host_weights.size() * sizeof(float)));
-			v1_out.write(reinterpret_cast<const char*>(ai.host_bias.data()),
-			             static_cast<std::streamsize>(ai.host_bias.size() * sizeof(float)));
-			v1_out.write(reinterpret_cast<const char*>(ai.host_embeddings.data()),
-			             static_cast<std::streamsize>(ai.host_embeddings.size() * sizeof(float)));
+			const char legacy_magic[8] = {'A', 'X', 'I', 'O', 'M', '_', 'V', '1'};
+			v1_out.write(legacy_magic, sizeof(legacy_magic));
+			const uint64_t legacy_fields[6] = {in_dim,
+			                                   out_dim,
+			                                   ai.host_weights.size(),
+			                                   ai.host_bias.size(),
+			                                   ai.vocab_size,
+			                                   ai.embedding_dim};
+			v1_out.write(reinterpret_cast<const char*>(legacy_fields), sizeof(legacy_fields));
 		}
 		test_check(
-		    ai.load_weights(v1_path),
-		    "ai.load_weights() remains backward-compatible with legacy 56-byte AXIOM_V1 checkpoints",
+		    !ai.load_weights(v1_path),
+		    "ai.load_weights() cleanly rejects retired legacy AXIOM_V1 checkpoints",
+		    s_pass,
+		    s_fail);
+
+		// Trailing garbage byte rejection check (INF-08)
+		{
+			std::ofstream corrupt_tail(v2_path, std::ios::binary | std::ios::app);
+			const char garbage[4] = {'B', 'A', 'D', '!'};
+			corrupt_tail.write(garbage, sizeof(garbage));
+		}
+		test_check(
+		    !ai.load_weights(v2_path, checksum_a),
+		    "ai.load_weights() rejects AXIOM_V2 checkpoints with trailing garbage bytes",
 		    s_pass,
 		    s_fail);
 		std::filesystem::remove(v2_path);

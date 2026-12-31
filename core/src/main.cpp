@@ -1002,21 +1002,7 @@ void start_inference_engine(AI& ai,
 	std::filesystem::path target_weights = weights_path;
 	std::filesystem::path target_vocab = vocab_path;
 
-	bool is_transformer = false;
-	if (std::filesystem::exists(target_weights))
-	{
-		std::ifstream probe(target_weights, std::ios::binary);
-		if (probe.is_open())
-		{
-			uint32_t magic = 0;
-			probe.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-			if (magic == 0x4D4F4958)
-			{
-				is_transformer = true;
-			}
-		}
-	}
-	else
+	if (!std::filesystem::exists(target_weights))
 	{
 		const std::filesystem::path core_dir = locate_core_dir();
 		const std::filesystem::path training_dir = core_dir / config::training_folder;
