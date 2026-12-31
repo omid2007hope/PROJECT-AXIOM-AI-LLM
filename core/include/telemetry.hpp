@@ -39,6 +39,17 @@ struct HardwareSpecs
 	size_t total_vram_bytes = 0;
 };
 
+struct InferenceMetrics
+{
+	double ttft_ms = 0.0;
+	float tokens_per_second = 0.0f;
+	float milliseconds_per_token = 0.0f;
+	double bandwidth_gb_s = 0.0;
+	float bandwidth_pct = 0.0f;
+	double achieved_tflops = 0.0;
+	float mfu_pct = 0.0f;
+};
+
 class AxiomTelemetry
 {
 private:
@@ -145,7 +156,9 @@ public:
 	// Call when generation is completed
 	void end_inference(size_t total_model_parameters,
 	                   const std::string& title = "BARE-METAL HARDWARE SATURATION",
-	                   void* stream = nullptr)
+	                   void* stream = nullptr,
+	                   InferenceMetrics* out_metrics = nullptr,
+	                   bool print_hud = true)
 	{
 		if (stop_event)
 		{
@@ -198,11 +211,26 @@ public:
 		        ? static_cast<float>((achieved_tflops / specs.peak_dense_tflops) * 100.0)
 		        : 0.0f;
 
-		std::string arch_tag =
-		    "sm_" + std::to_string(specs.sm_major) + std::to_string(specs.sm_minor);
+		if (out_metrics != nullptr)
+		{
+			out_metrics->ttft_ms = ttft_ms;
+			out_metrics->tokens_per_second = tokens_per_second;
+			out_metrics->milliseconds_per_token =
+			    (tokens_per_second > 0.0f) ? (1000.0f / tokens_per_second) : 0.0f;
+			out_metrics->bandwidth_gb_s = bandwidth_gb_s;
+			out_metrics->bandwidth_pct = bandwidth_pct;
+			out_metrics->achieved_tflops = achieved_tflops;
+			out_metrics->mfu_pct = mfu_pct;
+		}
 
-		print_compact_hud(
-		    ttft_ms, tokens_per_second, bandwidth_gb_s, bandwidth_pct, mfu_pct, arch_tag, title);
+		if (print_hud)
+		{
+			std::string arch_tag =
+			    "sm_" + std::to_string(specs.sm_major) + std::to_string(specs.sm_minor);
+
+			print_compact_hud(
+			    ttft_ms, tokens_per_second, bandwidth_gb_s, bandwidth_pct, mfu_pct, arch_tag, title);
+		}
 	}
 
 	static void print_box_line(const std::string& content, int inner_width = 72)

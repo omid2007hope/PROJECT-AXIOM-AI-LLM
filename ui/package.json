@@ -1,0 +1,58 @@
+{
+  "name": "axiom-orchestrator-desktop",
+  "version": "1.0.0",
+  "description": "Project Axiom Native C++23 / CUDA Desktop Orchestrator",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "private": true,
+  "main": "backend/main.js",
+  "scripts": {
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "desktop": "npm --prefix frontend run build && node backend/launch_desktop.js",
+    "desktop:dev": "node backend/launch_desktop.js",
+    "test:bridge": "node backend/test/engine_bridge.test.js",
+    "package": "npm --prefix frontend run build && electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.axiom.orchestrator",
+    "productName": "Axiom",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "backend/main.js",
+      "backend/preload.js",
+      "backend/engine_bridge.js",
+      "backend/server.js",
+      "frontend/dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../core/app.exe",
+        "to": "core/app.exe"
+      },
+      {
+        "from": "../core/test.exe",
+        "to": "core/test.exe"
+      },
+      {
+        "from": "../core/cuda_transfer.dll",
+        "to": "core/cuda_transfer.dll"
+      },
+      {
+        "from": "../core/build/axiom_core.dll",
+        "to": "core/axiom_core.dll"
+      }
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ]
+    }
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  }
+}

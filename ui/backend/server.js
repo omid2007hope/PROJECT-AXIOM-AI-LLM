@@ -9,5 +9,11 @@
  * commercial/SaaS use, and AI/ML training (reserved under EU Directive
  * 2019/790 Art. 4(3) and § 42h(6) Austrian UrhG) are strictly prohibited.
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
+ *
+ * Desktop architecture uses Electron main process (ui/backend/main.js)
+ * + OS stdin/stdout pipes (ui/backend/engine_bridge.js) instead of Express.
  */
 
+'use strict';
+
+module.exports = require('./engine_bridge');
