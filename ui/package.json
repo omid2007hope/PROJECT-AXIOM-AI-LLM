@@ -8,10 +8,11 @@
   "scripts": {
     "dev:frontend": "npm --prefix frontend run dev",
     "build:frontend": "npm --prefix frontend run build",
+    "stage:core": "node backend/stage_runtime.js",
     "desktop": "npm --prefix frontend run build && node backend/launch_desktop.js",
     "desktop:dev": "node backend/launch_desktop.js",
     "test:bridge": "node backend/test/engine_bridge.test.js",
-    "package": "npm --prefix frontend run build && electron-builder --win portable"
+    "package": "node backend/stage_runtime.js && npm --prefix frontend run build && electron-builder --win portable"
   },
   "build": {
     "appId": "com.axiom.orchestrator",
@@ -29,26 +30,18 @@
     ],
     "extraResources": [
       {
-        "from": "../core/app.exe",
-        "to": "core/app.exe"
-      },
-      {
-        "from": "../core/test.exe",
-        "to": "core/test.exe"
-      },
-      {
-        "from": "../core/cuda_transfer.dll",
-        "to": "core/cuda_transfer.dll"
-      },
-      {
-        "from": "../core/build/axiom_core.dll",
-        "to": "core/axiom_core.dll"
+        "from": "dist-core",
+        "to": "core"
       }
     ],
     "win": {
       "target": [
         "portable"
-      ]
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Axiom.exe"
     }
   },
   "devDependencies": {

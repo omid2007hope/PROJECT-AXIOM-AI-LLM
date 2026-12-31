@@ -3344,6 +3344,7 @@ int main(int argc, char* argv[])
 	bool json_logs = false;
 	bool status_only = false;
 	bool test_only = false;
+	bool force_cli_menu = false;
 	size_t max_steps = 0;
 	size_t training_epochs = config::default_training_epochs;
 	uint32_t min_frequency = config::default_min_frequency;
@@ -3372,6 +3373,11 @@ int main(int argc, char* argv[])
 		if (a == "--test")
 		{
 			test_only = true;
+			continue;
+		}
+		if (a == "--cli")
+		{
+			force_cli_menu = true;
 			continue;
 		}
 		if (a == "--help" || a == "-h")
@@ -3629,6 +3635,72 @@ int main(int argc, char* argv[])
 
 	const bool is_interactive = primary_mode_arg.empty() && custom_vocab_path.empty() &&
 	                            custom_weights_path.empty() && custom_data_dir.empty();
+
+#ifdef _WIN32
+	if (is_interactive && !force_cli_menu && _isatty(_fileno(stdin)))
+	{
+		const std::filesystem::path core_dir_probe = locate_core_dir();
+		const std::filesystem::path repo_root = core_dir_probe.parent_path();
+		std::error_code ui_ec;
+		const std::vector<std::filesystem::path> ui_exe_candidates = {
+		    repo_root / "Axiom.exe",
+		    repo_root / "ui" / "release" / "Axiom.exe",
+		    core_dir_probe / "Axiom.exe"};
+		for (const auto& ui_exe : ui_exe_candidates)
+		{
+			if (std::filesystem::exists(ui_exe, ui_ec))
+			{
+				STARTUPINFOW si {};
+				si.cb = sizeof(si);
+				PROCESS_INFORMATION pi {};
+				std::wstring cmd = L"\"" + ui_exe.wstring() + L"\"";
+				if (CreateProcessW(nullptr,
+				                   cmd.data(),
+				                   nullptr,
+				                   nullptr,
+				                   FALSE,
+				                   DETACHED_PROCESS,
+				                   nullptr,
+				                   ui_exe.parent_path().wstring().c_str(),
+				                   &si,
+				                   &pi))
+				{
+					CloseHandle(pi.hThread);
+					CloseHandle(pi.hProcess);
+					return 0;
+				}
+			}
+			ui_ec.clear();
+		}
+
+		const std::filesystem::path launcher_js = repo_root / "ui" / "backend" / "launch_desktop.js";
+		const std::filesystem::path electron_exe =
+		    repo_root / "ui" / "node_modules" / "electron" / "dist" / "electron.exe";
+		if (std::filesystem::exists(launcher_js, ui_ec) &&
+		    std::filesystem::exists(electron_exe, ui_ec))
+		{
+			STARTUPINFOW si {};
+			si.cb = sizeof(si);
+			PROCESS_INFORMATION pi {};
+			std::wstring cmd = L"node \"" + launcher_js.wstring() + L"\"";
+			if (CreateProcessW(nullptr,
+			                   cmd.data(),
+			                   nullptr,
+			                   nullptr,
+			                   FALSE,
+			                   CREATE_NO_WINDOW | DETACHED_PROCESS,
+			                   nullptr,
+			                   (repo_root / "ui").wstring().c_str(),
+			                   &si,
+			                   &pi))
+			{
+				CloseHandle(pi.hThread);
+				CloseHandle(pi.hProcess);
+				return 0;
+			}
+		}
+	}
+#endif
 
 	AppMode mode = AppMode::BulkTrain;
 	bool developer_mode = false;

@@ -51,6 +51,41 @@ function resolveCoreDirectory(customCoreDir) {
   return path.resolve(__dirname, '..', '..', 'core');
 }
 
+function resolveWorkspaceDirectory(customWorkspaceDir, coreDir) {
+  if (customWorkspaceDir) return customWorkspaceDir;
+
+  // Walk upward from portable executable location, cwd, and repo location to find existing core/asset_sample
+  const roots = [
+    process.env.PORTABLE_EXECUTABLE_DIR,
+    process.cwd(),
+    path.resolve(__dirname, '..', '..'),
+    coreDir,
+  ].filter(Boolean);
+
+  for (const root of roots) {
+    let cursor = path.resolve(root);
+    for (let depth = 0; depth < 5; depth += 1) {
+      if (fs.existsSync(path.join(cursor, 'asset_sample'))) {
+        return cursor;
+      }
+      if (fs.existsSync(path.join(cursor, 'core', 'asset_sample'))) {
+        return path.join(cursor, 'core');
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+  }
+
+  // Standalone portable fallback beside Axiom.exe so data persists outside %TEMP%
+  const baseDir = process.env.PORTABLE_EXECUTABLE_DIR || process.cwd();
+  const dataDir = path.join(baseDir, 'axiom_data');
+  for (const sub of ['asset_sample', 'training', 'models', 'database']) {
+    fs.mkdirSync(path.join(dataDir, sub), { recursive: true });
+  }
+  return dataDir;
+}
+
 function sanitizeArgs(args) {
   if (!Array.isArray(args)) return [];
   const clean = [];
@@ -66,6 +101,7 @@ function sanitizeArgs(args) {
 class AxiomProcessManager {
   constructor(options = {}) {
     this.coreDir = resolveCoreDirectory(options.coreDir);
+    this.workspaceDir = resolveWorkspaceDirectory(options.workspaceDir, this.coreDir);
     this.activeProc = null;
     this.activeMode = null;
     this.currentSuite = null;
@@ -182,7 +218,7 @@ class AxiomProcessManager {
     this.currentSuite = null;
 
     const child = spawn(exePath, spawnArgs, {
-      cwd: this.coreDir,
+      cwd: this.workspaceDir,
       shell: false,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -266,7 +302,7 @@ class AxiomProcessManager {
 
     return new Promise((resolve) => {
       const child = spawn(exePath, ['--status', '--json-logs'], {
-        cwd: this.coreDir,
+        cwd: this.workspaceDir,
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
