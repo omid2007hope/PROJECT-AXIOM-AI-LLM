@@ -1,5 +1,0 @@
-blank_issues_enabled: false
-contact_links:
-  - name: Installation documentation
-    url: https://github.com/laramies/theHarvester/wiki/Installation
-    about: Review supported installation methods and setup instructions before reporting an issue.

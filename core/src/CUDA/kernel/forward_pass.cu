@@ -2718,7 +2718,7 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
                                                    void* stream)
 {
 	if (!hidden_states || !gpu_weights || !gpu_activations || sequence_length == 0 ||
-	    embedding_dim == 0 || num_heads == 0 || feedforward_dimension == 0 || !stream ||
+	    embedding_dim == 0 || num_heads == 0 || feedforward_dimension == 0 ||
 	    (embedding_dim % num_heads != 0))
 	{
 		fprintf(stderr, "transformer_forward_block: invalid arguments\n");

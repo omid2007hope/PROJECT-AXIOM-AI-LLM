@@ -31,3 +31,12 @@ We_Know/
 We_Know/**
 
 *.d
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+
+# Unpinned vendored third-party apps & stray media (keep core/third_party/cutlass submodule)
+core/third_party/ui/
+core/third_party/osint/
+core/src/CUDA/4D Tensor building.jpeg

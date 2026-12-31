@@ -18,7 +18,7 @@ See [`LICENSE`](./LICENSE) (`LicenseRef-Axiom-Proprietary-2.0`) and [`THIRD_PART
 ### Silicon-Native, Zero-Overhead Multimodal AI Training & Inference Engine
 
 **Engineered from First Principles in Bare-Metal C++23, NVIDIA CUDA 13.3, CUTLASS v4.8.0, and ICU4C**  
-**📅 Comprehensive Architectural Reference — As of 29th December 2026**
+**📅 Comprehensive Architectural Reference — `v1.0.0` (As of 31st December 2026)**
 
 ---
 
@@ -38,16 +38,16 @@ See [`LICENSE`](./LICENSE) (`LicenseRef-Axiom-Proprietary-2.0`) and [`THIRD_PART
 
 <br/>
 
-[![Updated](https://img.shields.io/badge/Updated-29_December_2026-blue?style=for-the-badge)]()
+[![Updated](https://img.shields.io/badge/Release-v1.0.0_•_31_Dec_2026-blue?style=for-the-badge)]()
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?style=for-the-badge&logo=c%2B%2B&logoColor=white)](https://en.cppreference.com/w/cpp/23)
 [![CUDA 13.3](https://img.shields.io/badge/CUDA-13.3-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-toolkit)
 [![NVIDIA CUTLASS](https://img.shields.io/badge/CUTLASS-v4.8.0-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](https://github.com/NVIDIA/cutlass)
 [![Target Silicon](https://img.shields.io/badge/Target-Ada_Lovelace_sm__89-red?style=for-the-badge&logo=nvidia)](https://developer.nvidia.com/cuda-gpus)
-[![Tokenizer](https://img.shields.io/badge/Tokenizer-AxiomTokenizer_ICU4C_•_AXVOCAB3_•_0_<UNK>-teal?style=for-the-badge)]()
+[![Tokenizer](https://img.shields.io/badge/Tokenizer-AxiomTokenizer_ICU4C_•_AXVK_•_0_<UNK>-teal?style=for-the-badge)]()
 [![Checkpoint](https://img.shields.io/badge/Checkpoints-AXIOM__V2_•_TXF3_•_64--bit_Hash-indigo?style=for-the-badge)]()
-[![Peak MFU](https://img.shields.io/badge/RTX_4080-62.0_TFLOPs_•_91.6%25_MFU-brightgreen?style=for-the-badge)]()
+[![Peak MFU](https://img.shields.io/badge/RTX_4080-64.0_TFLOPs_•_94.6%25_MFU-brightgreen?style=for-the-badge)]()
 
-_Project Axiom is not a Python wrapper around PyTorch, LibTorch, or TensorFlow. It is a self-contained deep learning runtime written from raw C++23, PTX/CUDA kernels, CUTLASS v4.8.0 Epilogue Visitor Trees (EVT), and ICU4C Unicode normalization. A reader opening only this document can understand the entire system end-to-end as of **29 December 2026**: split-compiler ABI boundaries, exact binary file layouts (`AXIOM_V2`, `TXF3`, `AXVK`/`AXVOCAB3`, `XIOM` v2), `AxiomTokenizer` with atomic chat control tokens `[4..7]` and `0 <UNK>`, lock-free SPSC disk-to-PCIe DMA streaming, 16-step gradient-accumulated global-clipped AdamW training, KV-cached autoregressive decoding & in-progress batched prefill (`INF-01`), hardened multimodal codecs, C-ABI bindings (`axiom_core.dll`), Desktop UI bridge specification, Project Spector OSINT MCP tooling, verified RTX 4080 benchmarks (`62.0 TFLOPs` / `91.6%` MFU), and the active 5-Sprint engineering roadmap (`sprint_1.md`–`sprint_5.md`)._
+_Project Axiom is not a Python wrapper around PyTorch, LibTorch, or TensorFlow. It is a self-contained deep learning runtime written from raw C++23, PTX/CUDA kernels, CUTLASS v4.8.0 Epilogue Visitor Trees (EVT), and ICU4C Unicode normalization. A reader opening only this document can understand the entire `v1.0.0` system end-to-end as of **31 December 2026**: split-compiler ABI boundaries, exact binary file layouts (`AXIOM_V2`, `TXF3`, `AXVK` binary vocab with `AXVOCAB3` FNV-1a checksum domain, `XIOM` v2), `AxiomTokenizer` with atomic chat control tokens `[4..7]` and `0 <UNK>`, lock-free SPSC disk-to-PCIe DMA streaming, 16-step gradient-accumulated global-clipped AdamW training, KV prefix-cached batched prefill (`transformer_forward_block_chat`) + Split-K FlashDecoding & `M=1` BF16 GEMV (`450.8 tok/s`, `2.2 ms` TTFT), inference-only VRAM allocation (`11,063 MB` free VRAM), hardened multimodal codecs, transactional C-ABI bindings (`axiom_core.dll`), verified RTX 4080 benchmarks (`64.0 TFLOPs` / `94.6%` MFU), `608/608` host/GPU + `5/5` CUDA parity tests, and the active engineering roadmap (`sprint_2.md`–`sprint_5.md`)._
 
 </div>
 
@@ -136,7 +136,8 @@ Project Axiom eliminates these bottlenecks by owning **every byte** from NVMe fi
 - **28 Per-File CUDA Documentation Sheets, Formatting Automation & Sprint-1 KV Prefix Caching (Dec 27–29):**
   - Generated exhaustive per-file CUDA reference sheets under [`document/files/CUDA/`](./document/files/CUDA/) (all 28 `.cu`/`.cuh` files documented) plus [`document/ai/learn_vocab_for_dunkeys_like_me.md`](./document/ai/learn_vocab_for_dunkeys_like_me.md) and [`document/training_structure.md`](./document/training_structure.md).
   - Added [`tools/format-all.ps1`](./tools/format-all.ps1) and [`.vscode/tasks.json`](./.vscode/tasks.json) and applied uniform `clang-format` styling across `core/` (commit `129ec652`).
-  - **Active Sprint-1 Work (`INF-01`):** Implemented `cached_prefix_tokens`, `AI::clear_attention_cache()`, longest-prefix matching in [`interface.cpp`](./core/src/interface.cpp), and host-side `AI::step_chat_transformer` in [`ai.hpp`](./core/include/ai.hpp)/[`ai.cpp`](./core/src/ai.cpp). The GPU batched prefill kernel `transformer_forward_block_chat` in [`forward_pass.cu`](./core/src/CUDA/kernel/forward_pass.cu) is actively under implementation (argument guards, `token_count`-scaled scratch allocation, and `launch_gather_embeddings_batched` complete as of Dec 29; layer loop & causal prefix attention next).
+- **Sprint-1 Completion & `v1.0.0` Hardening (Dec 31):**
+  - Completed all `INF-01..08` and `CUDA-01` tickets: finalized `transformer_forward_block_chat` batched prompt prefill with offset RoPE + causal prefix attention (verified `0.0` max diff vs sequential decode), added coalesced `M=1` `uint4` BF16 `gemv_bf16_kernel` and Split-K FlashDecoding (`split_cached_attention_kernel` + `reduce_split_attention_kernel`, verified `0.0` max diff at `ctx=141`), removed redundant double-prefill loop, lowered stop-token gate to `step >= 1`, bumped `default_repetition_penalty` to `1.09f`, added `stop_sequences`/`allow_media_tokens`/`repetition_window`, replaced char-based history trimming with token-bounded RoPE ceiling + interactive commands (`rep`, `topk`, `topp`, `max`, `mode raw|chat`, `stats`), switched decode to zero-alloc pinned logits views + flat `recent_stamp` table, added inference-only VRAM allocation (`allocate_optimizer_states = false`) + `AI::release_training_state()`, fixed stream-aware CUDA telemetry, hardened `axiom_c_api.cpp` transactional loading + trailing-byte checkpoint rejection, removed duplicated mirror structs in `test_forward_backward.cu` and synthetic simulator in `test_loss.cu`, and wired all 3 test binaries into `core/Makefile`.
 
 ---
 
@@ -173,16 +174,18 @@ Compile-time `static_assert` invariants guard every alignment and contiguity rul
 
 ### Active Training vs. Stacked GQA Inference Profiles
 
-| Parameter | Active Training Profile (`config.hpp`, Dec 29) | Stacked GQA mmap Inference (`AxiomModelConfig`) | Planned Sprint-3 Target (`sprint_3.md`) |
+> **Authoritative `v1.0.0` Tested Geometry:** All verified `v1.0.0` training, KV-cached decode, and parity tests execute the **4-layer causal transformer** (`D = 2048`, `FFN = 6144`, `32` MHA heads, `head_dim = 64`, `S = 1024`, `V = 32,768` allocated). The 24-layer `AxiomModelConfig` struct is reserved for future mmap GQA weights, and the 12-layer `D = 1024` GQA rebalance is deferred to Sprint 3 (`sprint_3.md`).
+
+| Parameter | Active Tested `v1.0.0` Profile (`config.hpp`) | Reserved Mmap GQA Profile (`AxiomModelConfig`) | Planned Sprint-3 Target (`sprint_3.md`) |
 | :--- | :--- | :--- | :--- |
-| **Transformer Depth** | `default_training_layers = 4` causal blocks | `num_layers = 24` stacked GQA blocks | `12` causal GQA blocks |
+| **Transformer Depth** | `training_layer_count = 4` causal blocks | `transformer_layer_count = 24` stacked GQA blocks | `12` causal GQA blocks |
 | **Hidden / FFN Width** | `D = 2048`, `FFN = 6144` SwiGLU | `D = 2048`, `FFN = 6144` SwiGLU | `D = 1024`, `FFN = 3072` SwiGLU |
 | **Attention Geometry** | `32` MHA heads (`head_dim = 64`), RoPE $\theta = 10^6$ | `32 Q` / `8 KV` (4:1 GQA, `head_dim = 64`) | `16 Q` / `4 KV` (4:1 GQA, `head_dim = 64`) |
-| **Vocabulary / Embeddings** | `default_vocab_size = 32,768` allocated, `16,384` budget, **tied** LM head | `VOCAB_SIZE = 151,936`, tied or untied | Tightly 128-aligned to active vocab |
+| **Vocabulary / Embeddings** | `default_vocabulary_size = 32,768` allocated, `16,384` budget, **tied** LM head | `VOCAB_SIZE = 151,936`, tied or untied | Tightly 128-aligned to active vocab |
 | **Parameter Count** | `285.2M` (`218.1M` xform + `67.1M` emb @ `V=32,768`) | `~1.47B` (tied) / `~1.78B` (untied) | `~151M` (3× deeper, ~3.0 GB FP32 AdamW) |
 | **Optimizer / Regularization** | `lr = 0.0003f`, `beta1 = 0.9`, `beta2 = 0.95`, `wd = 0.01`, `accum = 16`, `clip = 1.0` | Inference-only (`MapViewOfFile` DMA) | `wd = 0.1` on matrices (`0.0` on RMSNorm) |
-| **Sampling Defaults** | `temp = 0.7f`, `top_k = 40`, `top_p = 0.9f`, `rep = 1.05f`, `max_new = 512` | Same `SamplingConfig` | `rep = 1.09f`, `step >= 1` stop, `stop_sequences` |
-| **Context Length** | `1,024` tokens/window (`16,384` tok/optimizer step) | Up to `32,768` tokens (`PagedBlockManager`) | `1,024` train / RoPE-clamped multi-turn chat |
+| **Sampling Defaults** | `temp = 0.7f`, `top_k = 40`, `top_p = 0.9f`, `rep = 1.09f`, `step >= 1` stop, `max_new = 512` | Same `SamplingConfig` | Same + SFT alignment |
+| **Context Length** | `1,024` tokens/window (RoPE-clamped multi-turn chat) | Up to `32,768` tokens (`PagedBlockManager`) | `1,024` train / RoPE-clamped multi-turn chat |
 
 ---
 
@@ -339,11 +342,12 @@ Each layer $l \in \{0 \dots L-1\}$ transforms `[S, D]` (`[1024, 2048]`) BF16 hid
 
 ### Dual Inference Paths (`AI`)
 
-1. **Trained Checkpoint Decoding (`step_trained_transformer` & In-Progress `step_chat_transformer`):**
-   - **Single-Token Decode (`forward_trained_step`):** Evaluates one token at `token_pos` against per-layer `cached_attention_keys` / `cached_attention_values` (`D = 2048`), scaling up to `max_seq_len_cap = 32,768`.
-   - **KV Prefix Caching & Batched Prompt Prefill (`INF-01` — Active Sprint 1 Work as of Dec 29):**
+1. **Trained Checkpoint Decoding (`step_trained_logits` & `step_chat_logits`):**
+   - **Single-Token Decode (`forward_trained_step`, `INF-02`):** Evaluates one token at `token_pos` against per-layer `kv_key_caches` / `kv_value_caches` (`D = 2048`), dispatching a column-coalesced 128-bit `uint4` BF16 GEMV (`gemv_bf16_kernel`) for all `M = 1` projections and Split-K FlashDecoding (`split_cached_attention_kernel` + `reduce_split_attention_kernel`) for `head_dim == 64` at `context_length >= 128`, scaling up to `maximum_sequence_tokens = 32,768`.
+   - **KV Prefix Caching & Batched Prompt Prefill (`INF-01` — Complete & Parity-Verified):**
      - `AI::cached_prefix_tokens` and `AI::clear_attention_cache()` track cached conversation history across turns (`interface.cpp` computes `prefix_match` clamped to `history.size() - 1` so the final prompt token always emits fresh logits).
-     - `AI::step_chat_transformer()` (`ai.cpp`) uploads the uncached prompt token slice to GPU VRAM and dispatches `transformer_forward_block_chat()` (`forward_pass.cu`), which replaces token-by-token prefill with batched Tensor Core GEMMs (`M = token_count`) sharing a single weight read per layer. *(Host orchestration & GPU setup/gather complete; layer loop & causal prefix attention currently being finalized.)*
+     - `AI::step_chat_logits()` (`ai.cpp`) uploads the uncached prompt token slice to GPU VRAM and dispatches `transformer_forward_block_chat()` (`forward_pass.cu`), running batched Tensor Core GEMMs (`M = token_count`), offset RoPE (`launch_rope_offset`), `prefill_attention_kernel`, and last-row LM-head logits with **0.0 max diff** vs. sequential single-token decode.
+   - **Inference-Only VRAM Footprint (`INF-07`):** Chat, Benchmark, and `axiom_core.dll` pass `allocate_optimizer_states = false` (`inference_only = true`), skipping FP32 master/AdamW/gradient allocations (`~7×` VRAM reduction; `11,063 MB` free VRAM in Benchmark) while `AI::release_training_state()` reclaims training VRAM after bulk training.
 2. **4:1 GQA Memory-Mapped Engine (`load_axiom_model_mmap` + `forward_transformer_step`):**
    - Streams `24`-layer GQA (`32 Q / 8 KV`, `D = 2048`, `FFN = 6144`, `V = 151,936`) models via read-only Win32 `CreateFileMappingA` / `MapViewOfFile` directly into VRAM.
    - Uses [`append_paged_kv_kernel`](./core/src/CUDA/kernel/paged_gqa.cu) and [`paged_gqa_decode_kernel`](./core/src/CUDA/kernel/paged_gqa.cu): 4 warps per block split time steps across KV pages (`KV_PAGE_BLOCK_SIZE = 16`), load the query into shared memory, accumulate online-softmax dot products across warps with `__shfl_xor_sync`, and normalize across the 4:1 GQA head group mapping (`kv_head = q_head / (num_q_heads / num_kv_heads)`).
@@ -351,9 +355,10 @@ Each layer $l \in \{0 \dots L-1\}$ transforms `[S, D]` (`[1024, 2048]`) BF16 hid
 ### PagedAttention COW & Stochastic Sampler
 
 - **`PagedBlockManager` (`core/include/paged_cache.hpp`):** Allocates fixed 16-token physical VRAM blocks in $O(1)$, tracks per-block reference counts, forks parent contexts without copying (`retain_physical_block`), and performs intra-block Copy-On-Write duplication only when a forked child sequence diverges inside a shared block.
-- **Sampling Engine (`core/src/interface.cpp`):**
-  - Builds an `allowed_token` mask strictly from mapped dictionary IDs + `<EOS>`, blocking `<PAD>`, `<UNK>`, `<BOS>`, unmapped ID holes, and `<EOS>` during early steps (`step < 4`; targeted for `step >= 1` in Sprint 1 `INF-04`).
-  - Hoists `std::mt19937_64` PRNG outside the decode loop, applies repetition penalty (`1.05f`, targeted for `1.09f` in `INF-05`) across a 64-token recent lookback window, scales by $1/T$ (`default_temperature = 0.7f`), filters Top-K (`40`), **re-normalizes Top-K probabilities before applying Top-P nucleus cutoff (`0.9f`)**, and streams decoded text via `token_callback`.
+- **Sampling Engine (`core/src/interface.cpp`, `INF-04..06`):**
+  - Builds an `allowed_token` mask strictly from mapped text tokens (skipping media bytes `[8..775]` unless `allow_media_tokens == true`), blocking `<PAD>`, `<UNK>`, `<BOS>`, and unmapped ID holes, while allowing stop tokens (`<EOS>`, `<|im_end|>`, `<|end_of_turn|>`) from **`step >= 1`** so 1-token answers stop cleanly.
+  - Zero-allocation decode loop: hoists `std::mt19937_64` PRNG, reusable `candidates` vector, flat `recent_stamp` repetition table (`repetition_window = 128`, `default_repetition_penalty = 1.09f`), and zero-copy `const float*` views directly over persistent pinned `trained_host_logits_`.
+  - Applies $1/T$ (`default_temperature = 0.7f`), Top-K (`40`), **re-normalizes Top-K probabilities before Top-P nucleus cutoff (`0.9f`)**, enforces `stop_sequences`, and streams UTF-8-safe decoded chunks via `token_callback`.
 
 ---
 
@@ -480,22 +485,25 @@ All figures below come directly from the verified December 10, 2026 run captured
 | Epoch 3 | 27,645 / 36,860 | 2.6270 | 4.7699 | 3.0392 | 0.66 | 0.1% | 17,200 tok/s | 27m 30s |
 | **Epoch 4 (100%)** | **36,860 / 36,860** | **2.3453** | **3.8846 (-76.2%)** | **2.9800** | **0.70** | **0.1%** | **17,254 tok/s** | **36m 33s** |
 
-### 2. Three-Stage Hardware Benchmark HUD (`app.exe --benchmark`)
+### 2. Three-Stage Hardware Benchmark HUD (`app.exe --benchmark`, `v1.0.0` Verified on RTX 4080 Laptop GPU)
+
+- **Tested Geometry & State:** `4L × D=2048, FFN=6144, H=32 MHA, V=32,768` (inference-only VRAM allocation, `11,063 MB Free / 12,281 MB Total`, `HEAD` `b3b7370a+`).
 
 ```text
-[STAGE 1/3] 100 KV-Cached Decode Steps (4-Layer + Readout + Tied LM Head, D=2048, FFN=6144, V=32768)
-  • Cold Peak (Dec 2):  2.0 ms TTFT | 552.6 tok/s (1.81 ms/tok) | 315.3 GB/s (73.0% peak)
-  • Post-Train (Dec 10): Thermal-throttled 255.5 tok/s | 263.5 GB/s Stage-2 GDDR6
+[STAGE 1/3] 100 Hardware-Timed KV-Cached Decode Steps (4-Layer + Readout + Tied LM Head, D=2048, FFN=6144, V=32768)
+  • PREFILL LATENCY (TTFT) :   2.2 ms
+  • DECODE THROUGHPUT      : 450.8 tok/s (2.22 ms/tok)   [4.1x faster than pre-Sprint-1 110.2 tok/s]
+  • MEMORY BUS SATURATION  : 257.1 GB/s  (59.5% of peak)
 
 [STAGE 2/3] Dynamic VRAM Allocation & Vectorized GDDR6 Bandwidth Stress (2.00 GB OS Headroom)
-  • Peak Cold Run: 3.69 GB allocated | 369.3 GB/s GDDR6 streaming (85.5% of physical bus) | 100% pass
+  • 6.00 GB allocated (4.74 GB OS headroom) | 331.1 GB/s GDDR6 streaming (76.6% of physical bus) | 100% pass
 
 [STAGE 3/3] CUTLASS EVT Tensor Core Saturation Sweep (M=2048, N=4096, K=4096, 68.7 GFLOPs/sweep, 1,000 sweeps)
 ┌────────────────────────────────────────────────────────────────────────┐
-│  1. SUSTAINED COMPUTE POWER :    62.0 TFLOPs (BF16 Dense Tensor Cores) │
-│  2. COMPUTE EFFICIENCY (MFU):    91.6% MFU   (Peak Saturation)         │
-│  3. MEMORY BUS SATURATION   :   369.3 GB/s   ( 85.5% Peak Cold)        │
-│  4. FUSED EVT SWEEP TIME    :    1.11 ms     (100.0% Boost Stability)  │
+│  1. SUSTAINED COMPUTE POWER :    64.0 TFLOPs (BF16 Dense Tensor Cores) │
+│  2. COMPUTE EFFICIENCY (MFU):    94.6% MFU   (Peak Saturation)         │
+│  3. MEMORY BUS SATURATION   :   331.1 GB/s   ( 76.6% of Peak)          │
+│  4. FUSED EVT SWEEP TIME    :    1.07 ms     (100.0% Boost Stability)  │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -626,30 +634,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/format-all.ps1 -Check 
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/format-all.ps1          # Format in-place
 ```
 
-### 3. Automated Test Verification (`600 / 600` + `4 / 4` CUDA Baseline)
+### 3. Automated Test Verification (`608 / 608` + `5 / 5` CUDA + Isolation Convergence)
 
 ```powershell
-cd core
-.\test.exe --test
-.\test_loss.exe
-.\test_forward_backward.exe
+mingw32-make -C core AXIOM_ACCEPT_LICENSE=ON test
 ```
 
-| Binary / Suite | Verified Invariants | Baseline Passed |
+`core/Makefile` is the single authoritative build and test entrypoint (root `CMakeLists.txt` serves strictly as the SHA-256 clickwrap license verification gate). `make test` executes all three verification binaries:
+
+| Binary / Suite | Verified Invariants | `v1.0.0` Passed |
 | :--- | :--- | :---: |
 | **`test_path`** | Canonical `core/`, `asset_sample/`, `models/`, `training/` resolution | **5 / 5** |
 | **`test_ifstream`** | Binary asset open & non-zero size checks | **6 / 6** |
 | **`test_embeddings`** | Deterministic BF16 embedding tables & codebook slot isolation | **18 / 18** |
-| **`test_tokenization`** | `AxiomTokenizer` (`0 <UNK>`, lossless UTF-8), `AXVK` persistence, continual freeze, ocean shuffle | **63 / 63** |
+| **`test_tokenization`** | `AxiomTokenizer` (`0 <UNK>`, lossless UTF-8), `AXVK` persistence, continual freeze, ocean shuffle | **70 / 70** |
 | **`test_optimizer`** | 4M-token pool, SPSC prefetch ring, Seam carry-forward, token-ID streaming | **86 / 86** |
 | **`test_cuda_transfer`** | BF16 layout, H2D/D2H transfers, CUDA Graph, RoPE, CUTLASS EVT backprop | **59 / 59** |
 | **`test_transfer`** | Master host/GPU weight & bias upload/download parity | **7 / 7** |
-| **`test_ai`** | `AXIOM_V2` 64-bit vocab checksum mismatch rejection, `TXF3` RMSNorm scales, Causal SDPA, MoE | **160 / 160** |
+| **`test_ai`** | `AXIOM_V2` 64-bit vocab checksum mismatch/V1/trailing-byte rejection, `TXF3` RMSNorm scales, Causal SDPA, MoE | **161 / 161** |
 | **`test_inference`** | PagedAttention COW, Top-K/Top-P sampling, BFC leak check, truncated header rejection | **86 / 86** |
 | **`test_identifier`** | Recursive/non-recursive scans, magic bytes, binary-as-text rejection | **36 / 36** |
 | **`test_decompressor`** | Hardened PDF/DOCX/PNG/JPEG/WAV/MP4 parsers & 100% bit-accurate BMP/WAV codecs | **74 / 74** |
-| **`test.exe` Total** | **All 11 Host & GPU Integration Suites** | **600 / 600** |
-| **`test_loss.exe`** | Differential telemetry, SwiGLU Jacobian ($<3.1\times 10^{-7}$ error vs FP64), FP64 CE parity + `<PAD>`/`<UNK>` mask | **4 / 4** |
+| **`test.exe` Total** | **All 11 Host & GPU Integration Suites** | **608 / 608** |
+| **`test_loss.exe`** | Real CE differential telemetry, SwiGLU Jacobian ($<3.1\times 10^{-7}$ vs FP64), 4-step real accumulation, FP64 CE parity, and INF-01/INF-02 batched prefill + Split-K FlashDecoding + `M=1` GEMV parity (`0.0` max diff) | **5 / 5** |
+| **`test_forward_backward.exe`** | Production `gpu_types.cuh` structs directly, 2-layer finite-difference gradient check + full production-scale convergence | **Pass** |
 
 ### 4. CLI Flags & Interactive Console Controls (`app.exe`)
 
@@ -659,7 +667,7 @@ Launching `.\app.exe` with no arguments opens the **Interactive Menu**:
 | Command / Flag | Function & Default |
 | :--- | :--- |
 | `.\app.exe --bulk [N]` | Ingest assets (`asset_sample/` or `--data <dir>`), prepare shuffled ocean, train up to `N` steps (`0` = all epochs), save `AXIOM_V2` + `AXVK` + `vocab.json`. |
-| `.\app.exe --chat` | Interactive chat REPL (`exit`/`quit`, `clear`, `temp <val>`). Resolves `models/` and `training/` checkpoints and enforces `AXVOCAB3` checksum. |
+| `.\app.exe --chat` | Interactive chat REPL (`exit`/`quit`, `clear`/`reset`, `temp <f>`, `rep <f>`, `topk <n>`, `topp <f>`, `max <n>`, `mode raw\|chat`, `stats`). Token-bounded RoPE ceiling (`1024`), inference-only VRAM load, `AXVOCAB3` checksum check. |
 | `.\app.exe --benchmark` | Run the 3-stage KV-Cached Inference + GDDR6 Bandwidth + CUTLASS Tensor Core Saturation HUD. |
 | `.\app.exe --test` | Run verification suites inside `app.exe` and restore saved checkpoint via `restore_brain()`. |
 | `.\app.exe --help` (`-h`) | Print complete operator manual. |
@@ -677,23 +685,21 @@ Launching `.\app.exe` with no arguments opens the **Interactive Menu**:
 
 Project Axiom’s engineering backlog is organized into five tracked sprints with explicit exit gates:
 
-| Sprint | Spec File | Scope & Exit Gate | Status (29 Dec 2026) |
+| Sprint | Spec File | Scope & Exit Gate | Status (31 Dec 2026) |
 | :--- | :--- | :--- | :--- |
-| **Sprint 1** | [`sprint_1.md`](./sprint_1.md) | **Chat Runtime & Inference Speed (`INF-01..08`, `CUDA-01`):** KV prefix caching + batched prefill (`TTFT < 50 ms`), Split-K FlashDecoding + `M=1` BF16 GEMV (`>= 350–500 tok/s` at `ctx=1024`), RoPE horizon clamping, `step >= 1` stop tokens, `1.09f` rep penalty, pinned zero-alloc decode, and `~6.45 GB` inference-only VRAM reclamation. | **In Progress** (`INF-01` host prefix cache + `step_chat_transformer` done; `transformer_forward_block_chat` CUDA kernel in progress) |
-| **Sprint 2** | [`sprint_2.md`](./sprint_2.md) | **Corpus Purification & Scaling (`CORP-01..06`):** Eliminate bold-code-as-heading (`### #include`), image links, Unicode math asterisks, and textbook boilerplate in `gen_corpus.py`; scale to `50M–150M+` clean tokens across 66 unique PDFs + supplemental STEM/code; patch codec bounds/overflow bugs. | Planned |
+| **Sprint 1** | [`sprint_1.md`](./sprint_1.md) | **Chat Runtime & Inference Speed (`INF-01..08`, `CUDA-01`):** KV prefix caching + batched prefill (`2.2 ms` TTFT), Split-K FlashDecoding + `M=1` BF16 GEMV (`450.8 tok/s`), token-bounded RoPE ceiling, `step >= 1` stop tokens, `1.09f` rep penalty, zero-alloc pinned decode, transactional C-ABI, and inference-only VRAM (`11,063 MB` free). | **Done (`v1.0.0`)** |
+| **Sprint 2** | [`sprint_2.md`](./sprint_2.md) | **Corpus Purification & Scaling (`CORP-01..06`):** Eliminate bold-code-as-heading (`### #include`), image links, Unicode math asterisks, and textbook boilerplate in `gen_corpus.py`; scale to `50M–150M+` clean tokens across 66 unique PDFs + supplemental STEM/code; patch codec bounds/overflow bugs. | **Next Up** |
 | **Sprint 3** | [`sprint_3.md`](./sprint_3.md) | **Architecture Rebalance & Training Hardening (`MDL-01..04`, `TRN-01..08`, `CUDA-02..07`):** Rebalance `4L × D=2048` MHA → `12L × D=1024, FFN=3072, 16Q/4KV (4:1 GQA)` (`TXF4`), align vocab allocation, fix `rolling_loss` EMA, epoch phase jitter, crash-atomic `MoveFileExW` + best-val checkpoints, RMSNorm warp/backward fixes, and BFC/Graph safety. | Planned |
 | **Sprint 4** | [`sprint_4.md`](./sprint_4.md) | **Stage-1 Base Pretrain → Stage-2 SFT (`SFT-02..04`):** `SFT-01` atomic `[0..7]` tokens **DONE**; add per-token `d_loss_mask` (`t + 1` aligned) in `backward_pass.cu`, build `--sft <path.jsonl>` example-packed trainer (15K–50K curated Q&A), and `--eval` behavioral harness (`Val < 2.10` base, `< 1.20` SFT). | `SFT-01` Done; `SFT-02..04` Planned |
 | **Sprint 5 & 6** | [`sprint_5.md`](./sprint_5.md) | **Test Integrity, MCP Security & Frontend (`TST-01..03`, `MCP-01`, `UI-01`):** Run all 3 test binaries in `run_test.ps1` / `make test`, eliminate `NaN`-blind assertions & `1.68 GB` disk churn, add SSRF/path-traversal/password-exfil guards in `We_Know/` + MCP servers, and repair `ui/frontend` `package.json` & CSS comments. | Planned |
 
-### Active Codebase Notices (As of 29 December 2026)
-- **Active WIP in `core/src/CUDA/kernel/forward_pass.cu`:** `transformer_forward_block_chat()` currently implements argument guards, `token_count`-scaled scratch allocation, and `launch_gather_embeddings_batched` (layer loop, offset RoPE, causal prefix attention, and last-row logits are in active development).
-- **Stray Syntax Character in `core/include/config.hpp:105`:** A stray backtick precedes `static constexpr size_t ocean_batch_multiplier = 4;` — remove before next compilation.
-- **Duplicate Prefill Call in `core/src/interface.cpp:744–753`:** The legacy per-token `step_trained_transformer` prompt loop remains directly below `step_chat_transformer` until `transformer_forward_block_chat` completes.
+### Active Codebase Notices (`v1.0.0` — 31 December 2026)
+- **Next Active Milestone:** Sprint 2 ([`sprint_2.md`](./sprint_2.md)) — corpus purification, scaling to `50M–150M+` clean tokens, and C++ codec safety hardening (`CORP-01..06`).
 - **`ui/frontend/package.json`:** Contains three extraneous `"license"` entries inside `scripts`, `dependencies`, and `devDependencies` (tracked under Sprint 5 `UI-01`).
 
 ---
 
 <div align="center">
   <b>Project Axiom — Built from scratch. Engineered for the future.</b><br/>
-  <i>Updated 29th December 2026 • Copyright &copy; 2026 Omid Teimory. All rights reserved.</i>
+  <i>Release v1.0.0 • Updated 31st December 2026 • Copyright &copy; 2026 Omid Teimory. All rights reserved.</i>
 </div>

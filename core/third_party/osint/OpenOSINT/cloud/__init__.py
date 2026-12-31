@@ -1,1 +1,0 @@
-# OpenOSINT Cloud gateway package
