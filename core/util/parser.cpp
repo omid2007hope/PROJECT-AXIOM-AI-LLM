@@ -735,10 +735,10 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			                                     preserve_vocabulary);
 			if (input.byte_pair_enabled && (developer_mode || words_added > 0))
 			{
-				std::cout << "  [+] AxiomTokenizer (ICU NFKC, min count >= "
+				std::cout << "  [+] AxiomTokenizer (Byte-Level BPE + ICU NFKC, min count >= "
 				          << std::max<uint32_t>(1U, min_frequency)
 				          << "): " << input.main_dictionary.size() << " active tokens (+"
-				          << words_added << " words, 256 base bytes, 0 <UNK>)\n";
+				          << words_added << " BPE merges, 256 base bytes, 0 <UNK>)\n";
 			}
 		}
 	}

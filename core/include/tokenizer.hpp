@@ -37,7 +37,7 @@ public:
 	    "abcdefghijklmnopqrstuvwxyz"
 	    "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
-	static constexpr size_t max_word_bytes = 21;
+	static constexpr size_t max_word_bytes = 32;
 	static constexpr uint32_t base_byte_count = 256U;
 
 	// ICU4C NFKC normalization (decomposes ligatures & compatibility forms safely in chunks)
@@ -51,18 +51,18 @@ public:
 	// Resolves all 256 raw byte token IDs from input.main_dictionary within [TEXT_START_ID, TEXT_MAX_ID]
 	static bool resolve_byte_tokens(const Input& input, std::array<uint32_t, 256>& byte_tokens);
 
-	// Counts ICU-filtered canonical English corpus words (NFKC, casing, vowel, 2-letter, no 3x repeat, no 't stem)
+	// Pre-tokenizes corpus text (NFKC-normalized) into case-preserving, leading-space-folding BPE pieces
 	static void count_corpus_words(std::string_view text,
 	                               std::unordered_map<std::string, uint64_t>& word_counts);
 
-	// Populates base bytes [776..1031] + qualifying corpus words [1032..<=TEXT_MAX_ID] honoring frequency & budget
+	// Trains byte-level BPE merges on top of base bytes [776..1031] honoring min_frequency, budget & freeze
 	static size_t build_vocabulary(Input& input,
 	                               const std::unordered_map<std::string, uint64_t>& word_counts,
 	                               uint32_t min_frequency,
 	                               size_t max_vocabulary,
 	                               bool preserve_vocabulary);
 
-	// Lossless zero-<UNK> UTF-8 encoder: chat control markers + exact lowercase whole words + byte fallback
+	// Lossless zero-<UNK> UTF-8 encoder: chat control markers [4..7] + ranked byte-level BPE merges
 	static std::vector<uint32_t> encode_text(const Input& input, std::string_view text);
 	static void encode_text_stream(const Input& input,
 	                               const std::array<uint32_t, 256>& byte_tokens,

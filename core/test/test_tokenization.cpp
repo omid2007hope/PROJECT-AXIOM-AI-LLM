@@ -543,6 +543,62 @@ bool test_tokenization()
 		    s_fail);
 	}
 
+	// ── Case-Preserving Byte-Level BPE: Capitalized Words, Acronyms, Space-Folding & C++ Ops ─
+	std::cout << "\n[+] Case-Preserving Byte-Level BPE (Capitalization, RAII, C++, Space-Folding)\n";
+	{
+		Input bpe_case_input;
+		Parser bpe_case_parser(true, test_embedded_path(), {freq_test_dir});
+		std::string cpp_corpus;
+		for (int i = 0; i < 6; ++i)
+		{
+			cpp_corpus +=
+			    "What is RAII in C++? RAII binds File and Base lifetime via std::unique_ptr->get().\n"
+			    "Does With Final work in C++ templates? Yes, std::vector<int> works cleanly.\n";
+		}
+		bpe_case_parser.train_byte_tokenizer(bpe_case_input, {cpp_corpus}, 3);
+
+		test_check(!bpe_case_input.byte_pair_merges.empty(),
+		           "True Byte-Level BPE populates ranked byte_pair_merges table",
+		           s_pass,
+		           s_fail);
+		test_check(bpe_case_input.main_dictionary.contains("What") &&
+		               bpe_case_input.main_dictionary.contains("RAII") &&
+		               bpe_case_input.main_dictionary.contains("File") &&
+		               bpe_case_input.main_dictionary.contains("Base") &&
+		               bpe_case_input.main_dictionary.contains("Does") &&
+		               bpe_case_input.main_dictionary.contains("With") &&
+		               bpe_case_input.main_dictionary.contains("Final"),
+		           "Capitalized words and acronyms (What, RAII, File, Base, Does, With, Final) stay whole tokens",
+		           s_pass,
+		           s_fail);
+		test_check(bpe_case_input.main_dictionary.contains(" RAII") &&
+		               bpe_case_input.main_dictionary.contains(" File") &&
+		               bpe_case_input.main_dictionary.contains("++") &&
+		               bpe_case_input.main_dictionary.contains("::") &&
+		               bpe_case_input.main_dictionary.contains("->"),
+		           "Leading spaces fold into words (' RAII', ' File') and C++ operators ('++', '::', '->') merge cleanly",
+		           s_pass,
+		           s_fail);
+
+		const std::string raii_prompt = "What is RAII in C++? File and Base use std::unique_ptr->get().";
+		const std::vector<uint32_t> raii_tokens =
+		    bpe_case_parser.tokenize_for_inference(bpe_case_input, raii_prompt);
+		const uint32_t space_raii_id = bpe_case_input.main_dictionary.at(" RAII");
+		test_check(std::find(raii_tokens.begin(), raii_tokens.end(), space_raii_id) !=
+		               raii_tokens.end(),
+		           "Prompt hits learned ' RAII' token directly instead of shattering into R-A-I-I bytes",
+		           s_pass,
+		           s_fail);
+		test_check(raii_tokens.size() < 25U,
+		           "Space-folding BPE compresses 62-byte C++ prompt into < 25 tokens",
+		           s_pass,
+		           s_fail);
+		test_check(bpe_case_parser.decode_byte_tokens(bpe_case_input, raii_tokens) == raii_prompt,
+		           "Case-preserving BPE prompt roundtrips byte-for-byte with 0 <UNK>",
+		           s_pass,
+		           s_fail);
+	}
+
 	// Clean up frequency test folder
 	std::filesystem::remove(freq_sample_file, ec);
 	std::filesystem::remove(freq_test_dir, ec);

@@ -1532,6 +1532,7 @@ bool execute_training_loop(AI& ai,
 	std::optional<double> first_loss;
 	double rolling_loss = 0.0;
 	bool has_rolling_loss = false;
+	size_t rolling_windows = 0;
 	double last_validation_loss = 0.0;
 	bool has_last_validation = false;
 	TrainingTelemetry last_telemetry {};
@@ -1590,6 +1591,7 @@ bool execute_training_loop(AI& ai,
 		first_loss.reset();
 		has_rolling_loss = false;
 		rolling_loss = 0.0;
+		rolling_windows = 0;
 		last_validation_loss = 0.0;
 		has_last_validation = false;
 		last_telemetry = {};
@@ -1733,15 +1735,20 @@ bool execute_training_loop(AI& ai,
 						first_loss = current_loss;
 					}
 
-					if (!has_rolling_loss)
+					if (!has_rolling_loss || (rolling_windows == 1 && telemetry.steps >= 16))
 					{
 						rolling_loss = current_loss;
 						has_rolling_loss = true;
 					}
 					else
 					{
-						rolling_loss = 0.95 * rolling_loss + 0.05 * current_loss;
+						const double step_weight =
+						    1.0 - std::exp(-static_cast<double>(std::max<size_t>(1, telemetry.steps)) /
+						                   500.0);
+						const double ema_alpha = std::clamp(step_weight, 0.05, 0.85);
+						rolling_loss = (1.0 - ema_alpha) * rolling_loss + ema_alpha * current_loss;
 					}
+					++rolling_windows;
 
 					const size_t validation_interval = std::max<size_t>(report_interval * 5U, 100U);
 					const bool run_validation = !portion.validation_token_ids.empty() &&

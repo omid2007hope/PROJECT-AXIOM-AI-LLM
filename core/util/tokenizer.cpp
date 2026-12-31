@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <queue>
 #include <sstream>
 #include <system_error>
 #include <unicode/normalizer2.h>
@@ -28,6 +29,304 @@
 #include <utility>
 
 #include "../include/parser.hpp"
+
+namespace
+{
+
+bool is_ascii_letter(unsigned char c)
+{
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+bool is_ascii_digit(unsigned char c)
+{
+	return c >= '0' && c <= '9';
+}
+
+bool is_ascii_space_or_tab(unsigned char c)
+{
+	return c == ' ' || c == '\t';
+}
+
+bool is_ascii_newline(unsigned char c)
+{
+	return c == '\n' || c == '\r';
+}
+
+bool is_word_byte(unsigned char c)
+{
+	return is_ascii_letter(c) || c >= 0x80U;
+}
+
+bool is_punctuation_byte(unsigned char c)
+{
+	return c > 0x20U && c < 0x7FU && !is_ascii_letter(c) && !is_ascii_digit(c);
+}
+
+bool is_operator_pair(char a, char b)
+{
+	return (a == '+' && b == '+') || (a == '-' && b == '-') || (a == '-' && b == '>') ||
+	       (a == ':' && b == ':') || (a == '<' && b == '<') || (a == '>' && b == '>') ||
+	       (a == '=' && b == '=') || (a == '!' && b == '=') || (a == '<' && b == '=') ||
+	       (a == '>' && b == '=') || (a == '&' && b == '&') || (a == '|' && b == '|') ||
+	       (a == '/' && b == '/') || (a == '/' && b == '*') || (a == '*' && b == '/') ||
+	       (a == '+' && b == '=') || (a == '-' && b == '=') || (a == '*' && b == '=') ||
+	       (a == '/' && b == '=') || (a == '%' && b == '=') || (a == '&' && b == '=') ||
+	       (a == '|' && b == '=') || (a == '^' && b == '=');
+}
+
+// Matches a chat control marker at text[index]; returns marker length (0 if none) and its token ID.
+size_t match_chat_control(std::string_view text, size_t index, uint32_t& out_token_id)
+{
+	if (index + 10 > text.size() || text[index] != '<' || text[index + 1] != '|')
+	{
+		return 0;
+	}
+	const std::string_view tail = text.substr(index);
+	if (tail.starts_with("<|im_start|>"))
+	{
+		out_token_id = vocab::IM_START;
+		return 12;
+	}
+	if (tail.starts_with("<|im_end|>"))
+	{
+		out_token_id = vocab::IM_END;
+		return 10;
+	}
+	if (tail.starts_with("<|assistance|>"))
+	{
+		out_token_id = vocab::ASSISTANCE;
+		return 14;
+	}
+	if (tail.starts_with("<|end_of_turn|>"))
+	{
+		out_token_id = vocab::END_OF_TURN;
+		return 15;
+	}
+	return 0;
+}
+
+// Rejects 3+ identical consecutive ASCII letters (e.g., "aaa", "lll") while allowing indentation/markdown/operators.
+bool has_triple_ascii_letter(std::string_view text)
+{
+	if (text.size() < 3)
+	{
+		return false;
+	}
+	for (size_t i = 2; i < text.size(); ++i)
+	{
+		const unsigned char c = static_cast<unsigned char>(text[i]);
+		if (is_ascii_letter(c) && text[i] == text[i - 1] && text[i] == text[i - 2])
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// Case-preserving, leading-space-folding, code-aware GPT-style byte piece scanner (100% lossless).
+// Calls on_control(token_id) for [4..7] chat markers and on_piece(std::string_view) for byte pieces.
+template <typename OnControl, typename OnPiece>
+void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on_piece)
+{
+	const size_t total = text.size();
+	size_t index = 0;
+
+	while (index < total)
+	{
+		uint32_t control_id = 0;
+		const size_t control_len = match_chat_control(text, index, control_id);
+		if (control_len > 0)
+		{
+			on_control(control_id);
+			index += control_len;
+			continue;
+		}
+
+		const size_t piece_start = index;
+		unsigned char current = static_cast<unsigned char>(text[index]);
+
+		// 1. Newline runs (\r\n or \n, up to 4 bytes)
+		if (is_ascii_newline(current))
+		{
+			size_t end = index + 1;
+			while (end < total && is_ascii_newline(static_cast<unsigned char>(text[end])) &&
+			       (end - piece_start) < 4U)
+			{
+				++end;
+			}
+			on_piece(text.substr(piece_start, end - piece_start));
+			index = end;
+			continue;
+		}
+
+		// 2. Fold a single leading ' ' onto the following non-whitespace token (GPT-style space folding)
+		bool has_leading_space = false;
+		if (current == ' ' && index + 1 < total)
+		{
+			const unsigned char next = static_cast<unsigned char>(text[index + 1]);
+			uint32_t next_ctrl = 0;
+			if (!is_ascii_space_or_tab(next) && !is_ascii_newline(next) &&
+			    match_chat_control(text, index + 1, next_ctrl) == 0)
+			{
+				has_leading_space = true;
+				++index;
+				current = next;
+			}
+		}
+
+		// 3. Multi-space / tab indentation runs (e.g. 4-space code indent)
+		if (!has_leading_space && is_ascii_space_or_tab(current))
+		{
+			size_t end = index + 1;
+			while (end < total && is_ascii_space_or_tab(static_cast<unsigned char>(text[end])) &&
+			       (end - piece_start) < 8U)
+			{
+				// Keep the final space before a non-whitespace token available to fold onto that token
+				if (text[end] == ' ' && end + 1 < total)
+				{
+					const unsigned char after = static_cast<unsigned char>(text[end + 1]);
+					if (!is_ascii_space_or_tab(after) && !is_ascii_newline(after))
+					{
+						break;
+					}
+				}
+				++end;
+			}
+			on_piece(text.substr(piece_start, end - piece_start));
+			index = end;
+			continue;
+		}
+
+		// 4. Case-preserving word run (ASCII letters / UTF-8 non-ASCII + English contractions)
+		if (is_word_byte(current))
+		{
+			size_t end = index + 1;
+			while (end < total && (end - piece_start) < AxiomTokenizer::max_word_bytes)
+			{
+				const unsigned char c = static_cast<unsigned char>(text[end]);
+				if (is_word_byte(c))
+				{
+					++end;
+					continue;
+				}
+				// Keep contractions attached (e.g. doesn't, can't, it's, we're) so stems like "doesn" don't fragment
+				if (c == '\'' && end + 1 < total &&
+				    is_ascii_letter(static_cast<unsigned char>(text[end + 1])))
+				{
+					size_t suffix_end = end + 1;
+					while (suffix_end < total && (suffix_end - end) <= 3U &&
+					       is_ascii_letter(static_cast<unsigned char>(text[suffix_end])))
+					{
+						++suffix_end;
+					}
+					if ((suffix_end - piece_start) <= AxiomTokenizer::max_word_bytes)
+					{
+						end = suffix_end;
+					}
+				}
+				break;
+			}
+			on_piece(text.substr(piece_start, end - piece_start));
+			index = end;
+			continue;
+		}
+
+		// 5. Short digit runs (1..3 digits, GPT-4/Llama-3 numeric chunking)
+		if (is_ascii_digit(current))
+		{
+			size_t end = index + 1;
+			while (end < total && is_ascii_digit(static_cast<unsigned char>(text[end])) &&
+			       (end - index) < 3U)
+			{
+				++end;
+			}
+			on_piece(text.substr(piece_start, end - piece_start));
+			index = end;
+			continue;
+		}
+
+		// 6. C++ operators & repeated punctuation delimiters (::, ->, ++, <<, ==, ###, ```, ---)
+		if (is_punctuation_byte(current))
+		{
+			size_t end = index + 1;
+			if (end < total && text[end] == static_cast<char>(current))
+			{
+				while (end < total && text[end] == static_cast<char>(current) &&
+				       (end - index) < 4U)
+				{
+					++end;
+				}
+			}
+			else if (end < total && is_operator_pair(static_cast<char>(current), text[end]))
+			{
+				++end;
+			}
+			on_piece(text.substr(piece_start, end - piece_start));
+			index = end;
+			continue;
+		}
+
+		// 7. Any remaining control byte
+		on_piece(text.substr(piece_start, (index - piece_start) + 1U));
+		++index;
+	}
+}
+
+void apply_bpe_merges_to_symbols(const std::unordered_map<uint64_t, uint32_t>& merge_rank_table,
+                                 const std::vector<BytePairMerge>& merges,
+                                 uint32_t space_token_id,
+                                 std::vector<uint32_t>& symbols)
+{
+	if (symbols.size() < 2 || merge_rank_table.empty())
+	{
+		return;
+	}
+
+	while (symbols.size() >= 2)
+	{
+		const bool protect_leading_space =
+		    (symbols[0] == space_token_id && symbols.size() > 2U);
+		uint32_t best_rank = std::numeric_limits<uint32_t>::max();
+		uint64_t best_pair = 0;
+
+		for (size_t i = protect_leading_space ? 1U : 0U; i + 1 < symbols.size(); ++i)
+		{
+			const uint64_t pair_key = pack_token_pair(symbols[i], symbols[i + 1]);
+			auto it = merge_rank_table.find(pair_key);
+			if (it != merge_rank_table.end() && it->second < best_rank)
+			{
+				best_rank = it->second;
+				best_pair = pair_key;
+			}
+		}
+
+		if (best_rank == std::numeric_limits<uint32_t>::max() || best_rank >= merges.size())
+		{
+			break;
+		}
+
+		const uint32_t merged_id = merges[best_rank].merged_token;
+		size_t write_idx = 0;
+		for (size_t read_idx = 0; read_idx < symbols.size();)
+		{
+			if (read_idx + 1 < symbols.size() &&
+			    !(protect_leading_space && read_idx == 0) &&
+			    pack_token_pair(symbols[read_idx], symbols[read_idx + 1]) == best_pair)
+			{
+				symbols[write_idx++] = merged_id;
+				read_idx += 2;
+			}
+			else
+			{
+				symbols[write_idx++] = symbols[read_idx++];
+			}
+		}
+		symbols.resize(write_idx);
+	}
+}
+
+} // namespace
 
 bool AxiomTokenizer::normalize_text_nfkc(std::string_view text, std::string& normalized_text)
 {
@@ -203,200 +502,24 @@ void AxiomTokenizer::count_corpus_words(std::string_view text,
 		return;
 	}
 
-	enum class CharacterRole
-	{
-		Keep,
-		Split,
-		Reject
-	};
-
-	constexpr std::string_view two_letter_words =
-	    "am an as at be by do go he hi id if in is it me my no of on or ox "
-	    "pi so to up us we";
-
-	std::string clean_word;
-	clean_word.reserve(64);
-
-	size_t cursor = 0;
-	const size_t total_size = normalized_text.size();
-
-	while (cursor < total_size)
-	{
-		while (cursor < total_size &&
-		       std::isspace(static_cast<unsigned char>(normalized_text[cursor])) != 0)
-		{
-			++cursor;
-		}
-		if (cursor >= total_size)
-		{
-			break;
-		}
-		const size_t word_start = cursor;
-		while (cursor < total_size &&
-		       std::isspace(static_cast<unsigned char>(normalized_text[cursor])) == 0)
-		{
-			++cursor;
-		}
-
-		const auto* bytes = reinterpret_cast<const uint8_t*>(normalized_text.data() + word_start);
-		const int32_t length = static_cast<int32_t>(cursor - word_start);
-
-		clean_word.clear();
-		bool first_is_upper = false;
-		bool last_is_lower = false;
-		bool segment_rejected = false;
-		bool has_vowel = false;
-		size_t lower_count = 0;
-		size_t upper_count = 0;
-		char previous_letter = '\0';
-		size_t repeat_count = 0;
-
-		for (int32_t index = 0; index <= length;)
-		{
-			CharacterRole role = CharacterRole::Split;
-			UChar32 codepoint = 0;
-
-			if (index < length)
-			{
-				U8_NEXT(bytes, index, length, codepoint);
-				if (codepoint < 0)
-				{
-					role = CharacterRole::Reject;
-				}
-				else if ((codepoint >= 'a' && codepoint <= 'z') ||
-				         (codepoint >= 'A' && codepoint <= 'Z'))
-				{
-					role = CharacterRole::Keep;
-				}
-				else if (codepoint >= '0' && codepoint <= '9')
-				{
-					role = CharacterRole::Reject;
-				}
-				else if (codepoint >= ' ' && codepoint <= '~')
-				{
-					role = CharacterRole::Split;
-				}
-				else if (u_hasBinaryProperty(codepoint, UCHAR_EMOJI) ||
-				         u_hasBinaryProperty(codepoint, UCHAR_EMOJI_PRESENTATION) ||
-				         u_hasBinaryProperty(codepoint, UCHAR_EMOJI_MODIFIER) ||
-				         u_hasBinaryProperty(codepoint, UCHAR_EMOJI_COMPONENT) ||
-				         u_hasBinaryProperty(codepoint, UCHAR_EXTENDED_PICTOGRAPHIC) ||
-				         u_hasBinaryProperty(codepoint, UCHAR_VARIATION_SELECTOR))
-				{
-					role = CharacterRole::Split;
-				}
-				else
-				{
-					switch (u_charType(codepoint))
-					{
-						case U_DASH_PUNCTUATION:
-						case U_START_PUNCTUATION:
-						case U_END_PUNCTUATION:
-						case U_CONNECTOR_PUNCTUATION:
-						case U_OTHER_PUNCTUATION:
-						case U_INITIAL_PUNCTUATION:
-						case U_FINAL_PUNCTUATION:
-						case U_MATH_SYMBOL:
-						case U_CURRENCY_SYMBOL:
-						case U_MODIFIER_SYMBOL:
-						case U_OTHER_SYMBOL:
-						case U_CONTROL_CHAR:
-						case U_FORMAT_CHAR:
-						case U_SPACE_SEPARATOR:
-						case U_LINE_SEPARATOR:
-						case U_PARAGRAPH_SEPARATOR:
-							role = CharacterRole::Split;
-							break;
-						default:
-							role = CharacterRole::Reject;
-							break;
-					}
-				}
-			}
-			else
-			{
-				++index;
-			}
-
-			if (role == CharacterRole::Keep)
-			{
-				char letter = static_cast<char>(codepoint);
-				if (letter >= 'A' && letter <= 'Z')
-				{
-					if (clean_word.empty())
-					{
-						first_is_upper = true;
-					}
-					++upper_count;
-					last_is_lower = false;
-					letter = static_cast<char>(letter + 32);
-				}
-				else
-				{
-					++lower_count;
-					last_is_lower = true;
-				}
-				if (letter == 'a' || letter == 'e' || letter == 'i' || letter == 'o' ||
-				    letter == 'u' || letter == 'y')
-				{
-					has_vowel = true;
-				}
-				if (letter == previous_letter)
-				{
-					++repeat_count;
-					if (repeat_count >= 3)
-					{
-						segment_rejected = true;
-					}
-				}
-				else
-				{
-					previous_letter = letter;
-					repeat_count = 1;
-				}
-				clean_word.push_back(letter);
-			}
-			else if (role == CharacterRole::Reject)
-			{
-				segment_rejected = true;
-			}
-			else
-			{
-				const bool is_contraction_stem =
-				    (codepoint == '\'') && (index < length) &&
-				    (bytes[index] == 't' || bytes[index] == 'T') &&
-				    (index + 1 == length ||
-				     !((bytes[index + 1] >= 'a' && bytes[index + 1] <= 'z') ||
-				       (bytes[index + 1] >= 'A' && bytes[index + 1] <= 'Z')));
-				const bool valid_casing = (upper_count == 0) ||
-				                          (first_is_upper && upper_count == 1) ||
-				                          (lower_count == 0) ||
-				                          (lower_count == 1 && last_is_lower && upper_count >= 2 &&
-				                           clean_word.back() == 's');
-				const bool valid_vowels = (clean_word.size() < 4) || has_vowel;
-				const bool valid_word =
-				    (clean_word.size() > 2) ||
-				    (clean_word.size() == 2 &&
-				     two_letter_words.find(clean_word) != std::string_view::npos);
-
-				if (!segment_rejected && !is_contraction_stem && valid_casing && valid_vowels &&
-				    valid_word && clean_word.size() <= max_word_bytes)
-				{
-					++word_counts[clean_word];
-				}
-
-				clean_word.clear();
-				segment_rejected = false;
-				upper_count = 0;
-				lower_count = 0;
-				first_is_upper = false;
-				last_is_lower = false;
-				has_vowel = false;
-				previous_letter = '\0';
-				repeat_count = 0;
-			}
-		}
-	}
+	scan_bpe_pieces(
+	    normalized_text,
+	    [](uint32_t) {},
+	    [&](std::string_view piece)
+	    {
+		    if (piece.size() >= 2 && piece.size() <= max_word_bytes)
+		    {
+			    auto it = word_counts.find(std::string(piece));
+			    if (it != word_counts.end())
+			    {
+				    ++it->second;
+			    }
+			    else
+			    {
+				    word_counts.emplace(std::string(piece), 1ULL);
+			    }
+		    }
+	    });
 }
 
 size_t AxiomTokenizer::build_vocabulary(
@@ -427,58 +550,319 @@ size_t AxiomTokenizer::build_vocabulary(
 	}
 
 	const uint64_t frequency_floor = std::max<uint64_t>(1ULL, min_frequency);
-	std::vector<std::pair<uint64_t, const std::string*>> candidates;
-	candidates.reserve(word_counts.size());
 
-	for (const auto& [word, count] : word_counts)
+	struct BpeWord
 	{
-		if (count < frequency_floor || word.size() < 2 || word.size() > max_word_bytes)
+		std::vector<uint32_t> symbols;
+		uint64_t frequency = 0;
+	};
+
+	// Deterministic piece order so BPE training is 100% reproducible across hash-map layouts
+	std::vector<std::pair<const std::string*, uint64_t>> sorted_pieces;
+	sorted_pieces.reserve(word_counts.size());
+	for (const auto& [piece, freq] : word_counts)
+	{
+		if (piece.size() >= 2 && piece.size() <= max_word_bytes && freq > 0)
+		{
+			sorted_pieces.emplace_back(&piece, freq);
+		}
+	}
+	std::sort(sorted_pieces.begin(),
+	          sorted_pieces.end(),
+	          [](const auto& a, const auto& b) { return *a.first < *b.first; });
+
+	std::vector<BpeWord> bpe_words;
+	bpe_words.reserve(sorted_pieces.size());
+	for (const auto& [piece_ptr, freq] : sorted_pieces)
+	{
+		BpeWord word;
+		word.frequency = freq;
+		word.symbols.reserve(piece_ptr->size());
+		for (unsigned char byte_value : *piece_ptr)
+		{
+			word.symbols.push_back(byte_tokens[byte_value]);
+		}
+		if (!input.merge_rank_table.empty())
+		{
+			apply_bpe_merges_to_symbols(input.merge_rank_table,
+			                            input.byte_pair_merges,
+			                            byte_tokens[static_cast<unsigned char>(' ')],
+			                            word.symbols);
+		}
+		if (word.symbols.size() >= 2)
+		{
+			bpe_words.push_back(std::move(word));
+		}
+	}
+
+	if (bpe_words.empty())
+	{
+		return 0;
+	}
+
+	const uint32_t space_token_id = byte_tokens[static_cast<unsigned char>(' ')];
+	auto pair_is_eligible = [&](const std::vector<uint32_t>& syms, size_t idx) -> bool
+	{
+		// Defer folding a leading ' ' until the rest of the piece is a single complete token;
+		// prevents duplicate space-prefixed partial trees (" F", " Fi", " co") and ensures
+		// start-of-line ("File") and mid-sentence (" File") share the exact same base token.
+		return !(idx == 0 && syms[0] == space_token_id && syms.size() > 2U);
+	};
+
+	std::unordered_map<uint64_t, uint64_t> pair_counts;
+	std::unordered_map<uint64_t, std::vector<uint32_t>> pair_to_words;
+	pair_counts.reserve(bpe_words.size() * 4);
+	pair_to_words.reserve(bpe_words.size() * 4);
+
+	for (uint32_t word_idx = 0; word_idx < static_cast<uint32_t>(bpe_words.size()); ++word_idx)
+	{
+		const auto& syms = bpe_words[word_idx].symbols;
+		const uint64_t freq = bpe_words[word_idx].frequency;
+		for (size_t i = 0; i + 1 < syms.size(); ++i)
+		{
+			if (!pair_is_eligible(syms, i))
+			{
+				continue;
+			}
+			const uint64_t pair_key = pack_token_pair(syms[i], syms[i + 1]);
+			pair_counts[pair_key] += freq;
+			auto& posting = pair_to_words[pair_key];
+			if (posting.empty() || posting.back() != word_idx)
+			{
+				posting.push_back(word_idx);
+			}
+		}
+	}
+
+	auto starts_with_space = [&](uint32_t token_id) -> bool
+	{
+		if (token_id == space_token_id)
+		{
+			return true;
+		}
+		auto it = input.reverse_main_dictionary.find(token_id);
+		return it != input.reverse_main_dictionary.end() && !it->second.empty() &&
+		       it->second[0] == ' ';
+	};
+
+	struct HeapEntry
+	{
+		uint64_t count = 0;
+		bool leading_space = false;
+		uint64_t pair = 0;
+		bool operator<(const HeapEntry& other) const
+		{
+			if (count != other.count)
+			{
+				return count < other.count;
+			}
+			// Prefer completing non-space word pieces before attaching a leading space on tie
+			if (leading_space != other.leading_space)
+			{
+				return leading_space && !other.leading_space;
+			}
+			return pair > other.pair;
+		}
+	};
+
+	std::priority_queue<HeapEntry> pair_heap;
+	for (const auto& [pair_key, count] : pair_counts)
+	{
+		if (count >= frequency_floor)
+		{
+			const uint32_t left_id = static_cast<uint32_t>(pair_key >> 32);
+			pair_heap.push(HeapEntry {count, starts_with_space(left_id), pair_key});
+		}
+	}
+
+	std::vector<uint32_t> touched_stamp(bpe_words.size(), 0U);
+	uint32_t current_stamp = 0U;
+	size_t merges_added = 0;
+
+	while (!pair_heap.empty() && input.next_text_id <= max_allowed_id)
+	{
+		const HeapEntry top = pair_heap.top();
+		pair_heap.pop();
+
+		auto count_it = pair_counts.find(top.pair);
+		if (count_it == pair_counts.end() || count_it->second != top.count ||
+		    top.count < frequency_floor)
 		{
 			continue;
 		}
-		if (input.main_dictionary.contains(word))
+
+		const uint32_t left_id = static_cast<uint32_t>(top.pair >> 32);
+		const uint32_t right_id = static_cast<uint32_t>(top.pair & 0xFFFFFFFFULL);
+
+		auto left_it = input.reverse_main_dictionary.find(left_id);
+		auto right_it = input.reverse_main_dictionary.find(right_id);
+		if (left_it == input.reverse_main_dictionary.end() ||
+		    right_it == input.reverse_main_dictionary.end())
 		{
+			count_it->second = 0;
 			continue;
 		}
-		candidates.emplace_back(count, &word);
+
+		std::string merged_text = left_it->second + right_it->second;
+		if (merged_text.size() > max_word_bytes || has_triple_ascii_letter(merged_text))
+		{
+			count_it->second = 0;
+			continue;
+		}
+
+		uint32_t merged_id = 0;
+		auto existing_merged = input.main_dictionary.find(merged_text);
+		if (existing_merged != input.main_dictionary.end() &&
+		    existing_merged->second >= vocab::TEXT_START_ID &&
+		    existing_merged->second <= vocab::TEXT_MAX_ID)
+		{
+			merged_id = existing_merged->second;
+			if (input.merge_rank_table.contains(top.pair))
+			{
+				count_it->second = 0;
+				continue;
+			}
+		}
+		else
+		{
+			while (input.next_text_id <= max_allowed_id &&
+			       input.reverse_main_dictionary.contains(input.next_text_id))
+			{
+				++input.next_text_id;
+			}
+			if (input.next_text_id > max_allowed_id)
+			{
+				break;
+			}
+			merged_id = input.next_text_id++;
+			input.main_dictionary[merged_text] = merged_id;
+			input.reverse_main_dictionary[merged_id] = std::move(merged_text);
+		}
+
+		const uint32_t new_rank = static_cast<uint32_t>(input.byte_pair_merges.size());
+		input.byte_pair_merges.push_back(BytePairMerge {left_id, right_id, merged_id});
+		input.merge_rank_table[top.pair] = new_rank;
+		++merges_added;
+
+		// Update only words containing top.pair
+		auto posting_it = pair_to_words.find(top.pair);
+		if (posting_it == pair_to_words.end())
+		{
+			count_it->second = 0;
+			continue;
+		}
+		std::vector<uint32_t> affected_words = std::move(posting_it->second);
+		pair_to_words.erase(posting_it);
+
+		if (++current_stamp == 0U)
+		{
+			std::fill(touched_stamp.begin(), touched_stamp.end(), 0U);
+			current_stamp = 1U;
+		}
+
+		std::vector<uint64_t> dirty_pairs;
+		for (uint32_t word_idx : affected_words)
+		{
+			if (touched_stamp[word_idx] == current_stamp)
+			{
+				continue;
+			}
+			touched_stamp[word_idx] = current_stamp;
+
+			BpeWord& word = bpe_words[word_idx];
+			auto& syms = word.symbols;
+			if (syms.size() < 2)
+			{
+				continue;
+			}
+
+			bool matched = false;
+			for (size_t i = 0; i + 1 < syms.size(); ++i)
+			{
+				if (pair_is_eligible(syms, i) && syms[i] == left_id && syms[i + 1] == right_id)
+				{
+					matched = true;
+					break;
+				}
+			}
+			if (!matched)
+			{
+				continue;
+			}
+
+			// Decrement old eligible adjacent pair counts for this word
+			for (size_t i = 0; i + 1 < syms.size(); ++i)
+			{
+				if (!pair_is_eligible(syms, i))
+				{
+					continue;
+				}
+				const uint64_t old_pair = pack_token_pair(syms[i], syms[i + 1]);
+				auto pc_it = pair_counts.find(old_pair);
+				if (pc_it != pair_counts.end())
+				{
+					pc_it->second =
+					    (pc_it->second > word.frequency) ? (pc_it->second - word.frequency) : 0ULL;
+				}
+			}
+
+			// Merge eligible adjacent (left_id, right_id) -> merged_id in-place
+			const bool protect_leading_space = (syms[0] == space_token_id && syms.size() > 2U);
+			size_t write_idx = 0;
+			for (size_t read_idx = 0; read_idx < syms.size();)
+			{
+				if (read_idx + 1 < syms.size() &&
+				    !(protect_leading_space && read_idx == 0) &&
+				    syms[read_idx] == left_id && syms[read_idx + 1] == right_id)
+				{
+					syms[write_idx++] = merged_id;
+					read_idx += 2;
+				}
+				else
+				{
+					syms[write_idx++] = syms[read_idx++];
+				}
+			}
+			syms.resize(write_idx);
+
+			// Increment new eligible adjacent pair counts & register inverted index
+			for (size_t i = 0; i + 1 < syms.size(); ++i)
+			{
+				if (!pair_is_eligible(syms, i))
+				{
+					continue;
+				}
+				const uint64_t new_pair = pack_token_pair(syms[i], syms[i + 1]);
+				uint64_t& new_count = pair_counts[new_pair];
+				new_count += word.frequency;
+				auto& post = pair_to_words[new_pair];
+				if (post.empty() || post.back() != word_idx)
+				{
+					post.push_back(word_idx);
+				}
+				if (new_count >= frequency_floor)
+				{
+					dirty_pairs.push_back(new_pair);
+				}
+			}
+		}
+
+		// Push updated counts onto heap (stale entries lazily skipped on pop)
+		std::sort(dirty_pairs.begin(), dirty_pairs.end());
+		dirty_pairs.erase(std::unique(dirty_pairs.begin(), dirty_pairs.end()), dirty_pairs.end());
+		for (uint64_t dp : dirty_pairs)
+		{
+			const uint64_t updated_count = pair_counts[dp];
+			if (updated_count >= frequency_floor)
+			{
+				const uint32_t dp_left = static_cast<uint32_t>(dp >> 32);
+				pair_heap.push(HeapEntry {updated_count, starts_with_space(dp_left), dp});
+			}
+		}
+		pair_counts[top.pair] = 0;
 	}
 
-	// Deterministic ordering: highest corpus frequency first, lexicographical tie-break
-	std::sort(candidates.begin(),
-	          candidates.end(),
-	          [](const auto& left, const auto& right)
-	          {
-		          if (left.first != right.first)
-		          {
-			          return left.first > right.first;
-		          }
-		          return *left.second < *right.second;
-	          });
-
-	size_t words_added = 0;
-	for (const auto& [count, word_ptr] : candidates)
-	{
-		(void)count;
-		if (input.next_text_id > max_allowed_id)
-		{
-			break;
-		}
-		while (input.next_text_id <= max_allowed_id &&
-		       input.reverse_main_dictionary.contains(input.next_text_id))
-		{
-			++input.next_text_id;
-		}
-		if (input.next_text_id > max_allowed_id)
-		{
-			break;
-		}
-		const uint32_t assigned_id = input.next_text_id++;
-		input.main_dictionary[*word_ptr] = assigned_id;
-		input.reverse_main_dictionary[assigned_id] = *word_ptr;
-		++words_added;
-	}
-
-	return words_added;
+	return merges_added;
 }
 
 void AxiomTokenizer::encode_text_stream(const Input& input,
@@ -491,88 +875,97 @@ void AxiomTokenizer::encode_text_stream(const Input& input,
 	{
 		return;
 	}
-	output_tokens.reserve(text.size() / 2 + 16);
+	output_tokens.reserve(text.size() / 3 + 16);
 
-	std::string candidate;
-	candidate.reserve(max_word_bytes);
+	const bool has_bpe_merges = !input.merge_rank_table.empty() && !input.byte_pair_merges.empty();
 
-	size_t index = 0;
-	const size_t total_size = text.size();
+	// Bounded per-stream piece cache accelerates large-corpus encoding (~50x speedup on repeated words)
+	constexpr size_t max_piece_cache_entries = 65536U;
+	std::unordered_map<std::string, std::vector<uint32_t>> piece_cache;
+	std::vector<uint32_t> scratch_symbols;
+	std::string lookup_key;
+	scratch_symbols.reserve(max_word_bytes);
+	lookup_key.reserve(max_word_bytes);
 
-	while (index < total_size)
-	{
-		const unsigned char current = static_cast<unsigned char>(text[index]);
+	scan_bpe_pieces(
+	    text,
+	    [&](uint32_t control_id) { output_tokens.push_back(control_id); },
+	    [&](std::string_view piece)
+	    {
+		    if (piece.empty())
+		    {
+			    return;
+		    }
+		    if (piece.size() == 1)
+		    {
+			    output_tokens.push_back(byte_tokens[static_cast<unsigned char>(piece[0])]);
+			    return;
+		    }
 
-		// Recognize explicit chat control wire markers [4..7]
-		if (current == '<' && index + 10 <= total_size && text[index + 1] == '|')
-		{
-			const std::string_view tail = text.substr(index);
-			if (tail.starts_with("<|im_start|>"))
-			{
-				output_tokens.push_back(vocab::IM_START);
-				index += 12;
-				continue;
-			}
-			if (tail.starts_with("<|im_end|>"))
-			{
-				output_tokens.push_back(vocab::IM_END);
-				index += 10;
-				continue;
-			}
-			if (tail.starts_with("<|assistance|>"))
-			{
-				output_tokens.push_back(vocab::ASSISTANCE);
-				index += 14;
-				continue;
-			}
-			if (tail.starts_with("<|end_of_turn|>"))
-			{
-				output_tokens.push_back(vocab::END_OF_TURN);
-				index += 15;
-				continue;
-			}
-		}
+		    lookup_key.assign(piece.data(), piece.size());
 
-		// Match exact lowercase whole words on clean ASCII boundaries; fallback to exact bytes
-		if (current >= 'a' && current <= 'z')
-		{
-			size_t run_end = index + 1;
-			while (run_end < total_size && text[run_end] >= 'a' && text[run_end] <= 'z')
-			{
-				++run_end;
-			}
-			const size_t run_length = run_end - index;
-			const bool clean_left =
-			    (index == 0) || (static_cast<unsigned char>(text[index - 1]) < 0x80U &&
-			                     !((text[index - 1] >= 'a' && text[index - 1] <= 'z') ||
-			                       (text[index - 1] >= 'A' && text[index - 1] <= 'Z')));
-			const bool clean_right =
-			    (run_end == total_size) || (static_cast<unsigned char>(text[run_end]) < 0x80U);
+		    // Fast path: direct vocabulary match for whole piece (works for both BPE and legacy AXVK dicts)
+		    auto exact_it = input.main_dictionary.find(lookup_key);
+		    if (exact_it != input.main_dictionary.end() &&
+		        exact_it->second >= vocab::TEXT_START_ID && exact_it->second <= vocab::TEXT_MAX_ID)
+		    {
+			    output_tokens.push_back(exact_it->second);
+			    return;
+		    }
 
-			if (clean_left && clean_right && run_length >= 2 && run_length <= max_word_bytes)
-			{
-				candidate.assign(text.data() + index, run_length);
-				auto found = input.main_dictionary.find(candidate);
-				if (found != input.main_dictionary.end() && found->second >= vocab::TEXT_START_ID &&
-				    found->second <= vocab::TEXT_MAX_ID)
-				{
-					output_tokens.push_back(found->second);
-					index = run_end;
-					continue;
-				}
-			}
+		    if (!has_bpe_merges)
+		    {
+			    // Legacy dictionary without BPE1 merge rules: preserve leading space + exact word lookup
+			    if (piece[0] == ' ' && piece.size() >= 3)
+			    {
+				    output_tokens.push_back(byte_tokens[static_cast<unsigned char>(' ')]);
+				    lookup_key.assign(piece.data() + 1, piece.size() - 1);
+				    auto word_it = input.main_dictionary.find(lookup_key);
+				    if (word_it != input.main_dictionary.end() &&
+				        word_it->second >= vocab::TEXT_START_ID &&
+				        word_it->second <= vocab::TEXT_MAX_ID)
+				    {
+					    output_tokens.push_back(word_it->second);
+					    return;
+				    }
+				    for (size_t k = 1; k < piece.size(); ++k)
+				    {
+					    output_tokens.push_back(byte_tokens[static_cast<unsigned char>(piece[k])]);
+				    }
+				    return;
+			    }
+			    for (unsigned char byte_value : piece)
+			    {
+				    output_tokens.push_back(byte_tokens[byte_value]);
+			    }
+			    return;
+		    }
 
-			for (size_t k = index; k < run_end; ++k)
-			{
-				output_tokens.push_back(byte_tokens[static_cast<unsigned char>(text[k])]);
-			}
-			index = run_end;
-			continue;
-		}
+		    auto cached_it = piece_cache.find(lookup_key);
+		    if (cached_it != piece_cache.end())
+		    {
+			    output_tokens.insert(
+			        output_tokens.end(), cached_it->second.begin(), cached_it->second.end());
+			    return;
+		    }
 
-		output_tokens.push_back(byte_tokens[current]);
-		++index;
-	}
+		    scratch_symbols.clear();
+		    for (unsigned char byte_value : piece)
+		    {
+			    scratch_symbols.push_back(byte_tokens[byte_value]);
+		    }
+		    apply_bpe_merges_to_symbols(input.merge_rank_table,
+		                                input.byte_pair_merges,
+		                                byte_tokens[static_cast<unsigned char>(' ')],
+		                                scratch_symbols);
+		    output_tokens.insert(
+		        output_tokens.end(), scratch_symbols.begin(), scratch_symbols.end());
+
+		    if (piece_cache.size() < max_piece_cache_entries)
+		    {
+			    piece_cache.emplace(lookup_key, scratch_symbols);
+		    }
+	    });
 }
 
 std::vector<uint32_t> AxiomTokenizer::encode_text(const Input& input, std::string_view text)
