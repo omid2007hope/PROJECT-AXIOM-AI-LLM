@@ -3464,6 +3464,7 @@ __global__ static void split_cached_attention_kernel(const __nv_bfloat16* __rest
 
 	const int group_id = threadIdx.x >> 3; // 0..15 (16 parallel tokens per block)
 	const int sub_lane = threadIdx.x & 7;  // 0..7  (8 threads x 8 BF16 = 64 head dims)
+	const unsigned int group_mask = 0xffU << (threadIdx.x & 24);
 
 	const uint4 q_packed =
 	    *reinterpret_cast<const uint4*>(query + head_offset + static_cast<size_t>(sub_lane) * 8U);
@@ -3501,10 +3502,10 @@ __global__ static void split_cached_attention_kernel(const __nv_bfloat16* __rest
 			dot = fmaf(q_vals[p * 2], kf.x, dot);
 			dot = fmaf(q_vals[p * 2 + 1], kf.y, dot);
 		}
-		// Reduce dot product across the 8 threads sharing this token
-		dot += __shfl_xor_sync(0xffffffff, dot, 4);
-		dot += __shfl_xor_sync(0xffffffff, dot, 2);
-		dot += __shfl_xor_sync(0xffffffff, dot, 1);
+		// Reduce dot product across the 8 threads sharing this token (sub-warp mask prevents sm_70+ deadlock)
+		dot += __shfl_xor_sync(group_mask, dot, 4);
+		dot += __shfl_xor_sync(group_mask, dot, 2);
+		dot += __shfl_xor_sync(group_mask, dot, 1);
 
 		const float score = dot * scale;
 		const float new_max = fmaxf(max_score, score);
