@@ -20,6 +20,7 @@
 #include <ios>
 #include <ostream>
 #include <string>
+#include <vector>
 
 #include "shared_params.h"
 
@@ -150,7 +151,7 @@ constexpr size_t mmap_chunk_bytes = 128ULL * 1024ULL * 1024ULL; // 128 MB for 16
 constexpr size_t cache_block_count = axiom::PAGED_TOTAL_BLOCKS;
 constexpr size_t cache_block_tokens = axiom::PAGED_BLOCK_SIZE;
 constexpr size_t max_output_tokens = 512;
-constexpr float default_repetition_penalty = 1.05f;
+constexpr float default_repetition_penalty = 1.09f;
 constexpr int default_top_k = 40;
 constexpr float default_top_p = 0.9f;
 constexpr size_t default_vocabulary_size = 32768;
@@ -308,6 +309,9 @@ struct SamplingConfig
 	float top_p = config::default_top_p;
 	uint64_t seed = 0;
 	float repetition_penalty = config::default_repetition_penalty;
+	std::vector<std::string> stop_sequences = {};
+	bool allow_media_tokens = false;
+	size_t repetition_window = 128;
 };
 
 struct AxiomModelConfig

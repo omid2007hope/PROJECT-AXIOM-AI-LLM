@@ -28,11 +28,16 @@ extern "C"
 
 	CUDA_API void free_gpu_weights(GpuWeights* gpu);
 
+	CUDA_API void free_optimizer_states(GpuWeights* gpu);
+
+	CUDA_API void free_embedding_optimizer(GpuEmbeddings* gpu_emb);
+
 	CUDA_API void free_gpu_activations(GpuActivations* gpu);
 
 	CUDA_API bool allocate_gpu_embeddings(GpuEmbeddings* gpu_emb,
 	                                      size_t vocab_size,
-	                                      size_t embedding_dim);
+	                                      size_t embedding_dim,
+	                                      bool allocate_optimizer_states = true);
 	CUDA_API bool randomize_embedding_table(GpuEmbeddings* embeddings, uint32_t seed);
 	CUDA_API void free_gpu_embeddings(GpuEmbeddings* gpu_emb);
 
@@ -97,7 +102,8 @@ extern "C"
 	    size_t hidden_dim,
 	    size_t feedforward_dimension,
 	    size_t transformer_layer_count = axiom::TRANSFORMER_LAYER_COUNT,
-	    uint32_t transformer_randomizer_seed = axiom::TRANSFORMER_RANDOMIZER_SEED);
+	    uint32_t transformer_randomizer_seed = axiom::TRANSFORMER_RANDOMIZER_SEED,
+	    bool allocate_optimizer_states = true);
 
 	CUDA_API bool allocate_expert_weights(GpuWeights* gpu,
 	                                      size_t hidden_dim,

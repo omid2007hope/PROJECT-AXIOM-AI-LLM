@@ -43,240 +43,7 @@ Isolate the forward and backward pass - feed then fake false emmbeding data - ch
 #define AXIOM_ISOLATION_PROFILE 0
 #endif
 
-// Mirror structs matching gpu_types.cuh field-for-field
-struct TestGpuPortion
-{
-	void* d_token_ids[2] = {nullptr, nullptr};
-	void* d_context_window[2] = {nullptr, nullptr};
-	void* d_target[2] = {nullptr, nullptr};
-	void* d_dx[2] = {nullptr, nullptr};
-
-	size_t context_ptr = sizeof(d_context_window) / sizeof(d_context_window[0]);
-	size_t target_ptr = sizeof(d_target) / sizeof(d_target[0]);
-
-	void* stream[2] = {nullptr, nullptr};
-
-	void* compute_done[2] = {nullptr, nullptr};
-	bool compute_done_recorded[2] = {false, false};
-
-	bool token_ids_active[2] = {false, false};
-
-	size_t token_count = 0;
-	size_t context_elements = 0;
-	size_t target_elements = 0;
-
-	void* d_hidden_state[2] = {nullptr, nullptr};
-	void* d_loss_scalar[2] = {nullptr, nullptr};
-	float* h_pinned_loss[2] = {nullptr, nullptr};
-	void* loss_ready_event[2] = {nullptr, nullptr};
-
-	size_t max_batch_tokens = 0;
-	bool is_allocated = false;
-};
-
-struct TestGpuEmbeddings
-{
-	void* d_table = nullptr;
-	void* d_table_master = nullptr;
-	size_t vocab_size = 0;
-	size_t embedding_dim = 0;
-	size_t active_vocab_size = 0;
-
-	void* d_m = nullptr;
-	void* d_v = nullptr;
-
-	void* final_scale = nullptr;
-	void* final_scale_master = nullptr;
-	void* final_moment_first = nullptr;
-	void* final_moment_second = nullptr;
-	void* final_scale_gradient = nullptr;
-	size_t final_scale_gradient_capacity = 0;
-
-	float temperature = 1.0f;
-};
-
-struct TestGpuWeights
-{
-	void* d_weights = nullptr;
-	void* d_bias = nullptr;
-
-	void* d_weights_master = nullptr;
-	void* d_bias_master = nullptr;
-
-	void* d_weights_m = nullptr;
-	void* d_weights_v = nullptr;
-	void* d_bias_m = nullptr;
-	void* d_bias_v = nullptr;
-
-	size_t weight_elements = 0;
-	size_t bias_elements = 0;
-	uint64_t step_count = 0;
-
-	void* d_query_weights = nullptr;
-	void* d_key_weights = nullptr;
-	void* d_value_weights = nullptr;
-	void* d_output_weights = nullptr;
-
-	void* d_gate_weights = nullptr;
-	void* d_up_weights = nullptr;
-	void* d_down_weights = nullptr;
-
-	void* d_query_master = nullptr;
-	void* d_key_master = nullptr;
-	void* d_value_master = nullptr;
-	void* d_output_master = nullptr;
-	void* d_gate_master = nullptr;
-	void* d_up_master = nullptr;
-	void* d_down_master = nullptr;
-
-	void* d_query_m = nullptr;
-	void* d_query_v = nullptr;
-	void* d_key_m = nullptr;
-	void* d_key_v = nullptr;
-	void* d_value_m = nullptr;
-	void* d_value_v = nullptr;
-	void* d_output_m = nullptr;
-	void* d_output_v = nullptr;
-	void* d_gate_m = nullptr;
-	void* d_gate_v = nullptr;
-	void* d_up_m = nullptr;
-	void* d_up_v = nullptr;
-	void* d_down_m = nullptr;
-	void* d_down_v = nullptr;
-
-	size_t transformer_dim = 0;
-	size_t transformer_ffn = 0;
-
-	void* attention_scale = nullptr;
-	void* attention_scale_master = nullptr;
-	void* attention_moment_first = nullptr;
-	void* attention_moment_second = nullptr;
-	void* feedforward_scale = nullptr;
-	void* feedforward_scale_master = nullptr;
-	void* feedforward_moment_first = nullptr;
-	void* feedforward_moment_second = nullptr;
-
-	void* query_gradient = nullptr;
-	void* key_gradient = nullptr;
-	void* value_gradient = nullptr;
-	void* output_gradient = nullptr;
-	void* gate_gradient = nullptr;
-	void* up_gradient = nullptr;
-	void* down_gradient = nullptr;
-	void* attention_scale_gradient = nullptr;
-	void* feedforward_scale_gradient = nullptr;
-	size_t query_gradient_capacity = 0;
-	size_t key_gradient_capacity = 0;
-	size_t value_gradient_capacity = 0;
-	size_t output_gradient_capacity = 0;
-	size_t gate_gradient_capacity = 0;
-	size_t up_gradient_capacity = 0;
-	size_t down_gradient_capacity = 0;
-	size_t attention_scale_gradient_capacity = 0;
-	size_t feedforward_scale_gradient_capacity = 0;
-
-	bool enable_moe = false;
-	size_t expert_count = 0;
-	void* d_router_weights = nullptr;
-	void* d_router_master = nullptr;
-	void* d_router_m = nullptr;
-	void* d_router_v = nullptr;
-
-	void* d_expert_gate = nullptr;
-	void* d_expert_up = nullptr;
-	void* d_expert_down = nullptr;
-
-	void* d_expert_gate_master = nullptr;
-	void* d_expert_up_master = nullptr;
-	void* d_expert_down_master = nullptr;
-
-	void* d_expert_gate_m = nullptr;
-	void* d_expert_gate_v = nullptr;
-	void* d_expert_up_m = nullptr;
-	void* d_expert_up_v = nullptr;
-	void* d_expert_down_m = nullptr;
-	void* d_expert_down_v = nullptr;
-
-	void* router_gradient = nullptr;
-	void* expert_gate_gradient = nullptr;
-	void* expert_up_gradient = nullptr;
-	void* expert_down_gradient = nullptr;
-	size_t router_gradient_capacity = 0;
-	size_t expert_gate_gradient_capacity = 0;
-	size_t expert_up_gradient_capacity = 0;
-	size_t expert_down_gradient_capacity = 0;
-};
-
-struct TestGpuActivations
-{
-	void* d_output = nullptr;
-	size_t output_elements = 0;
-
-	void* d_loss = nullptr;
-
-	void* d_inv_rms = nullptr;
-	size_t norm_scale_capacity = 0;
-	void* d_probs = nullptr;
-	size_t vocab_elements = 0;
-	void* d_pred_id = nullptr;
-	void* d_dz = nullptr;
-
-	void* h_pinned_loss = nullptr;
-	void* loss_event = nullptr;
-	bool loss_pending = false;
-
-	void* d_query = nullptr;
-	void* d_key = nullptr;
-	void* d_value = nullptr;
-	void* d_attention_output = nullptr;
-	void* d_intermediate_gate = nullptr;
-	void* d_intermediate_up = nullptr;
-	void* d_intermediate_swiglu = nullptr;
-	void* d_ffn_output = nullptr;
-	void* d_residual_mid = nullptr;
-	void* d_residual_out = nullptr;
-	void* d_normalized_attention = nullptr;
-	void* d_normalized_feedforward = nullptr;
-	void* d_attention_scale = nullptr;
-	void* d_feedforward_scale = nullptr;
-	size_t xform_seq_elements = 0;
-	size_t xform_ffn_elements = 0;
-
-	void* d_router_logits = nullptr;
-	void* d_expert_first = nullptr;
-	void* d_expert_second = nullptr;
-	void* d_weight_first = nullptr;
-	void* d_weight_second = nullptr;
-	void* d_expert_histogram = nullptr;
-	size_t expert_sequence_capacity = 0;
-	size_t expert_count_capacity = 0;
-
-	void* d_seq_logits = nullptr;
-	size_t logits_capacity = 0;
-	void* d_dh_bf16 = nullptr;
-	size_t dh_capacity = 0;
-	void* d_grad_table = nullptr;
-	size_t grad_table_capacity = 0;
-	void* d_bwd_scratch = nullptr;
-	size_t bwd_scratch_bytes = 0;
-	void* gradient_norm_squared = nullptr;
-	void* active_step_counter = nullptr;
-	void* active_learning_rate = nullptr;
-};
-
-// Compile-time ABI parity checks against gpu_types.cuh
-static_assert(sizeof(TestGpuPortion) == sizeof(GpuPortion), "TestGpuPortion size mismatch");
-static_assert(alignof(TestGpuPortion) == alignof(GpuPortion), "TestGpuPortion align mismatch");
-static_assert(sizeof(TestGpuEmbeddings) == sizeof(GpuEmbeddings),
-              "TestGpuEmbeddings size mismatch");
-static_assert(alignof(TestGpuEmbeddings) == alignof(GpuEmbeddings),
-              "TestGpuEmbeddings align mismatch");
-static_assert(sizeof(TestGpuWeights) == sizeof(GpuWeights), "TestGpuWeights size mismatch");
-static_assert(alignof(TestGpuWeights) == alignof(GpuWeights), "TestGpuWeights align mismatch");
-static_assert(sizeof(TestGpuActivations) == sizeof(GpuActivations),
-              "TestGpuActivations size mismatch");
-static_assert(alignof(TestGpuActivations) == alignof(GpuActivations),
-              "TestGpuActivations align mismatch");
+// Uses production GpuPortion, GpuEmbeddings, GpuWeights, GpuActivations from gpu_types.cuh directly.
 
 // Deterministic RAII tracker for all test CUDA allocations, streams, and events
 struct TestResourceRegistry
@@ -576,10 +343,10 @@ static void test_alloc_paired_fill(size_t count, float fill_val, void** out_bf16
 	test_registry().device_ptrs.push_back(*out_f32);
 }
 
-// Populated const test struct instances (created first so closed-loop pointers can alias them)
-static TestGpuEmbeddings make_test_gpu_embeddings()
+// Populated production GPU struct instances (created first so closed-loop pointers can alias them)
+static GpuEmbeddings make_test_gpu_embeddings()
 {
-	TestGpuEmbeddings e;
+	GpuEmbeddings e {};
 	size_t elems = test_vocab_size * test_embedding_dim;
 	float emb_bound = 1.0f / std::sqrt(static_cast<float>(test_embedding_dim));
 	test_alloc_paired_weights(
@@ -598,9 +365,9 @@ static TestGpuEmbeddings make_test_gpu_embeddings()
 	return e;
 }
 
-static TestGpuWeights make_test_gpu_weights()
+static GpuWeights make_test_gpu_weights()
 {
-	TestGpuWeights w;
+	GpuWeights w {};
 	size_t w_elems = test_input_dim * test_output_dim;
 	size_t b_elems = test_output_dim;
 	size_t qkv_elems = test_embedding_dim * test_embedding_dim;
@@ -665,9 +432,9 @@ static TestGpuWeights make_test_gpu_weights()
 	return w;
 }
 
-static TestGpuActivations make_test_gpu_activations()
+static GpuActivations make_test_gpu_activations()
 {
-	TestGpuActivations a;
+	GpuActivations a {};
 	size_t seq_elems = test_sequence_length * test_embedding_dim;
 	size_t ffn_elems = test_sequence_length * test_feedforward_network_dimension;
 
@@ -701,13 +468,13 @@ static TestGpuActivations make_test_gpu_activations()
 }
 
 void* const test_stream = test_create_stream();
-const TestGpuEmbeddings test_gpu_embeddings = make_test_gpu_embeddings();
-const TestGpuWeights test_gpu_weights = make_test_gpu_weights();
-const TestGpuActivations test_gpu_activations = make_test_gpu_activations();
+GpuEmbeddings test_gpu_embeddings = make_test_gpu_embeddings();
+GpuWeights test_gpu_weights = make_test_gpu_weights();
+GpuActivations test_gpu_activations = make_test_gpu_activations();
 
-static TestGpuPortion make_test_gpu_portion()
+static GpuPortion make_test_gpu_portion()
 {
-	TestGpuPortion p;
+	GpuPortion p {};
 	p.d_token_ids[0] = test_alloc_token_ids(test_num_tokens, 1, test_vocab_size);
 	p.d_token_ids[1] = test_alloc_token_ids(test_num_tokens, 2, test_vocab_size);
 	p.d_context_window[0] = test_alloc_bf16_uniform(test_input_dim, 0.05f, 4001u);
@@ -732,7 +499,7 @@ static TestGpuPortion make_test_gpu_portion()
 	return p;
 }
 
-const TestGpuPortion test_gpu_portion = make_test_gpu_portion();
+GpuPortion test_gpu_portion = make_test_gpu_portion();
 
 // Device buffer pointers wired directly into the closed-loop GPU state
 const void* const test_matrix_a =
@@ -828,9 +595,8 @@ static bool test_forward()
 	if (call_transformer_forward_block == true)
 	{
 		if (!transformer_forward_block(test_hidden_states,
-		                               reinterpret_cast<const GpuWeights*>(&test_gpu_weights),
-		                               reinterpret_cast<GpuActivations*>(
-		                                   const_cast<TestGpuActivations*>(&test_gpu_activations)),
+		                               &test_gpu_weights,
+		                               &test_gpu_activations,
 		                               test_sequence_length,
 		                               test_embedding_dim,
 		                               test_num_heads,
@@ -844,17 +610,15 @@ static bool test_forward()
 
 	if (call_forward_pass_with_embeddings == true)
 	{
-		if (!forward_pass_with_embeddings(
-		        reinterpret_cast<const GpuPortion*>(&test_gpu_portion),
-		        reinterpret_cast<const GpuEmbeddings*>(&test_gpu_embeddings),
-		        reinterpret_cast<const GpuWeights*>(&test_gpu_weights),
-		        reinterpret_cast<GpuActivations*>(
-		            const_cast<TestGpuActivations*>(&test_gpu_activations)),
-		        test_input_dim,
-		        test_output_dim,
-		        test_buffer_index,
-		        test_gather_embeddings,
-		        !call_transformer_forward_block))
+		if (!forward_pass_with_embeddings(&test_gpu_portion,
+		                                  &test_gpu_embeddings,
+		                                  &test_gpu_weights,
+		                                  &test_gpu_activations,
+		                                  test_input_dim,
+		                                  test_output_dim,
+		                                  test_buffer_index,
+		                                  test_gather_embeddings,
+		                                  !call_transformer_forward_block))
 		{
 			std::cerr << "[FAIL] forward_pass_with_embeddings returned false\n";
 			return false;
@@ -863,10 +627,9 @@ static bool test_forward()
 
 	if (call_forward_pass == true)
 	{
-		if (!forward_pass(reinterpret_cast<const GpuPortion*>(&test_gpu_portion),
-		                  reinterpret_cast<const GpuWeights*>(&test_gpu_weights),
-		                  reinterpret_cast<GpuActivations*>(
-		                      const_cast<TestGpuActivations*>(&test_gpu_activations)),
+		if (!forward_pass(&test_gpu_portion,
+		                  &test_gpu_weights,
+		                  &test_gpu_activations,
 		                  test_input_dim,
 		                  test_output_dim,
 		                  test_buffer_index))
@@ -991,11 +754,10 @@ static bool test_backward()
 	if (call_backward_pass_with_embeddings == true)
 	{
 		if (!backward_pass_with_embeddings(
-		        reinterpret_cast<const GpuPortion*>(&test_gpu_portion),
-		        reinterpret_cast<GpuEmbeddings*>(
-		            const_cast<TestGpuEmbeddings*>(&test_gpu_embeddings)),
-		        reinterpret_cast<GpuWeights*>(const_cast<TestGpuWeights*>(&test_gpu_weights)),
-		        reinterpret_cast<const GpuActivations*>(&test_gpu_activations),
+		        &test_gpu_portion,
+		        &test_gpu_embeddings,
+		        &test_gpu_weights,
+		        &test_gpu_activations,
 		        test_input_dim,
 		        test_output_dim,
 		        test_learning_rate,
@@ -1011,19 +773,18 @@ static bool test_backward()
 
 	if (call_transformer_backward_block == true)
 	{
-		if (!transformer_backward_block(
-		        test_grad_output,
-		        test_grad_input,
-		        test_gpu_portion.d_hidden_state[test_buffer_index],
-		        reinterpret_cast<GpuWeights*>(const_cast<TestGpuWeights*>(&test_gpu_weights)),
-		        reinterpret_cast<const GpuActivations*>(&test_gpu_activations),
-		        test_sequence_length,
-		        test_embedding_dim,
-		        test_num_heads,
-		        test_feedforward_network_dimension,
-		        test_learning_rate,
-		        test_stream,
-		        false /* advance_step */))
+		if (!transformer_backward_block(test_grad_output,
+		                                test_grad_input,
+		                                test_gpu_portion.d_hidden_state[test_buffer_index],
+		                                &test_gpu_weights,
+		                                &test_gpu_activations,
+		                                test_sequence_length,
+		                                test_embedding_dim,
+		                                test_num_heads,
+		                                test_feedforward_network_dimension,
+		                                test_learning_rate,
+		                                test_stream,
+		                                false /* advance_step */))
 		{
 			std::cerr << "[FAIL] transformer_backward_block returned false\n";
 			return false;
@@ -1032,20 +793,17 @@ static bool test_backward()
 
 	if (call_backward_scatter_embeddings == true)
 	{
-		if (!backward_scatter_embeddings(
-		        reinterpret_cast<const GpuPortion*>(&test_gpu_portion),
-		        reinterpret_cast<GpuEmbeddings*>(
-		            const_cast<TestGpuEmbeddings*>(&test_gpu_embeddings)),
-		        test_d_dx,
-		        test_num_tokens,
-		        test_embedding_dim,
-		        test_learning_rate,
-		        test_buffer_index,
-		        test_stream,
-		        reinterpret_cast<GpuActivations*>(
-		            const_cast<TestGpuActivations*>(&test_gpu_activations)),
-		        reinterpret_cast<const GpuWeights*>(&test_gpu_weights),
-		        test_use_adamw /* apply_adamw */))
+		if (!backward_scatter_embeddings(&test_gpu_portion,
+		                                 &test_gpu_embeddings,
+		                                 test_d_dx,
+		                                 test_num_tokens,
+		                                 test_embedding_dim,
+		                                 test_learning_rate,
+		                                 test_buffer_index,
+		                                 test_stream,
+		                                 &test_gpu_activations,
+		                                 &test_gpu_weights,
+		                                 test_use_adamw /* apply_adamw */))
 		{
 			std::cerr << "[FAIL] backward_scatter_embeddings returned false\n";
 			return false;
@@ -1054,14 +812,13 @@ static bool test_backward()
 
 	if (call_backward_pass == true)
 	{
-		if (!backward_pass(
-		        reinterpret_cast<const GpuPortion*>(&test_gpu_portion),
-		        reinterpret_cast<GpuWeights*>(const_cast<TestGpuWeights*>(&test_gpu_weights)),
-		        reinterpret_cast<const GpuActivations*>(&test_gpu_activations),
-		        test_input_dim,
-		        test_output_dim,
-		        test_learning_rate,
-		        test_buffer_index))
+		if (!backward_pass(&test_gpu_portion,
+		                   &test_gpu_weights,
+		                   &test_gpu_activations,
+		                   test_input_dim,
+		                   test_output_dim,
+		                   test_learning_rate,
+		                   test_buffer_index))
 		{
 			std::cerr << "[FAIL] backward_pass returned false\n";
 			return false;

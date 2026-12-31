@@ -11,8 +11,10 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
+#include <algorithm>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
+#include <vector>
 
 #include "../util/caching_allocator.cuh"
 #include "../util/cuda_utils.cuh"
@@ -436,15 +438,52 @@ extern "C" CUDA_API bool upload_transformer_weights(GpuWeights* gpu,
                                                     size_t ffn)
 {
 	if (!gpu || !h_q || !h_k || !h_v || !h_o || !h_gate || !h_up || !h_down ||
-	    !gpu->d_query_master || !gpu->d_key_master || !gpu->d_value_master ||
-	    !gpu->d_output_master || !gpu->d_gate_master || !gpu->d_up_master || !gpu->d_down_master ||
-	    gpu->transformer_dim != dim || gpu->transformer_ffn != ffn)
+	    !gpu->d_query_weights || !gpu->d_key_weights || !gpu->d_value_weights ||
+	    !gpu->d_output_weights || !gpu->d_gate_weights || !gpu->d_up_weights ||
+	    !gpu->d_down_weights || gpu->transformer_dim != dim || gpu->transformer_ffn != ffn)
 	{
 		return false;
 	}
 
 	const size_t dd_elements = dim * dim;
 	const size_t df_elements = dim * ffn;
+
+	const bool has_masters =
+	    (gpu->d_query_master && gpu->d_key_master && gpu->d_value_master && gpu->d_output_master &&
+	     gpu->d_gate_master && gpu->d_up_master && gpu->d_down_master);
+	if (!has_masters)
+	{
+		// Inference-only path: convert FP32 host weights -> BF16 directly with zero master VRAM
+		auto upload_bf16_matrix = [](void* dst_bf16, const float* src_f32, size_t count) -> bool
+		{
+			constexpr size_t chunk_elems = 4ULL * 1024ULL * 1024ULL;
+			std::vector<__nv_bfloat16> staging(std::min(count, chunk_elems));
+			__nv_bfloat16* dst = static_cast<__nv_bfloat16*>(dst_bf16);
+			for (size_t offset = 0; offset < count; offset += chunk_elems)
+			{
+				const size_t n = std::min(chunk_elems, count - offset);
+				for (size_t i = 0; i < n; ++i)
+				{
+					staging[i] = __float2bfloat16(src_f32[offset + i]);
+				}
+				if (!CUDA_CHECK(cudaMemcpy(
+				        dst + offset, staging.data(), n * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice)))
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		return upload_bf16_matrix(gpu->d_query_weights, h_q, dd_elements) &&
+		       upload_bf16_matrix(gpu->d_key_weights, h_k, dd_elements) &&
+		       upload_bf16_matrix(gpu->d_value_weights, h_v, dd_elements) &&
+		       upload_bf16_matrix(gpu->d_output_weights, h_o, dd_elements) &&
+		       upload_bf16_matrix(gpu->d_gate_weights, h_gate, df_elements) &&
+		       upload_bf16_matrix(gpu->d_up_weights, h_up, df_elements) &&
+		       upload_bf16_matrix(gpu->d_down_weights, h_down, df_elements);
+	}
+
 	const size_t dd_bytes = dd_elements * sizeof(float);
 	const size_t df_bytes = df_elements * sizeof(float);
 

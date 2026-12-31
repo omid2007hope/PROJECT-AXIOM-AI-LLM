@@ -248,13 +248,13 @@ class Parser
 {
 private:
 	// Binary file written by embedding(); decided by the caller.
-	std::filesystem::path embedded_path;
+	std::filesystem::path embedded_path_;
 
 	// Folders searched for relative media file names; decided by the caller.
-	std::vector<std::filesystem::path> asset_dirs;
+	std::vector<std::filesystem::path> asset_dirs_;
 
 	// Files processed in the last bulk tokenization
-	std::vector<std::filesystem::path> last_bulk_files = {};
+	std::vector<std::filesystem::path> last_bulk_files_ = {};
 
 	// Streaming token-sink state for out-of-core ingestion (bounded <= 1 MiB RAM)
 	std::ofstream active_ocean_stream_;
@@ -379,7 +379,7 @@ private:
 
 		if (!c_standard_fileName.is_absolute())
 		{
-			for (const auto& dir : asset_dirs)
+			for (const auto& dir : asset_dirs_)
 			{
 				const std::filesystem::path each_path = dir / cleaned_name;
 				if (std::filesystem::exists(each_path))
@@ -502,8 +502,8 @@ public:
 	Parser(bool developer_mode,
 	       std::filesystem::path embedded_path,
 	       std::vector<std::filesystem::path> asset_dirs)
-	    : embedded_path(std::move(embedded_path)),
-	      asset_dirs(std::move(asset_dirs)),
+	    : embedded_path_(std::move(embedded_path)),
+	      asset_dirs_(std::move(asset_dirs)),
 	      developer_mode(developer_mode)
 	{
 	}
@@ -539,7 +539,7 @@ public:
 	// Returns the list of files processed in the most recent bulk tokenization run
 	const std::vector<std::filesystem::path>& get_last_bulk_files() const
 	{
-		return last_bulk_files;
+		return last_bulk_files_;
 	}
 
 	// Standalone parser, isolated from AI!

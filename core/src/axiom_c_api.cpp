@@ -145,14 +145,15 @@ bool load_session_checkpoint(EngineSession& session, const char* model_path, con
 	const std::filesystem::path vocab_file = utf8_to_path(vocab_path);
 
 	bool is_trained_format = false;
+	bool is_v2_format = false;
 	if (!model_file.empty())
 	{
 		std::ifstream probe(model_file, std::ios::binary);
 		char header_bytes[8] = {};
 		if (probe.read(header_bytes, sizeof(header_bytes)))
 		{
-			is_trained_format = (std::memcmp(header_bytes, "AXIOM_V1", 8) == 0 ||
-			                     std::memcmp(header_bytes, "AXIOM_V2", 8) == 0);
+			is_v2_format = (std::memcmp(header_bytes, "AXIOM_V2", 8) == 0);
+			is_trained_format = (is_v2_format || std::memcmp(header_bytes, "AXIOM_V1", 8) == 0);
 		}
 		else
 		{
@@ -160,31 +161,45 @@ bool load_session_checkpoint(EngineSession& session, const char* model_path, con
 		}
 	}
 
+	if (is_v2_format && vocab_file.empty())
+	{
+		return false;
+	}
+
 	if (is_trained_format)
 	{
 		const size_t input_dimension = config::context_window_size * config::token_dim;
 		const size_t output_dimension = config::token_dim;
-		session.weight_elements = Elements {};
-		session.model = std::make_unique<AI>(input_dimension,
-		                                     output_dimension,
-		                                     config::weight_min,
-		                                     config::weight_max,
-		                                     session.weight_elements,
-		                                     false,
-		                                     false);
-		session.vocabulary_state = Input {};
+		Elements staged_elements {};
+		auto staged_model = std::make_unique<AI>(input_dimension,
+		                                         output_dimension,
+		                                         config::weight_min,
+		                                         config::weight_max,
+		                                         staged_elements,
+		                                         false,
+		                                         false);
+		Input staged_vocabulary {};
 		if (!vocab_file.empty())
 		{
-			if (!session.parser.load_vocabulary(vocab_file, session.vocabulary_state))
+			if (!session.parser.load_vocabulary(vocab_file, staged_vocabulary))
 			{
 				return false;
 			}
 		}
-		const uint64_t expected_checksum = compute_vocabulary_checksum(session.vocabulary_state);
-		if (!session.model->load_weights(model_path, expected_checksum))
+		const uint64_t expected_checksum = compute_vocabulary_checksum(staged_vocabulary);
+		if (!staged_model->load_weights(model_path, expected_checksum, true /* inference_only */))
 		{
 			return false;
 		}
+		const size_t active_bound =
+		    compute_active_vocabulary(staged_vocabulary, staged_model->vocab_size);
+		if (active_bound > 0)
+		{
+			staged_model->active_vocab_size = active_bound;
+		}
+		session.model = std::move(staged_model);
+		session.vocabulary_state = std::move(staged_vocabulary);
+		session.weight_elements = staged_elements;
 		session.trained_checkpoint = true;
 		return true;
 	}

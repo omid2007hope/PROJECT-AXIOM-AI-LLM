@@ -50,10 +50,10 @@
     "AXIOM-CANARY-0x5445494D4F5259-2026-OMID-TEIMORY";
 
 AI::AI()
-    : input_elements_x_total(axiom::FAN_IN_DIM),
-      target_elements_y_total(axiom::TOKEN_DIM),
-      weight_min(config::weight_min),
-      weight_max(config::weight_max)
+    : input_elements_x_total_(axiom::FAN_IN_DIM),
+      target_elements_y_total_(axiom::TOKEN_DIM),
+      weight_min_(config::weight_min),
+      weight_max_(config::weight_max)
 {
 	vocab_size = config::default_vocabulary_size;
 	embedding_dim = axiom::TOKEN_DIM;
@@ -69,15 +69,15 @@ AI::AI(size_t input_elements_x_total,
        Elements& elements,
        bool allocate_legacy_flat,
        bool allocate_embeddings)
-    : input_elements_x_total(input_elements_x_total),
-      target_elements_y_total(target_elements_y_total),
-      weight_min(weight_min),
-      weight_max(weight_max)
+    : input_elements_x_total_(input_elements_x_total),
+      target_elements_y_total_(target_elements_y_total),
+      weight_min_(weight_min),
+      weight_max_(weight_max)
 {
 	if (allocate_legacy_flat)
 	{
-		elements.weight_elements = input_elements_x_total * target_elements_y_total;
-		elements.bias_elements = target_elements_y_total;
+		elements.weight_elements = input_elements_x_total_ * target_elements_y_total_;
+		elements.bias_elements = target_elements_y_total_;
 		host_weights.resize(elements.weight_elements);
 		host_bias.resize(elements.bias_elements);
 	}
@@ -88,7 +88,7 @@ AI::AI(size_t input_elements_x_total,
 	}
 
 	vocab_size = config::default_vocabulary_size;
-	embedding_dim = target_elements_y_total;
+	embedding_dim = target_elements_y_total_;
 	if (embedding_dim == 0)
 		embedding_dim = axiom::TOKEN_DIM;
 	num_heads = axiom::NUM_HEADS;
@@ -118,8 +118,8 @@ void AI::reset_weights(Elements& elements, bool verbose)
 	// Initialize with Chaos (Symmetry Breaking) using deterministic seed progression
 	std::mt19937 gen(random_seed++);
 
-	// Uniform distribution between weight_min and weight_max
-	std::uniform_real_distribution<float> dis(weight_min, weight_max);
+	// Uniform distribution between weight_min_ and weight_max_
+	std::uniform_real_distribution<float> dis(weight_min_, weight_max_);
 
 	for (float& weight : host_weights)
 	{
@@ -161,7 +161,7 @@ void AI::reset_weights(Elements& elements, bool verbose)
 	}
 
 	accumulation_micro_step = 0;
-	pending_optimizer_steps = 0;
+	pending_optimizer_steps_ = 0;
 
 	if (enable_transformer)
 	{
@@ -238,7 +238,7 @@ TransformerLayout AI::resolve_transformer_layout() const noexcept
 	layout.model_dimension =
 	    (embedding_dim > 0)
 	        ? embedding_dim
-	        : ((target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM);
+	        : ((target_elements_y_total_ > 0) ? target_elements_y_total_ : axiom::TOKEN_DIM);
 
 	const size_t dim = layout.model_dimension;
 	auto valid_head_count = [dim](size_t candidate) -> bool
@@ -325,7 +325,7 @@ bool AI::upload_weights()
 	if (!host_weights.empty() && !host_bias.empty())
 	{
 		if (!Transfer::upload_weights(
-		        host_weights, host_bias, pending_steps, gpu_weights, gpu_activations))
+		        host_weights, host_bias, pending_steps_, gpu_weights, gpu_activations))
 		{
 			return false;
 		}
@@ -334,7 +334,7 @@ bool AI::upload_weights()
 	{
 		float stale_loss = 0.0f;
 		download_loss(&gpu_activations, &stale_loss);
-		pending_steps = 0;
+		pending_steps_ = 0;
 	}
 
 	if (gpu_embeddings.d_table != nullptr && !host_embeddings.empty())
@@ -374,23 +374,26 @@ void AI::release_legacy_weights()
 	free_legacy_gpu_weights(&gpu_weights);
 }
 
-bool AI::ensure_training_embeddings(bool populate_host)
+bool AI::ensure_training_embeddings(bool populate_host, bool allocate_optimizer_states)
 {
 	if (vocab_size == 0)
 		vocab_size = config::default_vocabulary_size;
 	if (vocab_size > axiom::VOCAB_SIZE)
 		vocab_size = axiom::VOCAB_SIZE;
 	if (embedding_dim == 0)
-		embedding_dim = (target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM;
+		embedding_dim = (target_elements_y_total_ > 0) ? target_elements_y_total_ : axiom::TOKEN_DIM;
 
 	const size_t total_elements = vocab_size * embedding_dim;
+	const bool master_ready =
+	    !allocate_optimizer_states || (gpu_embeddings.d_table_master != nullptr);
 	const bool gpu_ready =
-	    (gpu_embeddings.d_table != nullptr && gpu_embeddings.d_table_master != nullptr &&
+	    (gpu_embeddings.d_table != nullptr && master_ready &&
 	     gpu_embeddings.vocab_size == vocab_size && gpu_embeddings.embedding_dim == embedding_dim);
 
 	if (!gpu_ready)
 	{
-		if (!allocate_gpu_embeddings(&gpu_embeddings, vocab_size, embedding_dim))
+		if (!allocate_gpu_embeddings(
+		        &gpu_embeddings, vocab_size, embedding_dim, allocate_optimizer_states))
 		{
 			release_training_embeddings();
 			return false;
@@ -406,7 +409,8 @@ bool AI::ensure_training_embeddings(bool populate_host)
 		}
 	}
 
-	if (populate_host && host_embeddings.size() != total_elements)
+	if (populate_host && gpu_embeddings.d_table_master != nullptr &&
+	    host_embeddings.size() != total_elements)
 	{
 		host_embeddings.resize(total_elements);
 		if (!download_embeddings(host_embeddings.data(), &gpu_embeddings))
@@ -418,6 +422,35 @@ bool AI::ensure_training_embeddings(bool populate_host)
 	return true;
 }
 
+void AI::release_training_state()
+{
+	synchronize_stream(&gpu_portion, 0);
+	synchronize_stream(&gpu_portion, 1);
+	if (compute_stream_)
+	{
+		sync_cuda_stream(compute_stream_);
+	}
+
+	free_training_graph_resources();
+	free_gpu(&gpu_portion);
+	free_gpu_activations(&gpu_activations);
+	for (auto& act : layer_activations)
+	{
+		free_gpu_activations(&act);
+	}
+	for (auto& lw : layer_weights)
+	{
+		free_optimizer_states(&lw);
+	}
+	free_optimizer_states(&gpu_weights);
+	free_embedding_optimizer(&gpu_embeddings);
+	release_legacy_weights();
+	std::vector<float>().swap(host_embeddings);
+	accumulation_micro_step = 0;
+	pending_steps_ = 0;
+	pending_optimizer_steps_ = 0;
+}
+
 bool AI::resize_vocabulary(size_t new_vocab_size)
 {
 	if (new_vocab_size == 0)
@@ -426,7 +459,7 @@ bool AI::resize_vocabulary(size_t new_vocab_size)
 	    axiom::VOCAB_SIZE,
 	    std::max<size_t>(config::default_vocabulary_size, ((new_vocab_size + 7U) / 8U) * 8U));
 	if (embedding_dim == 0)
-		embedding_dim = (target_elements_y_total > 0) ? target_elements_y_total : axiom::TOKEN_DIM;
+		embedding_dim = (target_elements_y_total_ > 0) ? target_elements_y_total_ : axiom::TOKEN_DIM;
 
 	if (vocab_size == aligned_vocab && gpu_embeddings.d_table != nullptr &&
 	    gpu_embeddings.vocab_size == aligned_vocab && gpu_embeddings.embedding_dim == embedding_dim)
@@ -624,18 +657,18 @@ void AI::release_trained_cache()
 	trained_logits_capacity = 0;
 }
 
-// Single-token KV-cached decode via forward_trained_step; downloads FP32 logits if out_logits != nullptr. Callers: interface.cpp, main.cpp.
-//   token_id   -> history[pos] / token_id / vocab::TEXT_START_ID+i
-//   token_pos  -> pos / current_pos / i (0-based KV cache slot, < trained_cache_capacity)
-//   out_logits -> target_logits / &logits / &bench_logits (nullable; resized to vocab_bound)
-bool AI::step_trained_transformer(uint32_t token_id,
-                                  size_t token_pos,
-                                  std::vector<float>* out_logits)
+bool AI::step_trained_logits(uint32_t token_id,
+                             size_t token_pos,
+                             const float*& out_logits,
+                             size_t& out_vocab_size)
 {
+	out_logits = nullptr;
+	out_vocab_size = 0;
+
 	if (!enable_transformer || layer_weights.empty() || gpu_embeddings.d_table == nullptr ||
 	    token_pos >= trained_cache_capacity)
 	{
-		std::cerr << "Invalid state/args in step_trained_transformer()\n";
+		std::cerr << "Invalid state/args in step_trained_logits()\n";
 		return false;
 	}
 
@@ -647,11 +680,10 @@ bool AI::step_trained_transformer(uint32_t token_id,
 	gpu_embeddings.active_vocab_size = vocab_bound;
 	gpu_embeddings.temperature = config::embedding_temperature_default;
 
-	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
-
-	if (out_logits && (!logits_ptr || !trained_host_logits_ || trained_logits_capacity < vocab_bound))
+	float* logits_ptr = static_cast<float*>(trained_logits_buffer);
+	if (!logits_ptr || !trained_host_logits_ || trained_logits_capacity < vocab_bound)
 	{
-		std::cerr << "Logits buffer not ready in step_trained_transformer()\n";
+		std::cerr << "Logits buffer not ready in step_trained_logits()\n";
 		return false;
 	}
 
@@ -673,19 +705,157 @@ bool AI::step_trained_transformer(uint32_t token_id,
 		return false;
 	}
 
+	if (!download_device_buffer_async(trained_host_logits_,
+	                                  trained_logits_buffer,
+	                                  vocab_bound * sizeof(float),
+	                                  compute_stream_))
+	{
+		std::cerr << "Logits async download failed in step_trained_logits()\n";
+		return false;
+	}
+	sync_cuda_stream(compute_stream_);
+	out_logits = trained_host_logits_;
+	out_vocab_size = vocab_bound;
+	return true;
+}
+
+// Single-token KV-cached decode via forward_trained_step; downloads FP32 logits if out_logits != nullptr. Callers: interface.cpp, main.cpp.
+//   token_id   -> history[pos] / token_id / vocab::TEXT_START_ID+i
+//   token_pos  -> pos / current_pos / i (0-based KV cache slot, < trained_cache_capacity)
+//   out_logits -> target_logits / &logits / &bench_logits (nullable; resized to vocab_bound)
+bool AI::step_trained_transformer(uint32_t token_id,
+                                  size_t token_pos,
+                                  std::vector<float>* out_logits)
+{
 	if (out_logits)
 	{
-		if (!download_device_buffer_async(trained_host_logits_,
-		                                  trained_logits_buffer,
-		                                  vocab_bound * sizeof(float),
-		                                  compute_stream_))
+		const float* logits_view = nullptr;
+		size_t vocab_bound = 0;
+		if (!step_trained_logits(token_id, token_pos, logits_view, vocab_bound))
 		{
-			std::cerr << "Logits async download failed in step_trained_transformer()\n";
 			return false;
 		}
-		sync_cuda_stream(compute_stream_);
-		out_logits->assign(trained_host_logits_, trained_host_logits_ + vocab_bound);
+		out_logits->assign(logits_view, logits_view + vocab_bound);
+		return true;
 	}
+
+	if (!enable_transformer || layer_weights.empty() || gpu_embeddings.d_table == nullptr ||
+	    token_pos >= trained_cache_capacity)
+	{
+		std::cerr << "Invalid state/args in step_trained_transformer()\n";
+		return false;
+	}
+
+	const TransformerLayout layout = resolve_transformer_layout();
+
+	const size_t vocab_bound =
+	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
+
+	gpu_embeddings.active_vocab_size = vocab_bound;
+	gpu_embeddings.temperature = config::embedding_temperature_default;
+
+	if (!forward_trained_step(token_id,
+	                          static_cast<int>(token_pos),
+	                          &gpu_embeddings,
+	                          layer_weights.data(),
+	                          layer_weights.size(),
+	                          layout.head_count,
+	                          layout.feedforward_dimension,
+	                          kv_key_caches.data(),
+	                          kv_value_caches.data(),
+	                          trained_cache_capacity,
+	                          &gpu_activations,
+	                          nullptr,
+	                          compute_stream_))
+	{
+		std::cerr << "forward_trained_step() failed\n";
+		return false;
+	}
+
+	return true;
+}
+
+bool AI::step_chat_logits(const uint32_t* token_ids,
+                          size_t token_count,
+                          size_t start_pos,
+                          const float*& out_logits,
+                          size_t& out_vocab_size)
+{
+	out_logits = nullptr;
+	out_vocab_size = 0;
+
+	if (!enable_transformer || !token_ids || token_count == 0 || layer_weights.empty() ||
+	    !gpu_embeddings.d_table || start_pos + token_count > trained_cache_capacity)
+	{
+		std::cerr << "Missing parameters, step_chat_logits()\n";
+		return false;
+	}
+
+	const TransformerLayout layout = resolve_transformer_layout();
+
+	const size_t vocab_bound =
+	    (active_vocab_size > 0 && active_vocab_size <= vocab_size) ? active_vocab_size : vocab_size;
+
+	gpu_embeddings.active_vocab_size = vocab_bound;
+	gpu_embeddings.temperature = config::embedding_temperature_default;
+
+	float* logits_ptr = static_cast<float*>(trained_logits_buffer);
+	if (!logits_ptr || !trained_host_logits_ || trained_logits_capacity < vocab_bound)
+	{
+		std::cerr << "Logits buffer not ready in step_chat_logits()\n";
+		return false;
+	}
+
+	const size_t token_bytes = token_count * sizeof(uint32_t);
+	void* d_token_ids = allocate_device_memory(token_bytes);
+	if (!d_token_ids)
+	{
+		std::cerr << "VRAM alloc failed for token_ids in step_chat_logits()\n";
+		return false;
+	}
+	if (!upload_device_buffer(d_token_ids, token_ids, token_bytes))
+	{
+		std::cerr << "token_ids upload failed in step_chat_logits()\n";
+		free_device_memory(d_token_ids);
+		return false;
+	}
+
+	const bool ok = transformer_forward_block_chat(d_token_ids,
+	                                               start_pos,
+	                                               token_count,
+	                                               &gpu_embeddings,
+	                                               layer_weights.data(),
+	                                               layer_weights.size(),
+	                                               layout.head_count,
+	                                               layout.feedforward_dimension,
+	                                               kv_key_caches.data(),
+	                                               kv_value_caches.data(),
+	                                               trained_cache_capacity,
+	                                               &gpu_activations,
+	                                               logits_ptr,
+	                                               compute_stream_);
+
+	const bool download_queued =
+	    ok && download_device_buffer_async(trained_host_logits_,
+	                                       trained_logits_buffer,
+	                                       vocab_bound * sizeof(float),
+	                                       compute_stream_);
+
+	sync_cuda_stream(compute_stream_);
+	free_device_memory(d_token_ids);
+	if (!ok)
+	{
+		std::cerr << "transformer_forward_block_chat() failed\n";
+		return false;
+	}
+	if (!download_queued)
+	{
+		std::cerr << "Logits async download failed in step_chat_logits()\n";
+		return false;
+	}
+
+	out_logits = trained_host_logits_;
+	out_vocab_size = vocab_bound;
 	return true;
 }
 
@@ -699,6 +869,18 @@ bool AI::step_chat_transformer(const uint32_t* token_ids,
                                size_t start_pos,
                                std::vector<float>* out_logits)
 {
+	if (out_logits)
+	{
+		const float* logits_view = nullptr;
+		size_t vocab_bound = 0;
+		if (!step_chat_logits(token_ids, token_count, start_pos, logits_view, vocab_bound))
+		{
+			return false;
+		}
+		out_logits->assign(logits_view, logits_view + vocab_bound);
+		return true;
+	}
+
 	if (!enable_transformer || !token_ids || token_count == 0 || layer_weights.empty() ||
 	    !gpu_embeddings.d_table || start_pos + token_count > trained_cache_capacity)
 	{
@@ -713,14 +895,6 @@ bool AI::step_chat_transformer(const uint32_t* token_ids,
 
 	gpu_embeddings.active_vocab_size = vocab_bound;
 	gpu_embeddings.temperature = config::embedding_temperature_default;
-
-	float* logits_ptr = out_logits ? static_cast<float*>(trained_logits_buffer) : nullptr;
-
-	if (out_logits && (!logits_ptr || !trained_host_logits_ || trained_logits_capacity < vocab_bound))
-	{
-		std::cerr << "Logits buffer not ready in step_chat_transformer()\n";
-		return false;
-	}
 
 	const size_t token_bytes = token_count * sizeof(uint32_t);
 	void* d_token_ids = allocate_device_memory(token_bytes);
@@ -748,15 +922,8 @@ bool AI::step_chat_transformer(const uint32_t* token_ids,
 	                                               kv_value_caches.data(),
 	                                               trained_cache_capacity,
 	                                               &gpu_activations,
-	                                               logits_ptr,
+	                                               nullptr,
 	                                               compute_stream_);
-
-	const bool download_queued =
-	    ok && out_logits &&
-	    download_device_buffer_async(trained_host_logits_,
-	                                 trained_logits_buffer,
-	                                 vocab_bound * sizeof(float),
-	                                 compute_stream_);
 
 	sync_cuda_stream(compute_stream_);
 	free_device_memory(d_token_ids);
@@ -764,16 +931,6 @@ bool AI::step_chat_transformer(const uint32_t* token_ids,
 	{
 		std::cerr << "transformer_forward_block_chat() failed\n";
 		return false;
-	}
-
-	if (out_logits)
-	{
-		if (!download_queued)
-		{
-			std::cerr << "Logits async download failed in step_chat_transformer()\n";
-			return false;
-		}
-		out_logits->assign(trained_host_logits_, trained_host_logits_ + vocab_bound);
 	}
 
 	return true;
@@ -826,7 +983,9 @@ bool AI::verify_weight_checksum(const std::string& path,
 	return true;
 }
 
-bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_checksum)
+bool AI::load_weights(const std::string& path,
+                      uint64_t expected_vocabulary_checksum,
+                      bool inference_only)
 {
 	std::ifstream in(path, std::ios::binary);
 
@@ -862,30 +1021,30 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 	}
 
 	// Validate model dimensions
-	if (header.input_elements_x_total != input_elements_x_total ||
-	    header.target_elements_y_total != target_elements_y_total)
+	if (header.input_elements_x_total != input_elements_x_total_ ||
+	    header.target_elements_y_total != target_elements_y_total_)
 	{
 		std::cerr << "[AI Brain] Dimension mismatch in " << path << ": file has ("
 		          << header.input_elements_x_total << " -> " << header.target_elements_y_total
-		          << "), model expects (" << input_elements_x_total << " -> "
-		          << target_elements_y_total << ")\n";
+		          << "), model expects (" << input_elements_x_total_ << " -> "
+		          << target_elements_y_total_ << ")\n";
 		return false;
 	}
 
 	const bool has_legacy_payload = (header.weight_count != 0 || header.bias_count != 0);
 
 	if (has_legacy_payload &&
-	    (header.weight_count != input_elements_x_total * target_elements_y_total ||
-	     header.bias_count != target_elements_y_total))
+	    (header.weight_count != input_elements_x_total_ * target_elements_y_total_ ||
+	     header.bias_count != target_elements_y_total_))
 	{
 		std::cerr << "[AI Brain] Element count mismatch in " << path << "\n";
 		return false;
 	}
 
-	if (header.embedding_dim != 0 && header.embedding_dim != target_elements_y_total)
+	if (header.embedding_dim != 0 && header.embedding_dim != target_elements_y_total_)
 	{
 		std::cerr << "[AI Brain] Embedding dimension mismatch in " << path << ": file has "
-		          << header.embedding_dim << ", model expects " << target_elements_y_total << "\n";
+		          << header.embedding_dim << ", model expects " << target_elements_y_total_ << "\n";
 
 		return false;
 	}
@@ -1020,10 +1179,10 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 			return false;
 		}
 
-		if (target_elements_y_total > 0 && loaded_embedding_dimension != target_elements_y_total)
+		if (target_elements_y_total_ > 0 && loaded_embedding_dimension != target_elements_y_total_)
 		{
 			std::cerr << "[AI Brain] Transformer dimension mismatch in " << path << ": file has "
-			          << loaded_embedding_dimension << ", model expects " << target_elements_y_total << "\n";
+			          << loaded_embedding_dimension << ", model expects " << target_elements_y_total_ << "\n";
 			return false;
 		}
 
@@ -1093,7 +1252,18 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 				return false;
 			}
 		}
+		if (in.peek() != std::char_traits<char>::eof())
+		{
+			std::cerr << "[AI Brain] Trailing unexpected bytes after transformer payload in "
+			          << path << "\n";
+			return false;
+		}
 		has_xform_payload = true;
+	}
+	else if (in.gcount() > 0)
+	{
+		std::cerr << "[AI Brain] Trailing corrupt bytes after embeddings in " << path << "\n";
+		return false;
 	}
 
 	if (!has_legacy_payload && !has_xform_payload)
@@ -1103,10 +1273,10 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 		return false;
 	}
 
-	if (has_xform_payload && target_elements_y_total > 0 && loaded_embedding_dimension != target_elements_y_total)
+	if (has_xform_payload && target_elements_y_total_ > 0 && loaded_embedding_dimension != target_elements_y_total_)
 	{
 		std::cerr << "[AI Brain] Transformer dimension mismatch in " << path << ": file has "
-		          << loaded_embedding_dimension << ", model expects " << target_elements_y_total << "\n";
+		          << loaded_embedding_dimension << ", model expects " << target_elements_y_total_ << "\n";
 		return false;
 	}
 
@@ -1156,9 +1326,11 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 		}
 	};
 
+	const bool allocate_optimizer_states = !inference_only;
 	if (!loaded_embeddings.empty())
 	{
-		if (!allocate_gpu_embeddings(&staged_embeddings, header.vocab_size, header.embedding_dim))
+		if (!allocate_gpu_embeddings(
+		        &staged_embeddings, header.vocab_size, header.embedding_dim, allocate_optimizer_states))
 		{
 			std::cerr << "[AI Brain] Failed to allocate GPU embeddings for checkpoint.\n";
 			return false;
@@ -1194,7 +1366,8 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 			        static_cast<size_t>(loaded_embedding_dimension),
 			        static_cast<size_t>(loaded_feedforward_dimension),
 			        loaded_layer_count,
-			        config::transformer_random_seed + static_cast<uint32_t>(l)))
+			        config::transformer_random_seed + static_cast<uint32_t>(l),
+			        allocate_optimizer_states))
 			{
 				std::cerr << "[AI Brain] Failed to allocate transformer layer " << l
 				          << " for checkpoint.\n";
@@ -1230,7 +1403,7 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 	if (has_legacy_payload)
 	{
 		if (!Transfer::upload_weights(
-		        loaded_weights, loaded_bias, pending_steps, gpu_weights, gpu_activations))
+		        loaded_weights, loaded_bias, pending_steps_, gpu_weights, gpu_activations))
 		{
 			std::cerr << "[AI Brain] Failed to upload loaded flat weights to GPU VRAM.\n";
 			rollback_staged();
@@ -1243,7 +1416,7 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 	{
 		float stale_loss = 0.0f;
 		download_loss(&gpu_activations, &stale_loss);
-		pending_steps = 0;
+		pending_steps_ = 0;
 	}
 
 	// Commit new GPU embeddings & transformer layers
@@ -1252,7 +1425,14 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 		gpu_embeddings = staged_embeddings;
 		vocab_size = header.vocab_size;
 		embedding_dim = header.embedding_dim;
-		host_embeddings = std::move(loaded_embeddings);
+		if (inference_only)
+		{
+			std::vector<float>().swap(host_embeddings);
+		}
+		else
+		{
+			host_embeddings = std::move(loaded_embeddings);
+		}
 	}
 
 	if (has_xform_payload)
@@ -1276,7 +1456,7 @@ bool AI::load_weights(const std::string& path, uint64_t expected_vocabulary_chec
 	}
 
 	accumulation_micro_step = 0;
-	pending_optimizer_steps = 0;
+	pending_optimizer_steps_ = 0;
 	vocabulary_checksum = header.vocabulary_checksum;
 	release_trained_cache();
 
@@ -1290,7 +1470,8 @@ bool AI::build_transformer_block(size_t hidden_dim,
                                  size_t heads,
                                  size_t feedforward_dimension,
                                  size_t transformer_layer_count,
-                                 uint32_t transformer_randomizer_seed)
+                                 uint32_t transformer_randomizer_seed,
+                                 bool allocate_optimizer_states)
 {
 	if (hidden_dim == 0 || heads == 0 || feedforward_dimension == 0 ||
 	    transformer_layer_count == 0 || transformer_randomizer_seed == 0)
@@ -1312,7 +1493,8 @@ bool AI::build_transformer_block(size_t hidden_dim,
 		                                  hidden_dim,
 		                                  feedforward_dimension,
 		                                  transformer_layer_count,
-		                                  transformer_randomizer_seed + static_cast<uint32_t>(l)))
+		                                  transformer_randomizer_seed + static_cast<uint32_t>(l),
+		                                  allocate_optimizer_states))
 		{
 			free_training_layers();
 			return false;

@@ -44,16 +44,16 @@ struct TransformerLayout
 class AI
 {
 private:
-	size_t input_elements_x_total = 0;
-	size_t target_elements_y_total = 0;
+	size_t input_elements_x_total_ = 0;
+	size_t target_elements_y_total_ = 0;
 
 	// Bounds of the uniform distribution used to initialize the weights
-	float weight_min = 0;
-	float weight_max = 0;
+	float weight_min_ = 0;
+	float weight_max_ = 0;
 
 	// Training steps launched since the last read_loss()
-	size_t pending_steps = 0;
-	size_t pending_optimizer_steps = 0;
+	size_t pending_steps_ = 0;
+	size_t pending_optimizer_steps_ = 0;
 
 	// Copies the last forward pass output and the GPU-argmax token to the host
 	bool read_prediction(std::vector<float>& output_prediction);
@@ -133,9 +133,11 @@ public:
 	void release_legacy_weights();
 
 	// Allocate or release training embedding table on demand
-	bool ensure_training_embeddings(bool populate_host = true);
+	bool ensure_training_embeddings(bool populate_host = true,
+	                                bool allocate_optimizer_states = true);
 	bool resize_vocabulary(size_t new_vocab_size);
 	void release_training_embeddings();
+	void release_training_state();
 
 	// Canonical transformer dimensions shared across training, validation, and inference
 	TransformerLayout resolve_transformer_layout() const noexcept;
@@ -174,6 +176,12 @@ public:
 	                              size_t token_pos,
 	                              std::vector<float>* out_logits = nullptr);
 
+	// Zero-copy view variant into persistent pinned trained_host_logits_ (avoids per-step std::vector copy).
+	bool step_trained_logits(uint32_t token_id,
+	                         size_t token_pos,
+	                         const float*& out_logits,
+	                         size_t& out_vocab_size);
+
 	// Batched KV-cached prompt prefill via transformer_forward_block_chat; downloads FP32 logits if out_logits != nullptr. Caller: interface.cpp.
 	//   token_ids  -> history.data() + prefix_match (CPU const uint32_t* slice of new prompt token IDs)
 	//   token_count -> history.size() - prefix_match (number of tokens to prefill)
@@ -183,6 +191,13 @@ public:
 	                           size_t token_count,
 	                           size_t start_pos,
 	                           std::vector<float>* out_logits = nullptr);
+
+	// Zero-copy batched prefill view into persistent pinned trained_host_logits_.
+	bool step_chat_logits(const uint32_t* token_ids,
+	                      size_t token_count,
+	                      size_t start_pos,
+	                      const float*& out_logits,
+	                      size_t& out_vocab_size);
 
 	// Method to reset all parameters/weights back to chaotic state
 	void reset_weights(Elements& elements);
@@ -211,7 +226,8 @@ public:
 	                  uint64_t checkpoint_checksum = 0);
 
 	bool load_weights(const std::string& path = config::weights_file,
-	                  uint64_t expected_vocabulary_checksum = 0);
+	                  uint64_t expected_vocabulary_checksum = 0,
+	                  bool inference_only = false);
 
 	// file_vocabulary_checksum -> nullable CPU uint64_t* output receiving the checksum stored in the checkpoint header.
 	static bool verify_weight_checksum(const std::string& path,
@@ -241,7 +257,8 @@ public:
 	    size_t heads = axiom::NUM_HEADS,
 	    size_t feedforward_dimension = axiom::FFN_DIM,
 	    size_t transformer_layer_count = config::training_layer_count,
-	    uint32_t transformer_randomizer_seed = config::transformer_random_seed);
+	    uint32_t transformer_randomizer_seed = config::transformer_random_seed,
+	    bool allocate_optimizer_states = true);
 
 	bool forward_transformer(std::vector<std::bfloat16_t>& hidden_states, size_t sequence_length);
 

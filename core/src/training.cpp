@@ -96,7 +96,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 			void* stream = gpu_portion.stream[buffer_index];
 			const size_t sequence_elements = sequence_length * model_dim;
 
-			const bool resized_context = (gpu_portion.context_elements != input_elements_x_total);
+			const bool resized_context = (gpu_portion.context_elements != input_elements_x_total_);
 			for (size_t i = 0; i < gpu_portion.context_ptr; ++i)
 			{
 				if (resized_context || !gpu_portion.d_context_window[i])
@@ -107,7 +107,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 						gpu_portion.d_context_window[i] = nullptr;
 					}
 					gpu_portion.d_context_window[i] = allocate_vram(
-					    input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[i]);
+					    input_elements_x_total_ * sizeof(std::bfloat16_t), gpu_portion.stream[i]);
 				}
 				if (resized_context && gpu_portion.d_dx[i])
 				{
@@ -115,7 +115,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 					gpu_portion.d_dx[i] = nullptr;
 				}
 			}
-			gpu_portion.context_elements = input_elements_x_total;
+			gpu_portion.context_elements = input_elements_x_total_;
 
 			if (!gpu_portion.d_dx[buffer_index])
 			{
@@ -190,8 +190,8 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 			                                                 &gpu_embeddings,
 			                                                 &layer_weights[0],
 			                                                 &gpu_activations,
-			                                                 input_elements_x_total,
-			                                                 target_elements_y_total,
+			                                                 input_elements_x_total_,
+			                                                 target_elements_y_total_,
 			                                                 buffer_index,
 			                                                 false /* gather_embeddings */,
 			                                                 false /* compute_output_probs */);
@@ -210,8 +210,8 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 			                                   &gpu_embeddings,
 			                                   &layer_weights[0],
 			                                   &gpu_activations,
-			                                   input_elements_x_total,
-			                                   target_elements_y_total,
+			                                   input_elements_x_total_,
+			                                   target_elements_y_total_,
 			                                   learning_rate,
 			                                   buffer_index,
 			                                   true /* use_adamw */,
@@ -290,7 +290,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 				}
 				gpu_weights.step_count = layer_weights[0].step_count;
 				accumulation_micro_step = 0;
-				++pending_optimizer_steps;
+				++pending_optimizer_steps_;
 			}
 		}
 		else
@@ -300,8 +300,8 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 			                                  &gpu_embeddings,
 			                                  &gpu_weights,
 			                                  &gpu_activations,
-			                                  input_elements_x_total,
-			                                  target_elements_y_total,
+			                                  input_elements_x_total_,
+			                                  target_elements_y_total_,
 			                                  buffer_index))
 			{
 				std::cerr << "[AI Brain] Forward pass with embeddings failed.\n";
@@ -313,8 +313,8 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 			                                   &gpu_embeddings,
 			                                   &gpu_weights,
 			                                   &gpu_activations,
-			                                   input_elements_x_total,
-			                                   target_elements_y_total,
+			                                   input_elements_x_total_,
+			                                   target_elements_y_total_,
 			                                   learning_rate,
 			                                   buffer_index,
 			                                   true /* use_adamw */))
@@ -341,8 +341,8 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 		if (!forward_pass(&gpu_portion,
 		                  &gpu_weights,
 		                  &gpu_activations,
-		                  input_elements_x_total,
-		                  target_elements_y_total,
+		                  input_elements_x_total_,
+		                  target_elements_y_total_,
 		                  buffer_index))
 		{
 			std::cerr << "[AI Brain] Forward pass failed.\n";
@@ -352,8 +352,8 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 		if (!backward_pass(&gpu_portion,
 		                   &gpu_weights,
 		                   &gpu_activations,
-		                   input_elements_x_total,
-		                   target_elements_y_total,
+		                   input_elements_x_total_,
+		                   target_elements_y_total_,
 		                   learning_rate,
 		                   buffer_index))
 		{
@@ -364,7 +364,7 @@ TrainStatus AI::train(Optimizer& optimizer, Portion& portion)
 
 	// Slide to the next buffer for the next training step
 	portion.buffer_index = 1 - portion.buffer_index;
-	++pending_steps;
+	++pending_steps_;
 
 	return TrainStatus::Trained;
 }
@@ -394,7 +394,7 @@ bool AI::flush_accumulated_gradients(float learning_rate)
 	}
 	gpu_weights.step_count = layer_weights[0].step_count;
 	accumulation_micro_step = 0;
-	++pending_optimizer_steps;
+	++pending_optimizer_steps_;
 	synchronize_stream(&gpu_portion, 0);
 	return true;
 }
@@ -438,8 +438,8 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 	    (checkpoint_checksum != 0ULL) ? checkpoint_checksum : vocabulary_checksum;
 	AxiomWeightHeader header {};
 	std::memcpy(header.magic, "AXIOM_V2", 8);
-	header.input_elements_x_total = input_elements_x_total;
-	header.target_elements_y_total = target_elements_y_total;
+	header.input_elements_x_total = input_elements_x_total_;
+	header.target_elements_y_total = target_elements_y_total_;
 	header.weight_count = host_weights.size();
 	header.bias_count = host_bias.size();
 	header.vocab_size = has_embeddings ? vocab_size : 0;
@@ -449,8 +449,8 @@ bool AI::save_weights(const std::string& path, uint64_t checkpoint_checksum)
 	const bool has_legacy_flat = !host_weights.empty() || !host_bias.empty();
 	const bool expect_legacy_flat = !enable_transformer || has_legacy_flat;
 	if (expect_legacy_flat &&
-	    (header.weight_count != input_elements_x_total * target_elements_y_total ||
-	     header.bias_count != target_elements_y_total))
+	    (header.weight_count != input_elements_x_total_ * target_elements_y_total_ ||
+	     header.bias_count != target_elements_y_total_))
 	{
 		std::cerr << "[AI Brain] Weight or bias dimension mismatch during serialization.\n";
 		return false;
@@ -739,17 +739,17 @@ bool AI::read_telemetry(TrainingTelemetry& telemetry)
 		return false;
 	}
 
-	telemetry.steps = pending_steps;
-	const size_t opt_steps = pending_optimizer_steps;
-	pending_steps = 0;
-	pending_optimizer_steps = 0;
+	telemetry.steps = pending_steps_;
+	const size_t opt_steps = pending_optimizer_steps_;
+	pending_steps_ = 0;
+	pending_optimizer_steps_ = 0;
 
 	const double step_count = (telemetry.steps > 0) ? static_cast<double>(telemetry.steps) : 1.0;
 	const double grad_divisor = (opt_steps > 0) ? static_cast<double>(opt_steps) : step_count;
 
 	const double output_count =
 	    static_cast<double>((telemetry.steps > 0 ? telemetry.steps : 1) *
-	                        (target_elements_y_total > 0 ? target_elements_y_total : 1));
+	                        (target_elements_y_total_ > 0 ? target_elements_y_total_ : 1));
 
 	telemetry.mean_loss =
 	    (telemetry.steps > 0) ? static_cast<double>(slots[telemetry_loss]) / step_count : 0.0;
@@ -782,7 +782,7 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 	const size_t stride = (total_windows > max_windows) ? (total_windows / max_windows) : 1;
 	const size_t vocab_bound = (active_vocab_size > 0) ? active_vocab_size : vocab_size;
 
-	std::vector<std::bfloat16_t> dummy_target(target_elements_y_total,
+	std::vector<std::bfloat16_t> dummy_target(target_elements_y_total_,
 	                                          static_cast<std::bfloat16_t>(0.0f));
 	std::vector<float> probabilities;
 	if (!enable_transformer)
@@ -827,19 +827,19 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 		}
 
 		if (gpu_portion.d_context_window[0] == nullptr ||
-		    gpu_portion.context_elements != input_elements_x_total)
+		    gpu_portion.context_elements != input_elements_x_total_)
 		{
 			if (gpu_portion.d_context_window[0])
 			{
 				free_vram(gpu_portion.d_context_window[0], gpu_portion.stream[0]);
 			}
 			gpu_portion.d_context_window[0] = allocate_vram(
-			    input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[0]);
+			    input_elements_x_total_ * sizeof(std::bfloat16_t), gpu_portion.stream[0]);
 			if (!gpu_portion.d_context_window[0])
 			{
 				return false;
 			}
-			gpu_portion.context_elements = input_elements_x_total;
+			gpu_portion.context_elements = input_elements_x_total_;
 		}
 	}
 
@@ -906,8 +906,8 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 			                                                 &gpu_embeddings,
 			                                                 &layer_weights[0],
 			                                                 &gpu_activations,
-			                                                 input_elements_x_total,
-			                                                 target_elements_y_total,
+			                                                 input_elements_x_total_,
+			                                                 target_elements_y_total_,
 			                                                 0,
 			                                                 false /* gather_embeddings */,
 			                                                 false /* compute_output_probs */);
@@ -936,8 +936,8 @@ bool AI::evaluate_validation(const std::vector<uint32_t>& validation_tokens,
 			                                  &gpu_embeddings,
 			                                  &gpu_weights,
 			                                  &gpu_activations,
-			                                  input_elements_x_total,
-			                                  target_elements_y_total,
+			                                  input_elements_x_total_,
+			                                  target_elements_y_total_,
 			                                  0))
 			{
 				return false;

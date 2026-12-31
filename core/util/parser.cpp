@@ -114,17 +114,17 @@ std::vector<std::bfloat16_t> Parser::embedding(Input& input, Test& test)
 	build_embedding_table(input);
 
 	// 2. Open Output Stream
-	if (!embedded_path.parent_path().empty())
+	if (!embedded_path_.parent_path().empty())
 	{
 		std::error_code ec;
-		std::filesystem::create_directories(embedded_path.parent_path(), ec);
+		std::filesystem::create_directories(embedded_path_.parent_path(), ec);
 	}
 
-	std::ofstream out(embedded_path, std::ios::binary | std::ios::trunc);
+	std::ofstream out(embedded_path_, std::ios::binary | std::ios::trunc);
 
 	if (!out)
 	{
-		std::cerr << "[!] Fatal: Failed to open " << embedded_path << " for writing embeddings.\n";
+		std::cerr << "[!] Fatal: Failed to open " << embedded_path_ << " for writing embeddings.\n";
 
 		return {};
 	}
@@ -639,7 +639,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
                                        size_t* total_tokens,
                                        bool preserve_vocabulary)
 {
-	last_bulk_files.clear();
+	last_bulk_files_.clear();
 	if (total_tokens)
 	{
 		*total_tokens = 0;
@@ -802,7 +802,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 	                            size_t added_tokens)
 	{
 		++files_processed;
-		last_bulk_files.push_back(fpath);
+		last_bulk_files_.push_back(fpath);
 
 		if (developer_mode)
 		{

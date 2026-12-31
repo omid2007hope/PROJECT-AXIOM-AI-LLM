@@ -17,7 +17,6 @@
 #include <mutex>
 #include <random>
 #include <string>
-#include <unordered_set>
 
 #include "../include/ai.hpp"
 #include "../include/parser.hpp"
@@ -148,16 +147,16 @@ private:
 bool AI::predict(const std::vector<std::bfloat16_t>& context_window,
                  std::vector<float>& output_prediction)
 {
-	if (context_window.size() != input_elements_x_total)
+	if (context_window.size() != input_elements_x_total_)
 	{
 		std::cerr << "[AI Brain] Input context dimension (" << context_window.size()
-		          << ") does not match model in_dim (" << input_elements_x_total << ").\n";
+		          << ") does not match model in_dim (" << input_elements_x_total_ << ").\n";
 		return false;
 	}
 
 	synchronize_stream(&gpu_portion, 0);
 
-	std::vector<std::bfloat16_t> dummy_target(target_elements_y_total,
+	std::vector<std::bfloat16_t> dummy_target(target_elements_y_total_,
 	                                          static_cast<std::bfloat16_t>(0.0f));
 
 	if (!upload_to_gpu(context_window.data(),
@@ -178,8 +177,8 @@ bool AI::predict(const std::vector<std::bfloat16_t>& context_window,
 	                                  embeddings_pointer,
 	                                  &gpu_weights,
 	                                  &gpu_activations,
-	                                  input_elements_x_total,
-	                                  target_elements_y_total,
+	                                  input_elements_x_total_,
+	                                  target_elements_y_total_,
 	                                  0))
 	{
 		std::cerr << "[AI Brain] Forward pass failed during prediction.\n";
@@ -194,7 +193,7 @@ bool AI::predict(const std::vector<std::bfloat16_t>& context_window,
 bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
                         std::vector<float>& output_prediction)
 {
-	const size_t context_token_count = input_elements_x_total / embedding_dim;
+	const size_t context_token_count = input_elements_x_total_ / embedding_dim;
 	if (context_ids.size() != context_token_count)
 	{
 		std::cerr << "[AI Brain] Context token count (" << context_ids.size()
@@ -209,7 +208,7 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 
 	synchronize_stream(&gpu_portion, 0);
 
-	std::vector<std::bfloat16_t> dummy_target(target_elements_y_total,
+	std::vector<std::bfloat16_t> dummy_target(target_elements_y_total_,
 	                                          static_cast<std::bfloat16_t>(0.0f));
 
 	// Same path as training: IDs cross PCIe, the GPU gathers the trained embeddings
@@ -228,20 +227,20 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 	if (enable_transformer && !layer_weights.empty() && layer_weights[0].d_query_weights != nullptr)
 	{
 		if (gpu_portion.d_context_window[0] == nullptr ||
-		    gpu_portion.context_elements != input_elements_x_total)
+		    gpu_portion.context_elements != input_elements_x_total_)
 		{
 			if (gpu_portion.d_context_window[0])
 			{
 				free_vram(gpu_portion.d_context_window[0], gpu_portion.stream[0]);
 			}
 			gpu_portion.d_context_window[0] = allocate_vram(
-			    input_elements_x_total * sizeof(std::bfloat16_t), gpu_portion.stream[0]);
+			    input_elements_x_total_ * sizeof(std::bfloat16_t), gpu_portion.stream[0]);
 			if (!gpu_portion.d_context_window[0])
 			{
 				std::cerr << "[AI Brain] Failed to allocate context window buffer in VRAM.\n";
 				return false;
 			}
-			gpu_portion.context_elements = input_elements_x_total;
+			gpu_portion.context_elements = input_elements_x_total_;
 		}
 
 		const TransformerLayout layout = resolve_transformer_layout();
@@ -293,8 +292,8 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 		                                                 &gpu_embeddings,
 		                                                 &layer_weights[0],
 		                                                 &gpu_activations,
-		                                                 input_elements_x_total,
-		                                                 target_elements_y_total,
+		                                                 input_elements_x_total_,
+		                                                 target_elements_y_total_,
 		                                                 0);
 		gpu_portion.token_ids_active[0] = true;
 		if (!fwd_ok)
@@ -307,8 +306,8 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 	                                       &gpu_embeddings,
 	                                       &gpu_weights,
 	                                       &gpu_activations,
-	                                       input_elements_x_total,
-	                                       target_elements_y_total,
+	                                       input_elements_x_total_,
+	                                       target_elements_y_total_,
 	                                       0))
 	{
 		std::cerr << "[AI Brain] Forward pass failed during prediction.\n";
@@ -322,8 +321,8 @@ bool AI::predict_tokens(const std::vector<uint32_t>& context_ids,
 
 bool AI::read_prediction(std::vector<float>& output_prediction)
 {
-	std::vector<std::bfloat16_t> output_activations(target_elements_y_total);
-	if (!download_output(&gpu_activations, output_activations.data(), target_elements_y_total))
+	std::vector<std::bfloat16_t> output_activations(target_elements_y_total_);
+	if (!download_output(&gpu_activations, output_activations.data(), target_elements_y_total_))
 	{
 		std::cerr << "[AI Brain] Failed to download prediction activations from GPU.\n";
 		return false;
@@ -339,8 +338,8 @@ bool AI::read_prediction(std::vector<float>& output_prediction)
 		last_predicted_token_id = 0;
 	}
 
-	output_prediction.resize(target_elements_y_total);
-	for (size_t i = 0; i < target_elements_y_total; ++i)
+	output_prediction.resize(target_elements_y_total_);
+	for (size_t i = 0; i < target_elements_y_total_; ++i)
 	{
 		output_prediction[i] = static_cast<float>(output_activations[i]);
 	}
@@ -394,11 +393,16 @@ bool AI::generate(const std::string& prompt,
 		return false;
 	}
 
-	// Build allowed-token mask: active text/media tokens only (mask specials [0..7] and dormant EXP slots)
+	// Build allowed-token mask: active text (and optional media) tokens only (mask specials [0..7] and dormant EXP slots)
 	std::vector<uint8_t> allowed_token(vocabulary_size, 0U);
 	size_t allowed_count = 0;
 	auto allow_id = [&](uint32_t id)
 	{
+		if (!config.allow_media_tokens && id >= vocab::VISUAL_START_ID &&
+		    id <= vocab::ACOUSTIC_END_ID)
+		{
+			return;
+		}
 		if (id < vocabulary_size && id > vocab::END_OF_TURN && id <= vocab::TEXT_MAX_ID &&
 		    allowed_token[id] == 0U)
 		{
@@ -416,20 +420,23 @@ bool AI::generate(const std::string& prompt,
 		(void)word;
 		allow_id(id);
 	}
-	for (const auto& [byte_val, id] : input.image_dictionary)
+	if (config.allow_media_tokens)
 	{
-		(void)byte_val;
-		allow_id(id);
-	}
-	for (const auto& [byte_val, id] : input.video_dictionary)
-	{
-		(void)byte_val;
-		allow_id(id);
-	}
-	for (const auto& [byte_val, id] : input.voice_dictionary)
-	{
-		(void)byte_val;
-		allow_id(id);
+		for (const auto& [byte_val, id] : input.image_dictionary)
+		{
+			(void)byte_val;
+			allow_id(id);
+		}
+		for (const auto& [byte_val, id] : input.video_dictionary)
+		{
+			(void)byte_val;
+			allow_id(id);
+		}
+		for (const auto& [byte_val, id] : input.voice_dictionary)
+		{
+			(void)byte_val;
+			allow_id(id);
+		}
 	}
 	if (allowed_count == 0)
 	{
@@ -439,6 +446,11 @@ bool AI::generate(const std::string& prompt,
 		    std::min<size_t>(vocabulary_size, static_cast<size_t>(vocab::TEXT_MAX_ID) + 1ULL);
 		for (size_t id = fallback_start; id < fallback_end; ++id)
 		{
+			if (!config.allow_media_tokens && id >= vocab::VISUAL_START_ID &&
+			    id <= vocab::ACOUSTIC_END_ID)
+			{
+				continue;
+			}
 			allowed_token[id] = 1U;
 			++allowed_count;
 		}
@@ -447,17 +459,52 @@ bool AI::generate(const std::string& prompt,
 	auto is_stop_token = [](uint32_t id) -> bool
 	{ return id == vocab::EOS || id == vocab::IM_END || id == vocab::END_OF_TURN; };
 
-	// Hoist PRNG once outside the token loop so draws are properly independent
+	// Hoist PRNG, candidate buffer, and flat repetition-stamp table outside token loop (INF-06)
 	std::mt19937_64 rng(config.seed != 0 ? config.seed : std::random_device {}());
+	std::vector<std::pair<float, uint32_t>> candidates;
+	candidates.reserve(std::min<size_t>(vocabulary_size, allowed_count + 1));
+	std::vector<uint32_t> recent_stamp(vocabulary_size, 0U);
+	uint32_t stamp_id = 0U;
 
-	auto sample_from_scores = [&](const std::vector<float>& scores,
+	auto mark_recent_window = [&](const std::vector<uint32_t>& token_window) -> uint32_t
+	{
+		if (config.temperature <= 1e-4f || config.repetition_penalty <= 1.0f ||
+		    config.repetition_window == 0 || token_window.empty())
+		{
+			return 0U;
+		}
+		if (++stamp_id == 0U)
+		{
+			std::fill(recent_stamp.begin(), recent_stamp.end(), 0U);
+			stamp_id = 1U;
+		}
+		const size_t lookback = std::min<size_t>(token_window.size(), config.repetition_window);
+		for (size_t k = token_window.size() - lookback; k < token_window.size(); ++k)
+		{
+			const uint32_t id = token_window[k];
+			if (id != vocab::PAD && id < vocabulary_size)
+			{
+				recent_stamp[id] = stamp_id;
+			}
+		}
+		return stamp_id;
+	};
+
+	auto sample_from_scores = [&](const float* scores,
+	                              size_t score_count,
 	                              bool is_logits,
 	                              size_t step_index,
-	                              const std::unordered_set<uint32_t>& recent_tokens) -> uint32_t
+	                              uint32_t active_stamp) -> uint32_t
 	{
+		const size_t active_limit = std::min<size_t>(vocabulary_size, score_count);
+		if (!scores || active_limit <= 1)
+		{
+			return 0;
+		}
+
 		const float inv_temp = (config.temperature > 1e-4f) ? (1.0f / config.temperature) : 1.0f;
 
-		const bool stop_allowed_now = (allow_stop_tokens && step_index >= 4);
+		const bool stop_allowed_now = (allow_stop_tokens && step_index >= 1);
 
 		if (config.temperature <= 1e-4f)
 		{
@@ -465,7 +512,7 @@ bool AI::generate(const std::string& prompt,
 
 			uint32_t best_id = 0;
 
-			for (uint32_t id = 1; id < vocabulary_size; ++id)
+			for (uint32_t id = 1; id < active_limit; ++id)
 			{
 				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
@@ -487,14 +534,13 @@ bool AI::generate(const std::string& prompt,
 
 		const float penalty = (config.repetition_penalty > 1.0f) ? config.repetition_penalty : 1.0f;
 
-		std::vector<std::pair<float, uint32_t>> candidates;
-		candidates.reserve(std::min<size_t>(vocabulary_size, allowed_count + 1));
+		candidates.clear();
 
 		if (is_logits)
 		{
 			float max_scaled = -1e30f;
 
-			for (uint32_t id = 1; id < vocabulary_size; ++id)
+			for (uint32_t id = 1; id < active_limit; ++id)
 			{
 				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 
@@ -503,7 +549,7 @@ bool AI::generate(const std::string& prompt,
 
 				float val = scores[id];
 
-				if (penalty > 1.0f && recent_tokens.find(id) != recent_tokens.end())
+				if (penalty > 1.0f && active_stamp != 0U && recent_stamp[id] == active_stamp)
 				{
 					val = (val > 0.0f) ? (val / penalty) : (val * penalty);
 				}
@@ -550,7 +596,7 @@ bool AI::generate(const std::string& prompt,
 		}
 		else
 		{
-			for (uint32_t id = 1; id < vocabulary_size; ++id)
+			for (uint32_t id = 1; id < active_limit; ++id)
 			{
 				const bool valid = is_stop_token(id) ? stop_allowed_now : (allowed_token[id] != 0U);
 				if (!valid)
@@ -560,7 +606,7 @@ bool AI::generate(const std::string& prompt,
 
 				if (std::isfinite(p) && p > 0.0f)
 				{
-					if (penalty > 1.0f && recent_tokens.find(id) != recent_tokens.end())
+					if (penalty > 1.0f && active_stamp != 0U && recent_stamp[id] == active_stamp)
 					{
 						p /= penalty;
 					}
@@ -652,29 +698,92 @@ bool AI::generate(const std::string& prompt,
 	};
 
 	Utf8StreamDecoder utf8_decoder;
-	auto emit_token = [&](const std::string& raw_token)
+	size_t max_stop_sequence_bytes = 0;
+	for (const std::string& stop_seq : config.stop_sequences)
 	{
-		if (!token_callback)
+		if (stop_seq.size() > max_stop_sequence_bytes)
 		{
-			return;
+			max_stop_sequence_bytes = stop_seq.size();
 		}
+	}
+	std::string stop_holdback;
+	bool stop_sequence_hit = false;
+
+	auto emit_token = [&](const std::string& raw_token) -> bool
+	{
 		const std::string decoded_chunk = utf8_decoder.decode_chunk(raw_token);
-		if (!decoded_chunk.empty())
+		if (decoded_chunk.empty())
 		{
-			token_callback(decoded_chunk);
+			return true;
 		}
+		if (max_stop_sequence_bytes == 0)
+		{
+			if (token_callback)
+			{
+				token_callback(decoded_chunk);
+			}
+			return true;
+		}
+
+		stop_holdback += decoded_chunk;
+		size_t earliest_stop = std::string::npos;
+		for (const std::string& stop_seq : config.stop_sequences)
+		{
+			if (stop_seq.empty())
+			{
+				continue;
+			}
+			const size_t pos = stop_holdback.find(stop_seq);
+			if (pos != std::string::npos && pos < earliest_stop)
+			{
+				earliest_stop = pos;
+			}
+		}
+		if (earliest_stop != std::string::npos)
+		{
+			if (token_callback && earliest_stop > 0)
+			{
+				token_callback(stop_holdback.substr(0, earliest_stop));
+			}
+			stop_holdback.clear();
+			stop_sequence_hit = true;
+			return false;
+		}
+
+		const size_t retain = max_stop_sequence_bytes - 1U;
+		if (stop_holdback.size() > retain)
+		{
+			const size_t emit_len = stop_holdback.size() - retain;
+			if (token_callback)
+			{
+				token_callback(stop_holdback.substr(0, emit_len));
+			}
+			stop_holdback.erase(0, emit_len);
+		}
+		return true;
 	};
 	auto flush_tokens = [&]()
 	{
-		if (!token_callback)
+		const std::string trailing_chunk = utf8_decoder.flush_pending();
+		if (max_stop_sequence_bytes == 0)
 		{
+			if (token_callback && !trailing_chunk.empty())
+			{
+				token_callback(trailing_chunk);
+			}
 			return;
 		}
-		const std::string trailing_chunk = utf8_decoder.flush_pending();
-		if (!trailing_chunk.empty())
+		if (stop_sequence_hit)
 		{
-			token_callback(trailing_chunk);
+			stop_holdback.clear();
+			return;
 		}
+		stop_holdback += trailing_chunk;
+		if (!stop_holdback.empty() && token_callback)
+		{
+			token_callback(stop_holdback);
+		}
+		stop_holdback.clear();
 	};
 
 	const bool use_trained_kv_cache =
@@ -729,58 +838,40 @@ bool AI::generate(const std::string& prompt,
 			cached_prefix_tokens.resize(prefix_match);
 		}
 
-		std::vector<float> logits(vocabulary_size, 0.0f);
+		const float* logits_view = nullptr;
+		size_t logits_count = 0;
 
-		//! Chat -> step_chat_transformer(ai.cpp) -> transformer_forward_block_chat(forwardpass.cu)
-		if (!step_chat_transformer(history.data() + prefix_match,
-		                           history.size() - prefix_match,
-		                           prefix_match,
-		                           &logits))
+		if (!step_chat_logits(history.data() + prefix_match,
+		                      history.size() - prefix_match,
+		                      prefix_match,
+		                      logits_view,
+		                      logits_count))
 		{
 			return false;
 		}
-		//! **************************************************
 
-		for (size_t pos = prefix_match; pos < history.size(); ++pos)
-		{
-			std::vector<float>* target_logits = (pos + 1 == history.size()) ? &logits : nullptr;
-
-			//! Training -> step_trained_transformer(ai.cpp) -> transformer_forward_block(forwardpass.cu)
-			if (!step_trained_transformer(history[pos], pos, target_logits))
-			{
-				return false;
-			}
-			//! ***********************************************
-
-			cached_prefix_tokens.push_back(history[pos]);
-		}
+		cached_prefix_tokens.insert(
+		    cached_prefix_tokens.end(), history.begin() + prefix_match, history.end());
 
 		size_t current_pos = history.size();
 
 		for (size_t step = 0; step < max_new_tokens; ++step)
 		{
-			std::unordered_set<uint32_t> recent_tokens;
-			if (config.temperature > 1e-4f && config.repetition_penalty > 1.0f)
-			{
-				const size_t lookback = std::min<size_t>(history.size(), 64);
-				for (size_t k = history.size() - lookback; k < history.size(); ++k)
-				{
-					if (history[k] != vocab::PAD)
-					{
-						recent_tokens.insert(history[k]);
-					}
-				}
-			}
+			const uint32_t active_stamp = mark_recent_window(history);
 
-			uint32_t token_id = sample_from_scores(logits, true, step, recent_tokens);
-			if (token_id == 0 || (is_stop_token(token_id) && step >= 4))
+			uint32_t token_id =
+			    sample_from_scores(logits_view, logits_count, true, step, active_stamp);
+			if (token_id == 0 || (is_stop_token(token_id) && step >= 1))
 			{
 				break;
 			}
 
 			last_predicted_token_id = token_id;
 
-			emit_token(parser.token_to_string(input, token_id));
+			if (!emit_token(parser.token_to_string(input, token_id)))
+			{
+				break;
+			}
 
 			history.push_back(token_id);
 			if (step + 1 < max_new_tokens)
@@ -789,7 +880,7 @@ bool AI::generate(const std::string& prompt,
 				{
 					break;
 				}
-				if (!step_trained_transformer(token_id, current_pos, &logits))
+				if (!step_trained_logits(token_id, current_pos, logits_view, logits_count))
 				{
 					return false;
 				}
@@ -801,9 +892,9 @@ bool AI::generate(const std::string& prompt,
 		return true;
 	}
 
-	const size_t context_token_count = input_elements_x_total / embedding_dim;
+	const size_t context_token_count = input_elements_x_total_ / embedding_dim;
 	std::vector<uint32_t> context_ids = parser.build_context_ids(tokens, context_token_count);
-	std::vector<float> prediction(target_elements_y_total, 0.0f);
+	std::vector<float> prediction(target_elements_y_total_, 0.0f);
 	std::vector<float> probabilities(vocabulary_size, 0.0f);
 
 	for (size_t step = 0; step < max_new_tokens; ++step)
@@ -813,34 +904,27 @@ bool AI::generate(const std::string& prompt,
 			return false;
 		}
 
-		std::unordered_set<uint32_t> recent_tokens;
-		if (config.temperature > 1e-4f && config.repetition_penalty > 1.0f)
-		{
-			const size_t lookback = std::min<size_t>(context_ids.size(), 64);
-			for (size_t k = context_ids.size() - lookback; k < context_ids.size(); ++k)
-			{
-				if (context_ids[k] != vocab::PAD)
-				{
-					recent_tokens.insert(context_ids[k]);
-				}
-			}
-		}
+		const uint32_t active_stamp = mark_recent_window(context_ids);
 
 		uint32_t token_id = 0;
 		if (download_probabilities(&gpu_activations, probabilities.data(), vocabulary_size))
 		{
-			token_id = sample_from_scores(probabilities, false, step, recent_tokens);
+			token_id = sample_from_scores(
+			    probabilities.data(), probabilities.size(), false, step, active_stamp);
 		}
 		if (token_id == 0 && !input.embedding_table.empty())
 		{
 			token_id = parser.decode_token(input, prediction);
 		}
-		if (token_id == 0 || (is_stop_token(token_id) && step >= 4))
+		if (token_id == 0 || (is_stop_token(token_id) && step >= 1))
 		{
 			break;
 		}
 
-		emit_token(parser.token_to_string(input, token_id));
+		if (!emit_token(parser.token_to_string(input, token_id)))
+		{
+			break;
+		}
 
 		std::rotate(context_ids.begin(), context_ids.begin() + 1, context_ids.end());
 		context_ids.back() = token_id;

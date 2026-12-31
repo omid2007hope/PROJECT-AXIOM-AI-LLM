@@ -19,22 +19,26 @@
 
 bool AI::build_training_graph(Optimizer& optimizer, Portion& portion)
 {
-	if (input_elements_x_total == 0 || target_elements_y_total == 0)
+	if (input_elements_x_total_ == 0 || target_elements_y_total_ == 0)
 		return false;
 
 	int buffer_index = portion.buffer_index;
 	synchronize_stream(&gpu_portion, buffer_index);
-	optimizer.load_context_window(portion);
+	if (!optimizer.load_context_window(portion))
+		return false;
 
 	if (portion.has_token_ids && portion.context_token_ids[buffer_index] != nullptr &&
 	    gpu_embeddings.d_table != nullptr)
 	{
-		upload_tokens_to_gpu(portion.context_token_ids[buffer_index],
-		                     portion.context_window_size,
-		                     portion.target_tokens[buffer_index],
-		                     portion.target_elements,
-		                     &gpu_portion,
-		                     buffer_index);
+		if (!upload_tokens_to_gpu(portion.context_token_ids[buffer_index],
+		                          portion.context_window_size,
+		                          portion.target_tokens[buffer_index],
+		                          portion.target_elements,
+		                          &gpu_portion,
+		                          buffer_index))
+		{
+			return false;
+		}
 	}
 
 	float lr = optimizer.learning_rate;
@@ -57,8 +61,8 @@ bool AI::build_training_graph(Optimizer& optimizer, Portion& portion)
 		                                 heads,
 		                                 ffn_dim,
 		                                 &gpu_activations,
-		                                 input_elements_x_total,
-		                                 target_elements_y_total,
+		                                 input_elements_x_total_,
+		                                 target_elements_y_total_,
 		                                 lr,
 		                                 buffer_index);
 	}
@@ -67,8 +71,8 @@ bool AI::build_training_graph(Optimizer& optimizer, Portion& portion)
 	                              &gpu_embeddings,
 	                              &gpu_weights,
 	                              &gpu_activations,
-	                              input_elements_x_total,
-	                              target_elements_y_total,
+	                              input_elements_x_total_,
+	                              target_elements_y_total_,
 	                              lr,
 	                              buffer_index);
 }
@@ -79,7 +83,7 @@ bool AI::launch_training_graph_step()
 		return false;
 	if (!launch_training_graph(&gpu_graph_execution, nullptr))
 		return false;
-	++pending_steps;
+	++pending_steps_;
 	++gpu_weights.step_count;
 	for (auto& lw : layer_weights)
 	{

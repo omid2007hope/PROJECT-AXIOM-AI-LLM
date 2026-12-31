@@ -40,8 +40,15 @@ extern "C" void get_hardware_specs(char* name_buf,
                                    double* peak_bandwidth_gb_s,
                                    double* peak_dense_tflops)
 {
+	int device_id = 0;
+	if (cudaGetDevice(&device_id) != cudaSuccess)
+	{
+		cudaGetLastError();
+		device_id = 0;
+	}
+
 	cudaDeviceProp prop;
-	cudaError_t prop_err = cudaGetDeviceProperties(&prop, 0);
+	cudaError_t prop_err = cudaGetDeviceProperties(&prop, device_id);
 	if (prop_err == cudaSuccess)
 	{
 		if (name_buf && name_buf_len > 0)
@@ -58,9 +65,9 @@ extern "C" void get_hardware_specs(char* name_buf,
 	}
 
 	int major = 0, minor = 0, bus_width = 0, mem_clk = 0, sm_clk = 0, sm_count = 0;
-	auto query_attr = [](int* out, cudaDeviceAttr attr, const char* label)
+	auto query_attr = [device_id](int* out, cudaDeviceAttr attr, const char* label)
 	{
-		cudaError_t err = cudaDeviceGetAttribute(out, attr, 0);
+		cudaError_t err = cudaDeviceGetAttribute(out, attr, device_id);
 		if (err != cudaSuccess)
 		{
 			std::fprintf(stderr,

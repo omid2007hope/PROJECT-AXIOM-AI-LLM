@@ -1191,6 +1191,12 @@ bool AxiomTokenizer::load_vocabulary(const std::filesystem::path& filepath, Inpu
 				return false;
 			}
 		}
+		if (in_axiom.peek() != std::char_traits<char>::eof())
+		{
+			std::cerr << "[!] Trailing unexpected bytes after BPE metadata in vocabulary file: "
+			          << filepath.filename().string() << "\n";
+			return false;
+		}
 		loaded_byte_pair = true;
 	}
 

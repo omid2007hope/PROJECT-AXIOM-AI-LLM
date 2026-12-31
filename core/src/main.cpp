@@ -596,7 +596,8 @@ void start_chat_engine(AI& ai,
 		std::cout << "\033[90m[..] Loading trained Axiom weights from: "
 		          << target_weights.filename().string() << "...\033[0m\n"
 		          << std::flush;
-		if (!ai.load_weights(target_weights.string(), expected_vocabulary_checksum))
+		if (!ai.load_weights(
+		        target_weights.string(), expected_vocabulary_checksum, true /* inference_only */))
 		{
 			std::cerr << "\033[31m[!] Failed to load model weights from: " << target_weights
 			          << "\033[0m\n"
@@ -655,7 +656,7 @@ void start_chat_engine(AI& ai,
 		    << " tokens mapped (active bound: "
 		    << (ai.active_vocab_size > 0 ? ai.active_vocab_size : ai.vocab_size) << ")\033[0m\n"
 		    << "\033[1;36m------------------------------------------------------------------------\033[0m\n"
-		    << "\033[90mCommands: 'exit' to quit | 'clear' to reset context | 'temp <val>' for sampling\033[0m\n"
+		    << "\033[90mCommands: 'exit' | 'clear' | 'temp <f>' | 'rep <f>' | 'topk <n>' | 'topp <f>' | 'max <n>' | 'mode raw|chat' | 'stats'\033[0m\n"
 		    << "\033[1;36m------------------------------------------------------------------------\033[0m\n";
 	}
 	else
@@ -668,13 +669,41 @@ void start_chat_engine(AI& ai,
 		return;
 	}
 
-	std::string chat_history = std::string("<|im_start|>system\n") + config::positive_prompt +
-	                           "\n\n" + config::negative_prompt + "<|im_end|>\n";
-	const size_t system_prompt_length = chat_history.size();
+	struct ChatTurn
+	{
+		std::string user;
+		std::string assistant;
+	};
+
+	const std::string system_prompt = std::string("<|im_start|>system\n") +
+	                                  config::positive_prompt + "\n\n" + config::negative_prompt +
+	                                  "<|im_end|>\n";
+	const size_t trained_max_context = config::context_window_size;
+	std::vector<ChatTurn> turns;
 
 	float current_temp = config::default_temperature;
-	size_t chat_count = 0;
+	float current_rep = config::default_repetition_penalty;
+	int current_top_k = config::default_top_k;
+	float current_top_p = config::default_top_p;
+	size_t current_max_tokens = config::max_output_tokens;
+	bool chat_mode = true;
 	std::string user_input;
+
+	auto format_chat_prompt = [&](const std::string& next_user_input) -> std::string
+	{
+		if (!chat_mode)
+		{
+			return next_user_input;
+		}
+		std::string prompt = system_prompt;
+		for (const ChatTurn& turn : turns)
+		{
+			prompt += "<|im_start|>user\n" + turn.user + "<|im_end|>\n<|im_start|><|assistance|>\n" +
+			          turn.assistant + "<|im_end|><|end_of_turn|>\n";
+		}
+		prompt += "<|im_start|>user\n" + next_user_input + "<|im_end|>\n<|im_start|><|assistance|>\n";
+		return prompt;
+	};
 
 	while (true)
 	{
@@ -704,8 +733,7 @@ void start_chat_engine(AI& ai,
 
 		if (user_input == "clear" || user_input == "reset")
 		{
-			chat_history.resize(system_prompt_length);
-			chat_count = 0;
+			turns.clear();
 			ai.clear_attention_cache();
 
 			std::cout << "\033[33m[Axiom] Context memory reset.\033[0m\n";
@@ -742,6 +770,171 @@ void start_chat_engine(AI& ai,
 			continue;
 		}
 
+		if (user_input.rfind("rep ", 0) == 0)
+		{
+			bool valid = false;
+			float parsed_value = 1.0f;
+			try
+			{
+				const std::string arg = user_input.substr(4);
+				size_t parsed_length = 0;
+				parsed_value = std::stof(arg, &parsed_length);
+				valid = (parsed_length == arg.size() && std::isfinite(parsed_value) &&
+				         parsed_value >= 1.0f && parsed_value <= 3.0f);
+			}
+			catch (...)
+			{
+				valid = false;
+			}
+			if (valid)
+			{
+				current_rep = parsed_value;
+				std::cout << "\033[33m[Axiom] Repetition penalty set to: " << current_rep
+				          << "\033[0m\n";
+			}
+			else
+			{
+				std::cout << "\033[31m[!] Invalid repetition penalty (expected 1.0 to 3.0).\033[0m\n";
+			}
+			continue;
+		}
+
+		if (user_input.rfind("topk ", 0) == 0)
+		{
+			bool valid = false;
+			int parsed_value = 0;
+			try
+			{
+				const std::string arg = user_input.substr(5);
+				size_t parsed_length = 0;
+				parsed_value = std::stoi(arg, &parsed_length);
+				valid = (parsed_length == arg.size() && parsed_value >= 0 && parsed_value <= 50000);
+			}
+			catch (...)
+			{
+				valid = false;
+			}
+			if (valid)
+			{
+				current_top_k = parsed_value;
+				std::cout << "\033[33m[Axiom] Top-K set to: " << current_top_k << "\033[0m\n";
+			}
+			else
+			{
+				std::cout << "\033[31m[!] Invalid topk value (expected 0 to 50000).\033[0m\n";
+			}
+			continue;
+		}
+
+		if (user_input.rfind("topp ", 0) == 0)
+		{
+			bool valid = false;
+			float parsed_value = 0.9f;
+			try
+			{
+				const std::string arg = user_input.substr(5);
+				size_t parsed_length = 0;
+				parsed_value = std::stof(arg, &parsed_length);
+				valid = (parsed_length == arg.size() && std::isfinite(parsed_value) &&
+				         parsed_value > 0.0f && parsed_value <= 1.0f);
+			}
+			catch (...)
+			{
+				valid = false;
+			}
+			if (valid)
+			{
+				current_top_p = parsed_value;
+				std::cout << "\033[33m[Axiom] Top-P set to: " << current_top_p << "\033[0m\n";
+			}
+			else
+			{
+				std::cout << "\033[31m[!] Invalid topp value (expected (0.0, 1.0]).\033[0m\n";
+			}
+			continue;
+		}
+
+		if (user_input.rfind("max ", 0) == 0)
+		{
+			bool valid = false;
+			unsigned long long parsed_value = 0;
+			try
+			{
+				const std::string arg = user_input.substr(4);
+				size_t parsed_length = 0;
+				parsed_value = std::stoull(arg, &parsed_length);
+				valid = (parsed_length == arg.size() && parsed_value >= 1ULL &&
+				         parsed_value <= trained_max_context);
+			}
+			catch (...)
+			{
+				valid = false;
+			}
+			if (valid)
+			{
+				current_max_tokens = static_cast<size_t>(parsed_value);
+				std::cout << "\033[33m[Axiom] Max output tokens set to: " << current_max_tokens
+				          << "\033[0m\n";
+			}
+			else
+			{
+				std::cout << "\033[31m[!] Invalid max tokens (expected 1 to " << trained_max_context
+				          << ").\033[0m\n";
+			}
+			continue;
+		}
+
+		if (user_input == "mode raw" || user_input == "mode chat")
+		{
+			chat_mode = (user_input == "mode chat");
+			ai.clear_attention_cache();
+			std::cout << "\033[33m[Axiom] Prompt mode set to: "
+			          << (chat_mode ? "chat" : "raw") << "\033[0m\n";
+			continue;
+		}
+
+		if (user_input == "stats")
+		{
+			size_t free_vram = 0;
+			size_t total_vram = 0;
+			get_gpu_telemetry(&free_vram, &total_vram);
+			FormatGuard fmt(std::cout);
+			std::cout << "\033[33m[Axiom Stats] mode=" << (chat_mode ? "chat" : "raw")
+			          << " | turns=" << turns.size()
+			          << " | cached_prefix=" << ai.cached_prefix_tokens.size() << "/"
+			          << ai.trained_cache_capacity << " | max_ctx=" << trained_max_context
+			          << " | temp=" << std::fixed << std::setprecision(2) << current_temp
+			          << " | rep=" << current_rep << " | topk=" << current_top_k
+			          << " | topp=" << current_top_p << " | max_new=" << current_max_tokens
+			          << " | VRAM=" << (free_vram / (1024ULL * 1024ULL)) << "/"
+			          << (total_vram / (1024ULL * 1024ULL)) << " MiB free\033[0m\n";
+			continue;
+		}
+
+		// Token-bounded RoPE ceiling: drop oldest turns before overflowing trained_max_context (INF-03)
+		std::string prompt = format_chat_prompt(user_input);
+		if (chat_mode)
+		{
+			std::vector<uint32_t> prompt_tokens = parser.tokenize_for_inference(input, prompt);
+			while (prompt_tokens.size() + current_max_tokens > trained_max_context &&
+			       !turns.empty())
+			{
+				turns.erase(turns.begin());
+				prompt = format_chat_prompt(user_input);
+				prompt_tokens = parser.tokenize_for_inference(input, prompt);
+			}
+		}
+
+		SamplingConfig sampling {};
+		sampling.temperature = current_temp;
+		sampling.top_k = current_top_k;
+		sampling.top_p = current_top_p;
+		sampling.repetition_penalty = current_rep;
+		if (chat_mode)
+		{
+			sampling.stop_sequences = {"<|im_end|>", "<|end_of_turn|>", "<|im_start|>"};
+		}
+
 		std::cout << "\n\033[1;32mAxiom ❯ \033[0m" << std::flush;
 		std::string assistant_reply;
 		auto t_start = std::chrono::steady_clock::now();
@@ -749,14 +942,11 @@ void start_chat_engine(AI& ai,
 		bool first_token = true;
 		size_t token_count = 0;
 
-		chat_history +=
-		    "<|im_start|>user\n" + user_input + "<|im_end|>\n<|im_start|><|assistance|>\n";
-
-		ai.generate(chat_history,
+		ai.generate(prompt,
 		            parser,
 		            input,
-		            config::max_output_tokens,
-		            SamplingConfig {current_temp, config::default_top_k, config::default_top_p},
+		            current_max_tokens,
+		            sampling,
 		            [&](const std::string& tok)
 		            {
 			            if (first_token)
@@ -777,18 +967,9 @@ void start_chat_engine(AI& ai,
 			            }
 		            });
 		std::cout << "\n";
-		chat_history += assistant_reply + "<|im_end|><|end_of_turn|>\n";
-		++chat_count;
-
-		while (chat_history.size() > 12288)
+		if (chat_mode)
 		{
-			const size_t next_turn =
-			    chat_history.find("<|im_start|>user\n", system_prompt_length + 1);
-			if (next_turn == std::string::npos)
-			{
-				break;
-			}
-			chat_history.erase(system_prompt_length, next_turn - system_prompt_length);
+			turns.push_back(ChatTurn {user_input, assistant_reply});
 		}
 
 		auto t_end = std::chrono::steady_clock::now();
@@ -899,7 +1080,9 @@ void start_inference_engine(AI& ai,
 		{
 			std::cout << "\033[1;36m[..] Loading model weights from: "
 			          << target_weights.filename().string() << "\033[0m\n";
-			if (ai.load_weights(target_weights.string(), expected_vocabulary_checksum))
+			if (ai.load_weights(target_weights.string(),
+			                    expected_vocabulary_checksum,
+			                    true /* inference_only */))
 			{
 				std::cout
 				    << "\033[1;32m[OK] Model weights successfully loaded into VRAM.\033[0m\n\n";
@@ -1139,8 +1322,10 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input)
 		                                bench_heads,
 		                                bench_ffn,
 		                                benchmark_layer_count,
-		                                config::transformer_random_seed)) &&
-		    ai.ensure_training_embeddings(false /* populate_host */) &&
+		                                config::transformer_random_seed,
+		                                false /* allocate_optimizer_states */)) &&
+		    ai.ensure_training_embeddings(false /* populate_host */,
+		                                  false /* allocate_optimizer_states */) &&
 		    ai.ensure_trained_cache(static_cast<size_t>(bench_passes + 16));
 		if (!bench_ready)
 		{
@@ -1148,6 +1333,10 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input)
 		}
 		else
 		{
+			const size_t active_vocab =
+			    (ai.active_vocab_size > 0 && ai.active_vocab_size <= ai.vocab_size)
+			        ? ai.active_vocab_size
+			        : ai.vocab_size;
 			std::vector<float> bench_logits;
 			for (int i = 0; i < 10; ++i)
 			{
@@ -1159,9 +1348,9 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input)
 			std::cout << "[..] Executing " << bench_passes
 			          << " Hardware-Timed KV-Cached Decode Steps (" << ai.layer_weights.size()
 			          << "-Layer Transformer + Readout + Tied LM Head, D=" << bench_dim
-			          << ", FFN=" << bench_ffn << ", V=" << ai.vocab_size << ")...\n";
+			          << ", FFN=" << bench_ffn << ", V=" << active_vocab << ")...\n";
 
-			telemetry.begin_inference();
+			telemetry.begin_inference(ai.compute_stream_);
 			for (int i = 0; i < bench_passes; ++i)
 			{
 				const uint32_t tok = vocab::TEXT_START_ID + static_cast<uint32_t>(i % 64);
@@ -1178,8 +1367,9 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input)
 			const size_t active_params =
 			    ai.layer_weights.size() *
 			        (4U * bench_dim * bench_dim + 3U * bench_dim * bench_ffn + 2U * bench_dim) +
-			    (ai.vocab_size * bench_dim) + bench_dim;
-			telemetry.end_inference(active_params, "INFERENCE DISPATCH LATENCY");
+			    (active_vocab * bench_dim) + bench_dim;
+			telemetry.end_inference(
+			    active_params, "INFERENCE DISPATCH LATENCY", ai.compute_stream_);
 			ai.release_trained_cache();
 		}
 
@@ -2517,6 +2707,7 @@ bool execute_training_session(AI& ai,
 		std::cout << "========================================================\n";
 	}
 
+	ai.release_training_state();
 	return true;
 }
 

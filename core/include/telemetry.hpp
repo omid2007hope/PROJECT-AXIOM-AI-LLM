@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -112,7 +113,7 @@ public:
 	}
 
 	// Call the exact nanosecond the user hits Enter or prompt inference starts
-	void begin_inference()
+	void begin_inference(void* stream = nullptr)
 	{
 		token_count = 0;
 		first_token_recorded = false;
@@ -120,7 +121,7 @@ public:
 		cpu_start = std::chrono::high_resolution_clock::now();
 		if (start_event)
 		{
-			record_cuda_event(start_event, nullptr);
+			record_cuda_event(start_event, stream);
 		}
 	}
 
@@ -143,11 +144,12 @@ public:
 
 	// Call when generation is completed
 	void end_inference(size_t total_model_parameters,
-	                   const std::string& title = "BARE-METAL HARDWARE SATURATION")
+	                   const std::string& title = "BARE-METAL HARDWARE SATURATION",
+	                   void* stream = nullptr)
 	{
 		if (stop_event)
 		{
-			record_cuda_event(stop_event, nullptr);
+			record_cuda_event(stop_event, stream);
 			sync_cuda_event(
 			    stop_event); // STRICT BARRIER: Wait for hardware execution to physically finish
 			total_gpu_ms = elapsed_cuda_events_ms(start_event, stop_event);

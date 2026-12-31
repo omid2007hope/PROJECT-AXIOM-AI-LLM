@@ -1804,6 +1804,61 @@ __global__ static void batched_gemm_multiply_kernel(const __nv_bfloat16* __restr
 //   common_dim               -> D / F / vocabulary_size
 //   transpose_a, transpose_b -> false, false
 //   stream                   -> s / stream
+// Column-coalesced M=1 BF16 GEMV for row-major W[K x N]: y[N] = x[K] * W[K x N].
+// 128 threads/block (4 x 32): each tx lane loads 8 contiguous BF16 weights via uint4 (64B/row),
+// while ty splits K across 32 rows and reduces in padded shared memory.
+__global__ static void gemv_bf16_kernel(const __nv_bfloat16* __restrict__ input_vector,
+                                        const __nv_bfloat16* __restrict__ weight_matrix,
+                                        __nv_bfloat16* __restrict__ output_vector,
+                                        int cols_b,
+                                        int common_dim)
+{
+	const int tx = threadIdx.x; // 0..3 (4 x 8 = 32 output columns per block)
+	const int ty = threadIdx.y; // 0..31 (K split lanes)
+	const int block_col_base = static_cast<int>(blockIdx.x) * 32;
+	const int col_base = block_col_base + tx * 8;
+
+	float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+	if (col_base + 8 <= cols_b)
+	{
+		const size_t stride_n = static_cast<size_t>(cols_b);
+		for (int k = ty; k < common_dim; k += 32)
+		{
+			const float x_val = __bfloat162float(__ldg(&input_vector[k]));
+			const uint4 packed = *reinterpret_cast<const uint4*>(
+			    weight_matrix + static_cast<size_t>(k) * stride_n + col_base);
+			const __nv_bfloat162* pairs = reinterpret_cast<const __nv_bfloat162*>(&packed);
+#pragma unroll
+			for (int p = 0; p < 4; ++p)
+			{
+				const float2 w_pair = __bfloat1622float2(pairs[p]);
+				acc[p * 2] = fmaf(x_val, w_pair.x, acc[p * 2]);
+				acc[p * 2 + 1] = fmaf(x_val, w_pair.y, acc[p * 2 + 1]);
+			}
+		}
+	}
+
+	__shared__ float shared_partial[32][33];
+#pragma unroll
+	for (int i = 0; i < 8; ++i)
+	{
+		shared_partial[ty][tx * 8 + i] = acc[i];
+	}
+	__syncthreads();
+
+	const int flat_tid = ty * 4 + tx;
+	if (flat_tid < 32 && (block_col_base + flat_tid) < cols_b)
+	{
+		float total = 0.0f;
+#pragma unroll
+		for (int r = 0; r < 32; ++r)
+		{
+			total += shared_partial[r][flat_tid];
+		}
+		output_vector[block_col_base + flat_tid] = __float2bfloat16(total);
+	}
+}
+
 extern "C" CUDA_API bool batched_gemm_multiply(const void* matrix_a,
                                                const void* matrix_b,
                                                void* matrix_c,
@@ -1820,6 +1875,21 @@ extern "C" CUDA_API bool batched_gemm_multiply(const void* matrix_a,
 	}
 
 	cudaStream_t s = (cudaStream_t)stream;
+
+	// Fast-path for M=1 autoregressive decode: coalesced 128-bit uint4 BF16 GEMV
+	const bool weight_aligned_16 = ((reinterpret_cast<uintptr_t>(matrix_b) & 15U) == 0U);
+	if (rows_a == 1 && !transpose_a && !transpose_b && (cols_b % 8 == 0) && weight_aligned_16)
+	{
+		dim3 block_dim(4, 32);
+		dim3 grid_dim(static_cast<unsigned int>((cols_b + 31) / 32));
+		gemv_bf16_kernel<<<grid_dim, block_dim, 0, s>>>(
+		    static_cast<const __nv_bfloat16*>(matrix_a),
+		    static_cast<const __nv_bfloat16*>(matrix_b),
+		    static_cast<__nv_bfloat16*>(matrix_c),
+		    cols_b,
+		    common_dim);
+		return CUDA_CHECK(cudaGetLastError());
+	}
 
 	// Fast-path: CUTLASS sm_89 Tensor Core MMA (m16n8k16 BF16 -> FP32 accumulate)
 	const bool use_large_tile = (rows_a >= 128 && cols_b >= 128 && common_dim >= 64);
@@ -3170,6 +3240,10 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
 		    hidden_dim,
 		    head_dim,
 		    attn_scale);
+		if (!CUDA_CHECK(cudaGetLastError()))
+		{
+			return false;
+		}
 
 		// 6. Output projection + residual add
 		if (!batched_gemm_multiply(scratch->d_attention_output,
@@ -3295,8 +3369,8 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
 
 // Single-token causal attention over KV cache [0..context_length-1], 1 warp/head (head_dim <= 256).
 //   query          -> scratch->d_query (forward_trained_step)
-//   key_cache      -> key_caches[l]
-//   value_cache    -> value_caches[l]
+//   key_cache      -> kv_key_caches[l]
+//   value_cache    -> kv_value_caches[l]
 //   output         -> scratch->d_attention_output
 //   context_length -> token_pos + 1
 //   embedding_dim  -> hidden_dim
@@ -3370,6 +3444,174 @@ __global__ static void cached_attention_kernel(const __nv_bfloat16* __restrict__
 			output[head_offset + d] = __float2bfloat16(acc[c] * inv_sum);
 		}
 	}
+}
+
+// Split-K FlashDecoding phase 1 for head_dim == 64 (16-byte aligned KV cache):
+// 128 threads/block = 16 groups of 8 threads; each 8-thread group reads one full 64-BF16 head
+// via coalesced 128-bit uint4 loads and maintains online softmax over its token stride.
+__global__ static void split_cached_attention_kernel(const __nv_bfloat16* __restrict__ query,
+                                                     const __nv_bfloat16* __restrict__ key_cache,
+                                                     const __nv_bfloat16* __restrict__ value_cache,
+                                                     float* __restrict__ split_partials,
+                                                     size_t context_length,
+                                                     size_t embedding_dim,
+                                                     size_t num_splits,
+                                                     float scale)
+{
+	const size_t head_index = blockIdx.x;
+	const size_t split_index = blockIdx.y;
+	const size_t head_offset = head_index * 64U;
+
+	const int group_id = threadIdx.x >> 3; // 0..15 (16 parallel tokens per block)
+	const int sub_lane = threadIdx.x & 7;  // 0..7  (8 threads x 8 BF16 = 64 head dims)
+
+	const uint4 q_packed =
+	    *reinterpret_cast<const uint4*>(query + head_offset + static_cast<size_t>(sub_lane) * 8U);
+	const __nv_bfloat162* q_pairs = reinterpret_cast<const __nv_bfloat162*>(&q_packed);
+	float q_vals[8];
+#pragma unroll
+	for (int p = 0; p < 4; ++p)
+	{
+		const float2 qf = __bfloat1622float2(q_pairs[p]);
+		q_vals[p * 2] = qf.x;
+		q_vals[p * 2 + 1] = qf.y;
+	}
+
+	const size_t tokens_per_split = (context_length + num_splits - 1U) / num_splits;
+	const size_t t_start = split_index * tokens_per_split;
+	const size_t t_end =
+	    (t_start + tokens_per_split < context_length) ? (t_start + tokens_per_split)
+	                                                  : context_length;
+
+	float acc[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+	float max_score = -1e30f;
+	float sum_exp = 0.0f;
+
+	for (size_t t = t_start + static_cast<size_t>(group_id); t < t_end; t += 16U)
+	{
+		const size_t row_base = t * embedding_dim + head_offset + static_cast<size_t>(sub_lane) * 8U;
+		const uint4 k_packed = *reinterpret_cast<const uint4*>(key_cache + row_base);
+		const __nv_bfloat162* k_pairs = reinterpret_cast<const __nv_bfloat162*>(&k_packed);
+
+		float dot = 0.0f;
+#pragma unroll
+		for (int p = 0; p < 4; ++p)
+		{
+			const float2 kf = __bfloat1622float2(k_pairs[p]);
+			dot = fmaf(q_vals[p * 2], kf.x, dot);
+			dot = fmaf(q_vals[p * 2 + 1], kf.y, dot);
+		}
+		// Reduce dot product across the 8 threads sharing this token
+		dot += __shfl_xor_sync(0xffffffff, dot, 4);
+		dot += __shfl_xor_sync(0xffffffff, dot, 2);
+		dot += __shfl_xor_sync(0xffffffff, dot, 1);
+
+		const float score = dot * scale;
+		const float new_max = fmaxf(max_score, score);
+		const float exp_prev = (sum_exp > 0.0f) ? expf(max_score - new_max) : 0.0f;
+		const float exp_curr = expf(score - new_max);
+		sum_exp = sum_exp * exp_prev + exp_curr;
+		max_score = new_max;
+
+		const uint4 v_packed = *reinterpret_cast<const uint4*>(value_cache + row_base);
+		const __nv_bfloat162* v_pairs = reinterpret_cast<const __nv_bfloat162*>(&v_packed);
+#pragma unroll
+		for (int p = 0; p < 4; ++p)
+		{
+			const float2 vf = __bfloat1622float2(v_pairs[p]);
+			acc[p * 2] = fmaf(exp_curr, vf.x, acc[p * 2] * exp_prev);
+			acc[p * 2 + 1] = fmaf(exp_curr, vf.y, acc[p * 2 + 1] * exp_prev);
+		}
+	}
+
+	__shared__ float shared_max[16];
+	__shared__ float shared_sum[16];
+	__shared__ float shared_acc[16][65];
+
+	if (sub_lane == 0)
+	{
+		shared_max[group_id] = max_score;
+		shared_sum[group_id] = sum_exp;
+	}
+#pragma unroll
+	for (int i = 0; i < 8; ++i)
+	{
+		shared_acc[group_id][sub_lane * 8 + i] = acc[i];
+	}
+	__syncthreads();
+
+	// Combine the 16 group partials into one (O[64], m, l) slot for (head_index, split_index)
+	if (threadIdx.x < 64)
+	{
+		float split_max = -1e30f;
+#pragma unroll
+		for (int g = 0; g < 16; ++g)
+		{
+			if (shared_sum[g] > 0.0f)
+			{
+				split_max = fmaxf(split_max, shared_max[g]);
+			}
+		}
+
+		float split_sum = 0.0f;
+		float split_out = 0.0f;
+#pragma unroll
+		for (int g = 0; g < 16; ++g)
+		{
+			if (shared_sum[g] > 0.0f)
+			{
+				const float factor = expf(shared_max[g] - split_max);
+				split_sum += factor * shared_sum[g];
+				split_out += factor * shared_acc[g][threadIdx.x];
+			}
+		}
+
+		constexpr size_t slot_stride = 66U; // 64 output floats + max + sum
+		float* slot = split_partials + (head_index * num_splits + split_index) * slot_stride;
+		slot[threadIdx.x] = split_out;
+		if (threadIdx.x == 0)
+		{
+			slot[64] = split_max;
+			slot[65] = split_sum;
+		}
+	}
+}
+
+// Split-K FlashDecoding phase 2: log-sum-exp reduction across num_splits for head_dim == 64.
+__global__ static void reduce_split_attention_kernel(const float* __restrict__ split_partials,
+                                                     __nv_bfloat16* __restrict__ output,
+                                                     size_t num_splits)
+{
+	const size_t head_index = blockIdx.x;
+	const int d = threadIdx.x; // 0..63
+	constexpr size_t slot_stride = 66U;
+	const float* head_slots = split_partials + head_index * num_splits * slot_stride;
+
+	float global_max = -1e30f;
+	for (size_t s = 0; s < num_splits; ++s)
+	{
+		const float l_s = head_slots[s * slot_stride + 65U];
+		if (l_s > 0.0f)
+		{
+			global_max = fmaxf(global_max, head_slots[s * slot_stride + 64U]);
+		}
+	}
+
+	float global_sum = 0.0f;
+	float global_out = 0.0f;
+	for (size_t s = 0; s < num_splits; ++s)
+	{
+		const float l_s = head_slots[s * slot_stride + 65U];
+		if (l_s > 0.0f)
+		{
+			const float factor = expf(head_slots[s * slot_stride + 64U] - global_max);
+			global_sum += factor * l_s;
+			global_out += factor * head_slots[s * slot_stride + d];
+		}
+	}
+
+	const float inv_sum = (global_sum > 1e-12f) ? (1.0f / global_sum) : 0.0f;
+	output[head_index * 64U + d] = __float2bfloat16(global_out * inv_sum);
 }
 
 // Single-token KV-cached decode step through all layers; writes optional final logits. Caller: ai.cpp (AI::step_trained).
@@ -3565,15 +3807,71 @@ extern "C" CUDA_API bool forward_trained_step(uint32_t token_id,
 			return false;
 		}
 
-		cached_attention_kernel<<<static_cast<unsigned int>(num_heads), 32, 0, s>>>(
-		    static_cast<const __nv_bfloat16*>(scratch->d_query),
-		    static_cast<const __nv_bfloat16*>(kv_key_caches[l]),
-		    static_cast<const __nv_bfloat16*>(kv_value_caches[l]),
-		    static_cast<__nv_bfloat16*>(scratch->d_attention_output),
-		    static_cast<size_t>(token_pos) + 1U,
-		    hidden_dim,
-		    head_dim,
-		    attn_scale);
+		const size_t context_length = static_cast<size_t>(token_pos) + 1U;
+		const bool split_aligned_16 =
+		    (((reinterpret_cast<uintptr_t>(scratch->d_query) |
+		       reinterpret_cast<uintptr_t>(kv_key_caches[l]) |
+		       reinterpret_cast<uintptr_t>(kv_value_caches[l])) &
+		      15U) == 0U);
+		if (head_dim == 64U && context_length >= 128U && split_aligned_16)
+		{
+			const size_t num_splits = (context_length >= 512U) ? 16U : 8U;
+			const size_t required_bytes = num_heads * num_splits * 66U * sizeof(float);
+			if (!scratch->d_bwd_scratch || scratch->bwd_scratch_bytes < required_bytes)
+			{
+				if (scratch->d_bwd_scratch)
+				{
+					cudaFree(scratch->d_bwd_scratch);
+					scratch->d_bwd_scratch = nullptr;
+					scratch->bwd_scratch_bytes = 0;
+				}
+				if (!CUDA_CHECK(cudaMalloc(&scratch->d_bwd_scratch, required_bytes)))
+				{
+					return false;
+				}
+				scratch->bwd_scratch_bytes = required_bytes;
+			}
+
+			dim3 split_grid(static_cast<unsigned int>(num_heads),
+			                static_cast<unsigned int>(num_splits));
+			split_cached_attention_kernel<<<split_grid, 128, 0, s>>>(
+			    static_cast<const __nv_bfloat16*>(scratch->d_query),
+			    static_cast<const __nv_bfloat16*>(kv_key_caches[l]),
+			    static_cast<const __nv_bfloat16*>(kv_value_caches[l]),
+			    static_cast<float*>(scratch->d_bwd_scratch),
+			    context_length,
+			    hidden_dim,
+			    num_splits,
+			    attn_scale);
+			if (!CUDA_CHECK(cudaGetLastError()))
+			{
+				return false;
+			}
+			reduce_split_attention_kernel<<<static_cast<unsigned int>(num_heads), 64, 0, s>>>(
+			    static_cast<const float*>(scratch->d_bwd_scratch),
+			    static_cast<__nv_bfloat16*>(scratch->d_attention_output),
+			    num_splits);
+			if (!CUDA_CHECK(cudaGetLastError()))
+			{
+				return false;
+			}
+		}
+		else
+		{
+			cached_attention_kernel<<<static_cast<unsigned int>(num_heads), 32, 0, s>>>(
+			    static_cast<const __nv_bfloat16*>(scratch->d_query),
+			    static_cast<const __nv_bfloat16*>(kv_key_caches[l]),
+			    static_cast<const __nv_bfloat16*>(kv_value_caches[l]),
+			    static_cast<__nv_bfloat16*>(scratch->d_attention_output),
+			    context_length,
+			    hidden_dim,
+			    head_dim,
+			    attn_scale);
+			if (!CUDA_CHECK(cudaGetLastError()))
+			{
+				return false;
+			}
+		}
 
 		if (!batched_gemm_multiply(scratch->d_attention_output,
 		                           layers[l].d_output_weights,
