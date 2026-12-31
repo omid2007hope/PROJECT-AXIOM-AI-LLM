@@ -3646,6 +3646,7 @@ int main(int argc, char* argv[])
 		const std::filesystem::path repo_root = core_dir_probe.parent_path();
 		std::error_code ui_ec;
 		const std::vector<std::filesystem::path> ui_exe_candidates = {
+		    repo_root / "ui" / "release" / "win-unpacked" / "Axiom.exe",
 		    repo_root / "Axiom.exe",
 		    repo_root / "ui" / "release" / "Axiom.exe",
 		    core_dir_probe / "Axiom.exe"};

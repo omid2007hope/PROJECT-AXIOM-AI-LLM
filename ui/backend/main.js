@@ -20,6 +20,12 @@ const { AxiomProcessManager } = require('./engine_bridge');
 // Keep Chromium off discrete CUDA VRAM so 100% of GPU memory stays dedicated to Axiom
 app.disableHardwareAcceleration();
 
+// Prevent duplicate launches from colliding on portable %TEMP% extraction
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+}
+
 let mainWindow = null;
 const engine = new AxiomProcessManager();
 
@@ -83,14 +89,23 @@ ipcMain.handle('axiom:stop', async () => {
   await engine.stop();
 });
 
-app.whenReady().then(() => {
-  createMainWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
+if (hasSingleInstanceLock) {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
     }
   });
-});
+
+  app.whenReady().then(() => {
+    createMainWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow();
+      }
+    });
+  });
+}
 
 app.on('before-quit', () => {
   engine.stop();

@@ -58,6 +58,17 @@ async function runBridgeTests() {
   assert.ok(typeof status.device === 'string' && status.device.length > 0, 'Status includes real GPU device');
   assert.ok(status.vram_total_mb > 0, 'Status includes real VRAM total');
 
+  // Regression: if a %TEMP% unpacked coreDir loses app.exe/test.exe, recover dynamically via workspaceDir
+  const os = require('os');
+  const path = require('path');
+  const fs = require('fs');
+  const missingTempCore = path.join(os.tmpdir(), 'axiom_missing_temp_core', 'resources', 'core');
+  const resilient = new AxiomProcessManager({ coreDir: missingTempCore });
+  const recoveredApp = resilient.resolveExecutable('--bulk');
+  const recoveredTest = resilient.resolveExecutable('--test');
+  assert.ok(fs.existsSync(recoveredApp), `Expected fallback app.exe to exist: ${recoveredApp}`);
+  assert.ok(fs.existsSync(recoveredTest), `Expected fallback test.exe to exist: ${recoveredTest}`);
+
   unsub();
   console.log(
     `[PASS] AxiomProcessManager bridge verified (GPU: ${status.device}, ${status.arch}, ${status.vram_free_mb}/${status.vram_total_mb} MiB free)`

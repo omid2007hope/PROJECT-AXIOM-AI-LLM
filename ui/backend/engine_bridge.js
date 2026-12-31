@@ -34,22 +34,58 @@ function classifyLogLevel(line) {
   return 'info';
 }
 
-function resolveCoreDirectory(customCoreDir) {
-  const candidates = [];
-  if (customCoreDir) candidates.push(customCoreDir);
-  if (process.resourcesPath) {
-    candidates.push(path.join(process.resourcesPath, 'core'));
-  }
-  candidates.push(path.resolve(__dirname, '..', '..', 'core'));
-  candidates.push(path.resolve(process.cwd(), 'core'));
-  candidates.push(path.resolve(process.cwd(), '..', 'core'));
+function collectCoreDirectories(customCoreDir, workspaceDir) {
+  const seen = new Set();
+  const dirs = [];
+  const add = (dir) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (resolved.includes('.asar')) return;
+    const key = resolved.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(resolved);
+    }
+  };
 
+  add(customCoreDir);
+  if (process.resourcesPath) {
+    add(path.join(process.resourcesPath, 'core'));
+  }
+  add(workspaceDir);
+
+  const searchRoots = [
+    process.env.PORTABLE_EXECUTABLE_DIR,
+    process.cwd(),
+    path.resolve(__dirname, '..', '..'),
+  ].filter((p) => p && !p.includes('.asar'));
+
+  for (const root of searchRoots) {
+    let cursor = path.resolve(root);
+    for (let depth = 0; depth < 5; depth += 1) {
+      add(cursor);
+      add(path.join(cursor, 'core'));
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
+  }
+  return dirs;
+}
+
+function resolveCoreDirectory(customCoreDir, workspaceDir) {
+  const candidates = collectCoreDirectories(customCoreDir, workspaceDir);
   for (const dir of candidates) {
-    if (fs.existsSync(path.join(dir, 'app.exe')) || fs.existsSync(path.join(dir, 'Makefile'))) {
+    if (fs.existsSync(path.join(dir, 'app.exe'))) {
       return dir;
     }
   }
-  return path.resolve(__dirname, '..', '..', 'core');
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'Makefile'))) {
+      return dir;
+    }
+  }
+  return candidates[0] || path.resolve(__dirname, '..', '..', 'core');
 }
 
 function isInsideTempDir(targetPath) {
@@ -114,8 +150,9 @@ function sanitizeArgs(args) {
 
 class AxiomProcessManager {
   constructor(options = {}) {
-    this.coreDir = resolveCoreDirectory(options.coreDir);
-    this.workspaceDir = resolveWorkspaceDirectory(options.workspaceDir, this.coreDir);
+    this.customCoreDir = options.coreDir || null;
+    this.workspaceDir = resolveWorkspaceDirectory(options.workspaceDir, this.customCoreDir);
+    this.coreDir = resolveCoreDirectory(this.customCoreDir, this.workspaceDir);
     this.activeProc = null;
     this.activeMode = null;
     this.currentSuite = null;
@@ -142,13 +179,25 @@ class AxiomProcessManager {
 
   resolveExecutable(mode) {
     const exeName = mode === '--test' ? 'test.exe' : 'app.exe';
-    const exePath = path.join(this.coreDir, exeName);
-    if (fs.existsSync(exePath)) return exePath;
-    if (mode === '--test') {
-      const fallback = path.join(this.coreDir, 'app.exe');
-      if (fs.existsSync(fallback)) return fallback;
+    const candidateDirs = collectCoreDirectories(this.customCoreDir, this.workspaceDir);
+
+    for (const dir of candidateDirs) {
+      const candidate = path.join(dir, exeName);
+      if (fs.existsSync(candidate)) {
+        this.coreDir = dir;
+        return candidate;
+      }
     }
-    return exePath;
+    if (mode === '--test') {
+      for (const dir of candidateDirs) {
+        const fallback = path.join(dir, 'app.exe');
+        if (fs.existsSync(fallback)) {
+          this.coreDir = dir;
+          return fallback;
+        }
+      }
+    }
+    return path.join(this.coreDir, exeName);
   }
 
   handleLine(rawLine, streamName) {
