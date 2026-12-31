@@ -2208,115 +2208,8 @@ __global__ static void flash_attention_kernel(const __nv_bfloat16* __restrict__ 
 		const size_t tile_len =
 		    (kv_start + key_tile <= sequence_length) ? key_tile : (sequence_length - kv_start);
 
-#pragma unrollFirst, a quick reality check on the defense - contractor angle : **DARPA,            \
-    Lockheed Martin,                                                                               \
-    and Northrop Grumman do not have a single universal "gem" `.clang -                            \
-        format` file.**In defense / aerospace(like Lockheed's **JSF AV C++** or safety-critical **MISRA / AUTOSAR** programs), *formatting* is only a small hygiene layer—correctness and auditability are enforced by **static analyzers** (clang-tidy, Helix QAC, Coverity, CodeQL) and **CI/CD gates**, not a magic formatting preset. On the formatting side, teams standardize on a **pinned `.clang-format` version** (usually based on **LLVM** or **Google**) so every engineer and CI runner produces byte-identical output.
-
-		Here is how to lock down **verification across all files **,
-		    **version / standard pinning **,
-		    and**one -
-		        click formatting across all projects **.
-
-		            -- -
-
-		            ## #1. Lock the Standard &Version(No Drift)
-
-		            * **Pin the exact tool version **in CI and locally(
-		                    e.g., `clang - format-- version`)
-		                    .Different LLVM major releases can change line -
-		        breaking penalties.***Put `.clang -
-		        format` at the repo root **(or a shared template repo) and use `-
-		        style = file` everywhere.***Verify compliance without mutating *
-				                *(dry - run / diff gate)
-			: ***Linux / macOS / Git Bash : **
-```bash git ls - files '*.cpp' '*.hpp' '*.c' '*.h' '*.cu' '*.cuh' |
-				        xargs - r clang - format-- dry - run-- Werror - style =
-		                    file
-
-```
-
-		                    * **Windows(PowerShell)
-		    : **
-```powershell $files = Get - ChildItem - Path src,
-		        include - Recurse - Include *.cpp, *.hpp, *.c, *.h, *.cu,
-		        *.cuh - ErrorAction SilentlyContinue foreach ($f in $files)
-		{
-			clang - format-- dry - run-- Werror - style =
-			    file $f.FullName if ($LASTEXITCODE - ne 0) {exit 1}
-		}
-
-		```
-
-		        ***For `clang -
-		    format` versions that don't support `--Werror`**, compare `clang-format -style=file "$f"` against `"$f"` with `diff -u` / `git diff --exit-code`.
-
-		    -- -
-
-		    ## #2. One -
-		    Click Format Across * All *
-		        Projects
-
-		        IDE "Format Document" only touches the active file.To format **every file across
-		            every project **in one click,
-		    wire a * * Task * *(in AntiGravity / VS Code) or a single script :
-
-		        1. Create a reusable script,
-		    e.g. `tools / format - all.ps1` (adjust project roots as needed)
-		    :
-```powershell param([string[]] $Roots = @(".")) $exts =
-		        @("*.cpp", "*.hpp", "*.c", "*.h", "*.cu", "*.cuh") foreach ($root in $Roots)
-		{
-			if (-not(Test - Path $root))
-			{
-				continue
-			}
-			Get - ChildItem - Path $root - Recurse - Include $exts |
-			    Where -
-			        Object {$_.FullName - notmatch '\\(build|out|third_party|external|\.git)\\'} |
-			    ForEach - Object
-			{
-				clang - format - i - style = file $_.FullName
-			}
-		}
-
-		```
-
-		        2. Add a Task in `.vscode /
-		        tasks.json` (or workspace tasks) so you can run it from Command Palette / one -
-		    click task runner :
-```json
-		{
-			"version" : "2.0.0", "tasks" : [ {
-				"label" : "Clang-Format: All Projects (Verify)",
-				"type" : "shell",
-				"command" :
-					"pwsh -NoProfile -File tools/format-all.ps1 -Roots C:\\proj1,C:\\proj2; git status --short"
-			} ]
-		}
-
-		```
-
-		            3. *
-		            *Verify after running
-		    : **Always check `git diff-- stat` (or run the `--dry - run-- Werror` check right after)
-		          so you confirm zero remaining formatting drift and didn't accidentally touch vendored/generated code.
-
-		      -- -
-
-		      ## #3. Pair Formatting with Real "No-Fuck-Around" Verification
-
-		          If you want defense -
-		        grade rigor rather than just pretty spacing :
-
-		    ***Pre -
-		    commit / CI check : **Run the dry - run `clang - format` gate** and
-		    ** `clang -
-		        tidy` (with a checked - in `.clang - tidy`) on changed translation units.*
-		                **Submodule /
-		            vendored isolation : **Exclude third -
-		        party and generated build trees explicitly so bulk formatting never creates noisy
-		            diffs.for (size_t step = 0; step < key_tile; step += 4)
+#pragma unroll
+		for (size_t step = 0; step < key_tile; step += 4)
 		{
 			const size_t local_row = step + static_cast<size_t>(warp_id);
 			if (local_row < tile_len)
@@ -2983,6 +2876,80 @@ extern "C" CUDA_API bool transformer_forward_block(void* hidden_states,
 	return CUDA_CHECK(cudaGetLastError());
 }
 
+// Batched causal attention over KV cache [0..start_pos + q_idx], 1 warp per (token, head).
+__global__ static void prefill_attention_kernel(const __nv_bfloat16* __restrict__ queries,
+                                                const __nv_bfloat16* __restrict__ key_cache,
+                                                const __nv_bfloat16* __restrict__ value_cache,
+                                                __nv_bfloat16* __restrict__ outputs,
+                                                size_t start_pos,
+                                                size_t embedding_dim,
+                                                size_t head_dim,
+                                                float scale)
+{
+	const size_t query_index = blockIdx.x;
+	const size_t head_index = blockIdx.y;
+	const size_t head_offset = head_index * head_dim;
+	const size_t query_offset = query_index * embedding_dim + head_offset;
+	const size_t context_length = start_pos + query_index + 1U;
+	const int lane = threadIdx.x & 31;
+
+	constexpr int max_chunks = 8; // Supports head_dim up to 256
+	float q_vals[max_chunks];
+	float acc[max_chunks];
+	const int chunks = static_cast<int>((head_dim + 31U) / 32U);
+	for (int c = 0; c < chunks && c < max_chunks; ++c)
+	{
+		const size_t d = static_cast<size_t>(lane + c * 32);
+		q_vals[c] = (d < head_dim) ? __bfloat162float(queries[query_offset + d]) : 0.0f;
+		acc[c] = 0.0f;
+	}
+
+	float max_score = -1e30f;
+	float sum_exp = 0.0f;
+	for (size_t t = 0; t < context_length; ++t)
+	{
+		const size_t row_base = t * embedding_dim + head_offset;
+		float dot = 0.0f;
+		for (int c = 0; c < chunks && c < max_chunks; ++c)
+		{
+			const size_t d = static_cast<size_t>(lane + c * 32);
+			if (d < head_dim)
+			{
+				dot += q_vals[c] * __bfloat162float(key_cache[row_base + d]);
+			}
+		}
+#pragma unroll
+		for (int offset = 16; offset > 0; offset >>= 1)
+		{
+			dot += __shfl_xor_sync(0xffffffff, dot, offset);
+		}
+		const float score = dot * scale;
+		const float new_max = fmaxf(max_score, score);
+		const float exp_prev = (sum_exp > 0.0f) ? expf(max_score - new_max) : 0.0f;
+		const float exp_curr = expf(score - new_max);
+		sum_exp = sum_exp * exp_prev + exp_curr;
+		max_score = new_max;
+		for (int c = 0; c < chunks && c < max_chunks; ++c)
+		{
+			const size_t d = static_cast<size_t>(lane + c * 32);
+			if (d < head_dim)
+			{
+				acc[c] = acc[c] * exp_prev + exp_curr * __bfloat162float(value_cache[row_base + d]);
+			}
+		}
+	}
+
+	const float inv_sum = (sum_exp > 1e-12f) ? (1.0f / sum_exp) : 0.0f;
+	for (int c = 0; c < chunks && c < max_chunks; ++c)
+	{
+		const size_t d = static_cast<size_t>(lane + c * 32);
+		if (d < head_dim)
+		{
+			outputs[query_offset + d] = __float2bfloat16(acc[c] * inv_sum);
+		}
+	}
+}
+
 extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
                                                         size_t start_pos,
                                                         size_t token_count,
@@ -2991,8 +2958,8 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
                                                         size_t transformer_layer_count,
                                                         size_t num_heads,
                                                         size_t ffn_dim,
-                                                        void* const* key_caches,
-                                                        void* const* value_caches,
+                                                        void* const* kv_key_caches,
+                                                        void* const* kv_value_caches,
                                                         size_t max_sequence_length,
                                                         GpuActivations* scratch,
                                                         float* out_logits,
@@ -3000,7 +2967,7 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
 {
 	if (!d_token_ids || token_count == 0 || !embeddings || !embeddings->d_table ||
 	    embeddings->embedding_dim == 0 || !layers || transformer_layer_count == 0 || num_heads == 0 ||
-	    ffn_dim == 0 || !key_caches || !value_caches || !scratch ||
+	    ffn_dim == 0 || !kv_key_caches || !kv_value_caches || !scratch ||
 	    (embeddings->embedding_dim % num_heads) != 0 ||
 	    start_pos + token_count > max_sequence_length)
 	{
@@ -3022,7 +2989,6 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
 	cudaStream_t s = static_cast<cudaStream_t>(stream);
 
 	const size_t total_seq_dim = token_count * hidden_dim;
-
 	const size_t total_seq_ffn = token_count * ffn_dim;
 
 	// Memory allocation
@@ -3088,7 +3054,6 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
 		fprintf(stderr, "transformer_forward_block_chat: scratch VRAM allocation failed\n");
 		return false;
 	}
-	// ************************************
 
 	launch_gather_embeddings_batched(static_cast<const uint32_t*>(d_token_ids),
 	                                 embeddings->d_table,
@@ -3101,28 +3066,219 @@ extern "C" CUDA_API bool transformer_forward_block_chat(const void* d_token_ids,
 	const int S = static_cast<int>(token_count);
 	const int D = static_cast<int>(hidden_dim);
 	const int F = static_cast<int>(ffn_dim);
-
 	const int norm_threads =
 	    static_cast<int>(std::max<size_t>(32, std::min<size_t>(1024, hidden_dim)));
-
-	const int add_thread = 256;
-	const int add_block = static_cast<int>((total_seq_dim + add_thread - 1) / add_thread);
-
-	const int attn_scale = 1 / sqrtf(head_dim);
-	const int cache_offset = start_pos * hidden_dim;
-	const int slice_bytes = total_seq_dim * sizeof(__nv_bfloat16);
+	const int add_threads = 256;
+	const int add_blocks = static_cast<int>((total_seq_dim + add_threads - 1) / add_threads);
+	const float attn_scale = 1.0f / sqrtf(static_cast<float>(head_dim));
+	const size_t cache_offset = start_pos * hidden_dim;
+	const size_t slice_bytes = total_seq_dim * sizeof(__nv_bfloat16);
+	const dim3 prefill_grid(static_cast<unsigned int>(token_count),
+	                        static_cast<unsigned int>(num_heads));
 
 	for (size_t i = 0; i < transformer_layer_count; ++i)
 	{
-		if (!layers[i].d_query_weights || !key_caches[i] || !alue_caches[i])
+		if (!layers[i].d_query_weights || !kv_key_caches[i] || !kv_value_caches[i])
+		{
+			fprintf(stderr, "transformer_forward_block_chat: missing layer %zu buffers\n", i);
+			return false;
+		}
+
+		// 1. Pre-Norm
+		normalize_tokens_kernel<<<S, norm_threads, 0, s>>>(
+		    static_cast<const __nv_bfloat16*>(scratch->d_output),
+		    static_cast<__nv_bfloat16*>(scratch->d_normalized_attention),
+		    nullptr,
+		    S,
+		    hidden_dim,
+		    AXIOM_NORM_EPSILON,
+		    static_cast<const __nv_bfloat16*>(layers[i].attention_scale));
+
+		// 2. Batched Q, K, V projections
+		if (!batched_gemm_multiply(scratch->d_normalized_attention,
+		                           layers[i].d_query_weights,
+		                           scratch->d_query,
+		                           S,
+		                           D,
+		                           D,
+		                           false,
+		                           false,
+		                           s) ||
+		    !batched_gemm_multiply(scratch->d_normalized_attention,
+		                           layers[i].d_key_weights,
+		                           scratch->d_key,
+		                           S,
+		                           D,
+		                           D,
+		                           false,
+		                           false,
+		                           s) ||
+		    !batched_gemm_multiply(scratch->d_normalized_attention,
+		                           layers[i].d_value_weights,
+		                           scratch->d_value,
+		                           S,
+		                           D,
+		                           D,
+		                           false,
+		                           false,
+		                           s))
+		{
+			fprintf(stderr, "transformer_forward_block_chat: QKV GEMM failed at layer %zu\n", i);
+			return false;
+		}
+
+		// 3. RoPE with base position = start_pos
+		launch_rope_offset(scratch->d_query,
+		                   scratch->d_key,
+		                   static_cast<int>(start_pos),
+		                   S,
+		                   static_cast<int>(num_heads),
+		                   static_cast<int>(head_dim),
+		                   AXIOM_ROPE_THETA,
+		                   s);
+
+		// 4. Write new K/V slice into KV cache at [start_pos .. start_pos + token_count - 1]
+		__nv_bfloat16* k_slot = static_cast<__nv_bfloat16*>(kv_key_caches[i]) + cache_offset;
+		__nv_bfloat16* v_slot = static_cast<__nv_bfloat16*>(kv_value_caches[i]) + cache_offset;
+		if (!CUDA_CHECK(cudaMemcpyAsync(
+		        k_slot, scratch->d_key, slice_bytes, cudaMemcpyDeviceToDevice, s)) ||
+		    !CUDA_CHECK(cudaMemcpyAsync(
+		        v_slot, scratch->d_value, slice_bytes, cudaMemcpyDeviceToDevice, s)))
 		{
 			return false;
 		}
-		
 
+		// 5. Batched causal attention over cached [0 .. start_pos + q_idx]
+		prefill_attention_kernel<<<prefill_grid, 32, 0, s>>>(
+		    static_cast<const __nv_bfloat16*>(scratch->d_query),
+		    static_cast<const __nv_bfloat16*>(kv_key_caches[i]),
+		    static_cast<const __nv_bfloat16*>(kv_value_caches[i]),
+		    static_cast<__nv_bfloat16*>(scratch->d_attention_output),
+		    start_pos,
+		    hidden_dim,
+		    head_dim,
+		    attn_scale);
 
-
+		// 6. Output projection + residual add
+		if (!batched_gemm_multiply(scratch->d_attention_output,
+		                           layers[i].d_output_weights,
+		                           scratch->d_ffn_output,
+		                           S,
+		                           D,
+		                           D,
+		                           false,
+		                           false,
+		                           s))
+		{
+			fprintf(stderr, "transformer_forward_block_chat: O GEMM failed at layer %zu\n", i);
+			return false;
 		}
+		tensor_add_inplace_kernel<<<add_blocks, add_threads, 0, s>>>(
+		    static_cast<__nv_bfloat16*>(scratch->d_output),
+		    static_cast<const __nv_bfloat16*>(scratch->d_ffn_output),
+		    total_seq_dim);
+
+		// 7. Post-Norm
+		normalize_tokens_kernel<<<S, norm_threads, 0, s>>>(
+		    static_cast<const __nv_bfloat16*>(scratch->d_output),
+		    static_cast<__nv_bfloat16*>(scratch->d_normalized_feedforward),
+		    nullptr,
+		    S,
+		    hidden_dim,
+		    AXIOM_NORM_EPSILON,
+		    static_cast<const __nv_bfloat16*>(layers[i].feedforward_scale));
+
+		// 8. Feed-forward (MoE or dense SwiGLU) + residual add
+		if (layers[i].enable_moe && layers[i].d_router_weights)
+		{
+			if (!compute_mixture_experts(scratch->d_normalized_feedforward,
+			                             scratch->d_ffn_output,
+			                             &layers[i],
+			                             scratch,
+			                             token_count,
+			                             hidden_dim,
+			                             ffn_dim,
+			                             s))
+			{
+				fprintf(stderr, "transformer_forward_block_chat: MoE failed at layer %zu\n", i);
+				return false;
+			}
+		}
+		else
+		{
+			if (!batched_gemm_multiply(scratch->d_normalized_feedforward,
+			                           layers[i].d_gate_weights,
+			                           scratch->d_intermediate_gate,
+			                           S,
+			                           F,
+			                           D,
+			                           false,
+			                           false,
+			                           s) ||
+			    !batched_gemm_multiply(scratch->d_normalized_feedforward,
+			                           layers[i].d_up_weights,
+			                           scratch->d_intermediate_up,
+			                           S,
+			                           F,
+			                           D,
+			                           false,
+			                           false,
+			                           s) ||
+			    !swiglu_forward(scratch->d_intermediate_gate,
+			                    scratch->d_intermediate_up,
+			                    scratch->d_intermediate_swiglu,
+			                    total_seq_ffn,
+			                    s) ||
+			    !batched_gemm_multiply(scratch->d_intermediate_swiglu,
+			                           layers[i].d_down_weights,
+			                           scratch->d_ffn_output,
+			                           S,
+			                           D,
+			                           F,
+			                           false,
+			                           false,
+			                           s))
+			{
+				fprintf(stderr, "transformer_forward_block_chat: FFN failed at layer %zu\n", i);
+				return false;
+			}
+		}
+		tensor_add_inplace_kernel<<<add_blocks, add_threads, 0, s>>>(
+		    static_cast<__nv_bfloat16*>(scratch->d_output),
+		    static_cast<const __nv_bfloat16*>(scratch->d_ffn_output),
+		    total_seq_dim);
+	}
+
+	// Compute LM-head logits only for the final token row (token_count - 1)
+	if (out_logits)
+	{
+		const __nv_bfloat16* last_hidden =
+		    static_cast<const __nv_bfloat16*>(scratch->d_output) + (token_count - 1U) * hidden_dim;
+		normalize_tokens_kernel<<<1, norm_threads, 0, s>>>(
+		    last_hidden,
+		    static_cast<__nv_bfloat16*>(scratch->d_normalized_attention),
+		    nullptr,
+		    1,
+		    hidden_dim,
+		    AXIOM_NORM_EPSILON,
+		    static_cast<const __nv_bfloat16*>(embeddings->final_scale));
+
+		const size_t vocab_bound = (embeddings->active_vocab_size > 0)
+		                               ? embeddings->active_vocab_size
+		                               : embeddings->vocab_size;
+		const float inv_temp =
+		    (embeddings->temperature > 1e-4f) ? (1.0f / embeddings->temperature) : 1.0f;
+		const int l_blocks = static_cast<int>((vocab_bound + 3U) / 4U);
+		compute_tied_logits_kernel<<<l_blocks, 128, 0, s>>>(
+		    static_cast<const __nv_bfloat16*>(scratch->d_normalized_attention),
+		    static_cast<const __nv_bfloat16*>(embeddings->d_table),
+		    out_logits,
+		    vocab_bound,
+		    hidden_dim,
+		    inv_temp);
+	}
+
+	return CUDA_CHECK(cudaGetLastError());
 }
 
 // Single-token causal attention over KV cache [0..context_length-1], 1 warp/head (head_dim <= 256).

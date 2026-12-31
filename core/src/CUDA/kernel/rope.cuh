@@ -57,6 +57,16 @@ extern "C"
 	                                   float rope_theta,
 	                                   void* stream);
 
+	// Forward in-place BF16 RoPE for positions base_position..base_position+num_tokens-1.
+	CUDA_API void launch_rope_offset(void* d_q,
+	                                 void* d_k,
+	                                 int base_position,
+	                                 int num_tokens,
+	                                 int num_heads,
+	                                 int head_dim,
+	                                 float rope_theta,
+	                                 void* stream);
+
 	// Inverse in-place FP32 RoPE on Q/K grads for positions 0..num_tokens-1 (caller: backward_pass.cu).
 	CUDA_API void launch_rope_backward(void* d_grad_q,
 	                                   void* d_grad_k,

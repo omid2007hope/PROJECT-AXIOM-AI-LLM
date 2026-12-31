@@ -55,11 +55,10 @@ bool test_optimizer()
 {
 	std::cout << "\n=== Optimizer Test Suite ===\n";
 
-	// Dynamic configuration sourced directly from Config
-	Config c;
-	const size_t TOKEN_DIM = c.token_dim;
-	const size_t RAM_BUFFER = c.ram_buffer_size;
-	const size_t CONTEXT_WINDOW = c.context_window_size;
+	// Dynamic configuration sourced directly from namespace config
+	const size_t TOKEN_DIM = config::token_dim;
+	const size_t RAM_BUFFER = config::ram_buffer_size;
+	const size_t CONTEXT_WINDOW = config::context_window_size;
 	const size_t WINDOW_ELEMENTS = CONTEXT_WINDOW * TOKEN_DIM;
 	const size_t TARGET_ELEMENTS = 1 * TOKEN_DIM;
 
@@ -105,7 +104,7 @@ bool test_optimizer()
 	check(portion.context_window_tokens[0] != nullptr, "context_window_tokens allocated");
 	check(portion.target_tokens[0] != nullptr, "target_tokens allocated");
 
-	Optimizer optimizer(fixture_path, c.learning_rate);
+	Optimizer optimizer(fixture_path, config::learning_rate);
 
 	// ── [2] disk_to_ram — first load ─────────────────────────────────────────
 	std::cout << "\n[2] disk_to_ram — first load\n";
@@ -172,7 +171,7 @@ bool test_optimizer()
 	{
 		Portion locked(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
 		locked.buffer_in_use.store(true, std::memory_order_relaxed);
-		Optimizer opt2(fixture_path, c.learning_rate);
+		Optimizer opt2(fixture_path, config::learning_rate);
 		opt2.disk_to_ram(locked); // must be a no-op
 		check_eq(locked.ram_buffer_tokens.size(),
 		         size_t {0},
@@ -181,7 +180,7 @@ bool test_optimizer()
 	{
 		Portion locked(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
 		locked.context_in_use.store(true, std::memory_order_relaxed);
-		Optimizer opt3(fixture_path, c.learning_rate);
+		Optimizer opt3(fixture_path, config::learning_rate);
 		opt3.disk_to_ram(locked); // must be a no-op
 		check_eq(locked.ram_buffer_tokens.size(),
 		         size_t {0},
@@ -236,7 +235,7 @@ bool test_optimizer()
 		check_eq(ring_buffer.available_chunks(), size_t {0}, "0 available chunks after pop");
 
 		// Test Optimizer prefetch controls
-		Optimizer prefetch_opt(fixture_path, c.learning_rate);
+		Optimizer prefetch_opt(fixture_path, config::learning_rate);
 		Portion test_portion(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
 		check(!prefetch_opt.is_prefetch_running(), "Prefetch not running initially");
 		prefetch_opt.start_prefetch(test_portion);
@@ -274,7 +273,7 @@ bool test_optimizer()
 		Portion token_portion(pool_tokens, TOKEN_DIM, stream_window);
 		check(token_portion.allocate_pinned(), "token portion pinned allocation succeeded");
 
-		Optimizer token_opt(ocean_path, c.learning_rate);
+		Optimizer token_opt(ocean_path, config::learning_rate);
 		token_opt.set_token_mode(true);
 		check(token_opt.is_token_mode(), "optimizer token mode enabled");
 
@@ -381,7 +380,7 @@ bool test_optimizer()
 		const std::vector<uint32_t> tiny_tokens = {11, 12, 13, 14, 15};
 		check(ocean_parser.save_token_ocean(tiny_ocean_path, tiny_tokens),
 		      "save_token_ocean() writes tiny (<257 token) ocean");
-		Optimizer tiny_opt(tiny_ocean_path, c.learning_rate);
+		Optimizer tiny_opt(tiny_ocean_path, config::learning_rate);
 		tiny_opt.set_token_mode(true);
 		tiny_opt.disk_to_ram(token_portion);
 		check(token_portion.ram_buffer_token_ids.size() >= stream_window + 1,
@@ -409,7 +408,7 @@ bool test_optimizer()
 		                                         source_tokens.begin() + pool_tokens);
 		check(ocean_parser.save_token_ocean(ocean_path, exact_tokens),
 		      "save_token_ocean() writes exact-multiple ocean (600 tokens)");
-		Optimizer exact_opt(ocean_path, c.learning_rate);
+		Optimizer exact_opt(ocean_path, config::learning_rate);
 		exact_opt.set_token_mode(true);
 		exact_opt.disk_to_ram(token_portion);
 		check_eq(token_portion.ram_buffer_token_ids.size(),

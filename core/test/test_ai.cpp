@@ -31,14 +31,13 @@ bool test_ai()
 	std::cout << "\n=== AI Engine Test Suite ===\n";
 	int s_pass = 0, s_fail = 0;
 
-	Config c;
-
 	// Cap legacy flat test window so (S * D) * D fits comfortably inside 12 GB VRAM
-	const size_t test_context_window = std::min<size_t>(c.context_window_size, size_t {16});
-	const size_t in_dim = c.token_dim * test_context_window;
-	const size_t out_dim = c.token_dim * 1;
-	const float w_min = c.weight_min;
-	const float w_max = c.weight_max;
+	const size_t test_context_window =
+	    std::min<size_t>(config::context_window_size, size_t {16});
+	const size_t in_dim = config::token_dim * test_context_window;
+	const size_t out_dim = config::token_dim * 1;
+	const float w_min = config::weight_min;
+	const float w_max = config::weight_max;
 
 	Elements e {};
 
@@ -114,7 +113,7 @@ bool test_ai()
 	// â”€â”€ [5] Training Loop Step & Loss Reading â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 	std::cout << "\n[5] Training Step Execution\n";
 	const size_t CONTEXT_WINDOW = test_context_window;
-	const size_t TOKEN_DIM = c.token_dim;
+	const size_t TOKEN_DIM = config::token_dim;
 	const size_t RAM_BUFFER = (CONTEXT_WINDOW + 10) * TOKEN_DIM;
 	Portion portion(RAM_BUFFER, TOKEN_DIM, CONTEXT_WINDOW);
 	portion.allocate_pinned();
@@ -126,7 +125,7 @@ bool test_ai()
 		portion.ram_buffer_tokens[i] = static_cast<std::bfloat16_t>(0.1f * ((i % 10) + 1));
 	}
 
-	Optimizer optimizer(test_embedded_path(), c.learning_rate);
+	Optimizer optimizer(test_embedded_path(), config::learning_rate);
 
 	TrainStatus status = ai.train(optimizer, portion);
 	test_check(status == TrainStatus::Trained,
@@ -165,7 +164,7 @@ bool test_ai()
 	// Initialize weights scaled by fan-in bound to ensure active gradient flow without overflow
 	for (float& w : ai.host_weights)
 	{
-		w = c.weight_max * 0.5f;
+		w = config::weight_max * 0.5f;
 	}
 	for (float& b : ai.host_bias)
 	{

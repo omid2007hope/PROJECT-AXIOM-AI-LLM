@@ -190,6 +190,33 @@ extern "C" CUDA_API void launch_rope_sequence(void* d_q,
 	    d_q, d_k, nullptr, num_tokens, num_heads, num_heads, head_dim, rope_theta, stream);
 }
 
+// Launch forward BF16 RoPE for positions base_position..base_position+num_tokens-1.
+extern "C" CUDA_API void launch_rope_offset(void* d_q,
+                                            void* d_k,
+                                            int base_position,
+                                            int num_tokens,
+                                            int num_heads,
+                                            int head_dim,
+                                            float rope_theta,
+                                            void* stream)
+{
+	if (!d_q || !d_k || base_position < 0 || num_tokens <= 0 || num_heads <= 0 || head_dim < 2 ||
+	    (head_dim & 1) != 0)
+	{
+		return;
+	}
+	rope_rotate_kernel<__nv_bfloat16, 1>
+	    <<<num_tokens, 256, 0, static_cast<cudaStream_t>(stream)>>>(static_cast<__nv_bfloat16*>(d_q),
+	                                                                static_cast<__nv_bfloat16*>(d_k),
+	                                                                nullptr,
+	                                                                base_position,
+	                                                                num_tokens,
+	                                                                num_heads,
+	                                                                num_heads,
+	                                                                head_dim,
+	                                                                rope_theta);
+}
+
 // Launch inverse FP32 RoPE (Sign=-1) on Q/K grads for positions 0..num_tokens-1. Caller: backward_pass.cu.
 //   d_grad_q, d_grad_k -> d_grad_{q,k}_float
 //   num_tokens         -> S
