@@ -882,11 +882,76 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			}
 			if (byte_encoder_ready)
 			{
-				AxiomTokenizer::encode_text_stream(
-				    input, active_byte_tokens, extracted_text, encoded_document_tokens);
-				for (uint32_t token_id : encoded_document_tokens)
+				// Emit section-level <EOS> delimiters at major Markdown chapter headings (# / ##)
+				// outside fenced code blocks once a section reaches >= 256 tokens.
+				constexpr size_t min_section_tokens = 256U;
+				const bool split_md_sections = (ext == ".md" || ext == ".markdown");
+				if (!split_md_sections)
 				{
-					emit_token(input, token_id);
+					AxiomTokenizer::encode_text_stream(
+					    input, active_byte_tokens, extracted_text, encoded_document_tokens);
+					for (uint32_t token_id : encoded_document_tokens)
+					{
+						emit_token(input, token_id);
+					}
+				}
+				else
+				{
+					bool in_fence = false;
+					size_t section_start = 0;
+					size_t section_tokens = 0;
+					size_t cursor = 0;
+					const size_t text_len = extracted_text.size();
+
+					auto flush_section = [&](size_t end_pos, bool append_eos)
+					{
+						if (end_pos <= section_start)
+						{
+							return;
+						}
+						const std::string_view slice(
+						    extracted_text.data() + section_start, end_pos - section_start);
+						AxiomTokenizer::encode_text_stream(
+						    input, active_byte_tokens, slice, encoded_document_tokens);
+						for (uint32_t token_id : encoded_document_tokens)
+						{
+							emit_token(input, token_id);
+						}
+						section_tokens += encoded_document_tokens.size();
+						section_start = end_pos;
+						if (append_eos && section_tokens >= min_section_tokens)
+						{
+							emit_token(input, vocab::EOS);
+							++eos_delimiters;
+							section_tokens = 0;
+						}
+					};
+
+					while (cursor < text_len)
+					{
+						size_t nl = extracted_text.find('\n', cursor);
+						const size_t line_end = (nl == std::string::npos) ? text_len : (nl + 1);
+						const std::string_view line(
+						    extracted_text.data() + cursor, line_end - cursor);
+						size_t first_non_ws = 0;
+						while (first_non_ws < line.size() &&
+						       (line[first_non_ws] == ' ' || line[first_non_ws] == '\t'))
+						{
+							++first_non_ws;
+						}
+						const std::string_view trimmed = line.substr(first_non_ws);
+						if (trimmed.starts_with("```") || trimmed.starts_with("~~~"))
+						{
+							in_fence = !in_fence;
+						}
+						else if (!in_fence && cursor > section_start &&
+						         (trimmed.starts_with("# ") || trimmed.starts_with("## ")))
+						{
+							flush_section(cursor, true);
+						}
+						cursor = line_end;
+					}
+					flush_section(text_len, false);
 				}
 			}
 			else

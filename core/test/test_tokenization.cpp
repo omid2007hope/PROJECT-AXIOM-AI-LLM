@@ -789,6 +789,42 @@ bool test_tokenization()
 		           s_fail);
 	}
 
+	// Section-level <EOS> emission on Markdown chapter headings (>= 256 tokens per section)
+	{
+		const std::filesystem::path md_eos_dir = test_core_dir() / "test_sandbox_md_eos";
+		std::filesystem::create_directories(md_eos_dir, ec);
+		{
+			std::ofstream md_out(md_eos_dir / "chapters.md");
+			md_out << "# Chapter 1\n";
+			for (int i = 0; i < 120; ++i)
+			{
+				md_out << "pointer memory address reference allocation stack heap value " << i
+				       << "\n";
+			}
+			md_out << "## Chapter 2\n";
+			for (int i = 0; i < 120; ++i)
+			{
+				md_out << "template class vector iterator container algorithm range " << i << "\n";
+			}
+		}
+		Input md_input;
+		Parser md_parser(true, test_embedded_path(), {md_eos_dir});
+		md_parser.bulk_tokenize_directory(md_eos_dir, md_input, 0, 2);
+		size_t md_eos_count = 0;
+		for (uint32_t tok : md_input.tokenized_data)
+		{
+			if (tok == vocab::EOS)
+			{
+				++md_eos_count;
+			}
+		}
+		test_check(md_eos_count >= 2U,
+		           "Markdown bulk ingestion emits section-level <EOS> at chapter headings",
+		           s_pass,
+		           s_fail);
+		std::filesystem::remove_all(md_eos_dir, ec);
+	}
+
 	std::filesystem::remove(shuffled_bin, ec);
 	std::filesystem::remove_all(stream_dir, ec);
 
