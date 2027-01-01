@@ -2771,14 +2771,14 @@ bool execute_training_loop(AI& ai,
 						first_loss = current_loss;
 					}
 
-					if (!has_rolling_loss)
+					if (!has_rolling_loss || (rolling_windows == 1 && telemetry.steps >= 16))
 					{
 						rolling_loss = current_loss;
 						has_rolling_loss = true;
 					}
 					else
 					{
-						constexpr double ema_alpha = 0.20;
+						constexpr double ema_alpha = 0.35;
 						rolling_loss = (1.0 - ema_alpha) * rolling_loss + ema_alpha * current_loss;
 					}
 					++rolling_windows;
@@ -2976,7 +2976,7 @@ bool execute_training_loop(AI& ai,
 						std::cout << (is_tty ? "" : "\n") << std::flush;
 					}
 
-					if (at_epoch_boundary)
+					if (at_epoch_boundary && !json_logs)
 					{
 						const size_t completed_epoch = step / steps_per_epoch;
 						if (completed_epoch > last_epoch_logged)

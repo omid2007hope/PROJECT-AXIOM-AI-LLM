@@ -57,6 +57,18 @@ async function runBridgeTests() {
     }
     assert.strictEqual(rejected, true, 'Invalid execution modes must be rejected');
 
+    // Verify bare-\r progress overwrite collapse & bulk status effectiveConfig
+    const beforeCrCount = events.length;
+    manager.handleLine(
+      '[..] Ingesting assets 5.0%\r\x1b[K[..] Ingesting assets 50.0%\r\x1b[K[OK] Ingesting assets 100.0%',
+      'stdout'
+    );
+    assert.strictEqual(
+      events[beforeCrCount].text,
+      '[OK] Ingesting assets 100.0%',
+      'Bare CR progress frames collapse to the final visible frame'
+    );
+
     // Verify Echo-ACK roundtrip (temp slider -> pending -> param_ack -> synced) + timeout -> DESYNC
     const writtenLines = [];
     manager.beginDiagSession('--chat');

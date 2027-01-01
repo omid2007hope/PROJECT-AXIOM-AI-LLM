@@ -474,7 +474,16 @@ class AxiomProcessManager {
       this.diagSession.logRaw(streamName, rawLine);
     }
 
-    const clean = stripAnsi(rawLine).trimEnd();
+    // Collapse bare carriage-return progress overwrites (\r\033[K) to the final visible frame
+    let visibleRaw = rawLine;
+    if (visibleRaw.includes('\r')) {
+      const frames = visibleRaw.split('\r').filter((seg) => stripAnsi(seg).trim().length > 0);
+      if (frames.length > 0) {
+        visibleRaw = frames[frames.length - 1];
+      }
+    }
+
+    const clean = stripAnsi(visibleRaw).trimEnd();
     if (!clean.trim()) return;
 
     const trimmed = clean.trim();
@@ -497,6 +506,22 @@ class AxiomProcessManager {
               }
               this.diagSession.logAckOrDrift({ event: 'diag_alert', alert: parsed });
             }
+          } else if (parsed.type === 'status' && this.diagSession) {
+            this.diagSession.metrics.effectiveConfig = {
+              ...this.diagSession.metrics.effectiveConfig,
+              mode: parsed.mode,
+              layers: parsed.layers,
+              dim: parsed.dim,
+              ffn_dim: parsed.ffn_dim,
+              heads: parsed.heads,
+              kv_heads: parsed.kv_heads,
+              context_window: parsed.context_window,
+              lr: parsed.lr,
+              grad_accum: parsed.grad_accum,
+              stop_loss: parsed.stop_loss,
+              vocab_size: parsed.vocab_size,
+              active_vocab: parsed.active_vocab,
+            };
           } else if (parsed.type === 'step' && this.diagSession) {
             this.diagSession.metrics.finalLoss = parsed.loss;
             this.diagSession.metrics.rollingLoss = parsed.rolling_loss;

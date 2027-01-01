@@ -24,6 +24,8 @@ export function ChatView({
   chatLogs,
   streamingReply,
   chatMetrics,
+  chatSettings,
+  onUpdateChatSetting,
   onStartChat,
   onSendPrompt,
   onSendControl,
@@ -32,38 +34,16 @@ export function ChatView({
 }) {
   const isChatRunning = runningMode === '--chat';
   const [promptText, setPromptText] = useState('');
-  const [temp, setTemp] = useState(0.7);
-  const [repPenalty, setRepPenalty] = useState(1.09);
-  const [topK, setTopK] = useState(40);
-  const [topP, setTopP] = useState(0.9);
-  const [maxTokens, setMaxTokens] = useState(512);
-  const [promptMode, setPromptMode] = useState('raw');
   const [logsExpanded, setLogsExpanded] = useState(false);
   const scrollRef = useRef(null);
-  const syncedOnConnectRef = useRef(false);
+
+  const { mode: promptMode, temp, rep: repPenalty, topK, topP, maxTokens } = chatSettings;
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages, streamingReply]);
-
-  // Sync any pre-configured UI sliders to the engine right after --chat emits its initial status
-  useEffect(() => {
-    if (!isChatRunning) {
-      syncedOnConnectRef.current = false;
-      return;
-    }
-    if (status?.mode === 'chat' && !syncedOnConnectRef.current) {
-      syncedOnConnectRef.current = true;
-      onSendControl({ type: 'set_param', key: 'mode', value: promptMode });
-      onSendControl({ type: 'set_param', key: 'temp', value: Number(temp.toFixed(2)) });
-      onSendControl({ type: 'set_param', key: 'rep', value: Number(repPenalty.toFixed(2)) });
-      onSendControl({ type: 'set_param', key: 'topk', value: topK });
-      onSendControl({ type: 'set_param', key: 'topp', value: Number(topP.toFixed(2)) });
-      onSendControl({ type: 'set_param', key: 'max', value: maxTokens });
-    }
-  }, [isChatRunning, status?.mode, promptMode, temp, repPenalty, topK, topP, maxTokens, onSendControl]);
 
   const cacheUsed = chatMetrics.cachedPrefix ?? status?.cached_prefix ?? 0;
   const cacheCap = chatMetrics.cacheCapacity ?? status?.cache_capacity ?? status?.context_window ?? 1024;
@@ -164,7 +144,7 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={() => {
-                    setPromptMode('raw');
+                    onUpdateChatSetting('mode', 'raw');
                     pushParam('mode', 'raw');
                   }}
                   title="Direct base-model completion (no untrained chat template tokens)"
@@ -179,7 +159,7 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={() => {
-                    setPromptMode('chat');
+                    onUpdateChatSetting('mode', 'chat');
                     pushParam('mode', 'chat');
                   }}
                   title="Wraps turns with <|im_start|>/<|assistance|> tokens (requires Stage-2 SFT)"
@@ -205,7 +185,7 @@ export function ChatView({
                 max="2"
                 step="0.05"
                 value={temp}
-                onChange={(e) => setTemp(Number(e.target.value))}
+                onChange={(e) => onUpdateChatSetting('temp', Number(e.target.value))}
                 onMouseUp={() => pushParam('temp', Number(temp.toFixed(2)))}
                 onTouchEnd={() => pushParam('temp', Number(temp.toFixed(2)))}
                 onKeyUp={() => pushParam('temp', Number(temp.toFixed(2)))}
@@ -224,7 +204,7 @@ export function ChatView({
                 max="2"
                 step="0.01"
                 value={repPenalty}
-                onChange={(e) => setRepPenalty(Number(e.target.value))}
+                onChange={(e) => onUpdateChatSetting('rep', Number(e.target.value))}
                 onMouseUp={() => pushParam('rep', Number(repPenalty.toFixed(2)))}
                 onTouchEnd={() => pushParam('rep', Number(repPenalty.toFixed(2)))}
                 onKeyUp={() => pushParam('rep', Number(repPenalty.toFixed(2)))}
@@ -243,7 +223,7 @@ export function ChatView({
                 max="100"
                 step="1"
                 value={topK}
-                onChange={(e) => setTopK(Number(e.target.value))}
+                onChange={(e) => onUpdateChatSetting('topK', Number(e.target.value))}
                 onMouseUp={() => pushParam('topk', topK)}
                 onTouchEnd={() => pushParam('topk', topK)}
                 onKeyUp={() => pushParam('topk', topK)}
@@ -262,7 +242,7 @@ export function ChatView({
                 max="1.0"
                 step="0.05"
                 value={topP}
-                onChange={(e) => setTopP(Number(e.target.value))}
+                onChange={(e) => onUpdateChatSetting('topP', Number(e.target.value))}
                 onMouseUp={() => pushParam('topp', Number(topP.toFixed(2)))}
                 onTouchEnd={() => pushParam('topp', Number(topP.toFixed(2)))}
                 onKeyUp={() => pushParam('topp', Number(topP.toFixed(2)))}
@@ -281,7 +261,7 @@ export function ChatView({
                 max={status?.context_window || 1024}
                 step="32"
                 value={Math.min(maxTokens, status?.context_window || 1024)}
-                onChange={(e) => setMaxTokens(Number(e.target.value))}
+                onChange={(e) => onUpdateChatSetting('maxTokens', Number(e.target.value))}
                 onMouseUp={() => pushParam('max', maxTokens)}
                 onTouchEnd={() => pushParam('max', maxTokens)}
                 onKeyUp={() => pushParam('max', maxTokens)}

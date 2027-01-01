@@ -65,6 +65,14 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState([]);
   const [chatLogs, setChatLogs] = useState([]);
   const [streamingReply, setStreamingReply] = useState(null);
+  const [chatSettings, setChatSettings] = useState({
+    mode: 'raw',
+    temp: 0.7,
+    rep: 1.09,
+    topK: 40,
+    topP: 0.9,
+    maxTokens: 512,
+  });
   const [chatMetrics, setChatMetrics] = useState({
     lastTtftMs: 0,
     lastTokS: 0,
@@ -87,6 +95,11 @@ export default function App() {
   const idCounterRef = useRef(1);
   const runningModeRef = useRef(null);
   const streamingReplyRef = useRef(null);
+  const chatSyncedRef = useRef(false);
+  const chatSettingsRef = useRef(chatSettings);
+  useEffect(() => {
+    chatSettingsRef.current = chatSettings;
+  }, [chatSettings]);
 
   const nextId = () => {
     idCounterRef.current += 1;
@@ -176,6 +189,16 @@ export default function App() {
             cachedPrefix: event.cached_prefix,
             cacheCapacity: event.cache_capacity || event.context_window || prev.cacheCapacity,
           }));
+        }
+        if (event.mode === 'chat' && runningModeRef.current === '--chat' && !chatSyncedRef.current) {
+          chatSyncedRef.current = true;
+          const s = chatSettingsRef.current;
+          axiomBridge.sendControl({ type: 'set_param', key: 'mode', value: s.mode }).catch(() => {});
+          axiomBridge.sendControl({ type: 'set_param', key: 'temp', value: Number(s.temp.toFixed(2)) }).catch(() => {});
+          axiomBridge.sendControl({ type: 'set_param', key: 'rep', value: Number(s.rep.toFixed(2)) }).catch(() => {});
+          axiomBridge.sendControl({ type: 'set_param', key: 'topk', value: s.topK }).catch(() => {});
+          axiomBridge.sendControl({ type: 'set_param', key: 'topp', value: Number(s.topP.toFixed(2)) }).catch(() => {});
+          axiomBridge.sendControl({ type: 'set_param', key: 'max', value: s.maxTokens }).catch(() => {});
         }
         return;
       }
@@ -339,6 +362,7 @@ export default function App() {
         const exitedMode = event.mode || runningModeRef.current;
         runningModeRef.current = null;
         streamingReplyRef.current = null;
+        chatSyncedRef.current = false;
         setRunningMode(null);
         setStreamingReply(null);
         setLastExitCode(event.code ?? 0);
@@ -395,9 +419,14 @@ export default function App() {
   const handleStartChat = () => {
     setStreamingReply(null);
     streamingReplyRef.current = null;
+    chatSyncedRef.current = false;
     setChatLogs([]);
     setActiveTab('chat');
     launchMode('--chat');
+  };
+
+  const handleUpdateChatSetting = (field, value) => {
+    setChatSettings((prev) => ({ ...prev, [field]: value }));
   };
 
   const handleSendChatPrompt = async (prompt) => {
@@ -462,6 +491,7 @@ export default function App() {
     await axiomBridge.stop();
     runningModeRef.current = null;
     streamingReplyRef.current = null;
+    chatSyncedRef.current = false;
     setRunningMode(null);
     setStreamingReply(null);
     axiomBridge.start('--status').catch(() => {});
@@ -552,6 +582,8 @@ export default function App() {
                 chatLogs={chatLogs}
                 streamingReply={streamingReply}
                 chatMetrics={chatMetrics}
+                chatSettings={chatSettings}
+                onUpdateChatSetting={handleUpdateChatSetting}
                 onStartChat={handleStartChat}
                 onSendPrompt={handleSendChatPrompt}
                 onSendControl={handleSendControl}
