@@ -421,6 +421,15 @@ std::string CorpusScrubber::scrub_document(std::string_view raw_text,
 			++consecutive_blanks;
 			continue;
 		}
+		std::string heading_title;
+		if (parse_heading_level(trimmed, heading_title) > 0)
+		{
+			flush_paragraph();
+			current_para.push_back(line);
+			flush_paragraph();
+			consecutive_blanks = 0;
+			continue;
+		}
 		consecutive_blanks = 0;
 		current_para.push_back(line);
 	}
