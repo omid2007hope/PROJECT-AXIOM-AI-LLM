@@ -74,6 +74,7 @@ inline int _fileno(FILE* stream)
 
 #include "../include/ai.hpp"
 #include "../include/config.hpp"
+#include "../include/corpus_scrubber.hpp"
 #include "../include/optimizer.hpp"
 #include "../include/telemetry.hpp"
 #include "../src/CUDA/kernel/forward_pass.cuh"
@@ -3967,12 +3968,14 @@ int main(int argc, char* argv[])
 	std::filesystem::path custom_vocab_path;
 	std::filesystem::path custom_weights_path;
 	std::filesystem::path custom_data_dir;
+	std::filesystem::path custom_out_dir;
 	float learning_rate = config::learning_rate;
 	bool auto_archive = false;
 	bool auto_purge = false;
 	bool json_logs = false;
 	bool status_only = false;
 	bool test_only = false;
+	bool scrub_only = false;
 	bool force_cli_menu = false;
 	size_t max_steps = 0;
 	size_t training_epochs = config::default_training_epochs;
@@ -4002,6 +4005,11 @@ int main(int argc, char* argv[])
 		if (a == "--test")
 		{
 			test_only = true;
+			continue;
+		}
+		if (a == "--scrub")
+		{
+			scrub_only = true;
 			continue;
 		}
 		if (a == "--cli")
@@ -4108,6 +4116,15 @@ int main(int argc, char* argv[])
 			}
 			custom_data_dir = flag_value;
 		}
+		else if (match_flag_value({"--out", "--output-dir"}))
+		{
+			if (missing_arg)
+			{
+				std::cerr << "Error: --out requires a directory path argument.\n";
+				return 1;
+			}
+			custom_out_dir = flag_value;
+		}
 		else if (match_flag_value({"--min-count", "--min-freq", "--min-frequency"}))
 		{
 			if (missing_arg || !parse_strict_uint32(flag_value, min_frequency))
@@ -4185,6 +4202,22 @@ int main(int argc, char* argv[])
 	if (json_logs)
 	{
 		std::cout << std::unitbuf;
+	}
+
+	if (scrub_only)
+	{
+		const std::filesystem::path core_dir = locate_core_dir();
+		const std::filesystem::path in_dir =
+		    !custom_data_dir.empty() ? (std::filesystem::exists(custom_data_dir)
+		                                    ? custom_data_dir
+		                                    : (std::filesystem::exists(core_dir / custom_data_dir)
+		                                           ? (core_dir / custom_data_dir)
+		                                           : custom_data_dir))
+		                             : (core_dir / config::asset_folder);
+		const std::filesystem::path out_dir =
+		    !custom_out_dir.empty() ? custom_out_dir : (core_dir / "asset_sample_clean");
+		ScrubStats stats {};
+		return CorpusScrubber::scrub_directory(in_dir, out_dir, stats) ? 0 : 1;
 	}
 
 	if (test_only)

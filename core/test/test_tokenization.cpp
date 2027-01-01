@@ -11,6 +11,7 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
+#include "../include/corpus_scrubber.hpp"
 #include "../include/parser.hpp"
 #include "../include/tokenizer.hpp"
 #include "test_header.hpp"
@@ -744,6 +745,46 @@ bool test_tokenization()
 		           s_fail);
 		test_check(!has_exp_slot,
 		           "vocab.json export omits out-of-band EXP_* expansion slots",
+		           s_pass,
+		           s_fail);
+	}
+
+	// Stage 0 Corpus Scrubber: strips TOC/Bibliography/duplicates while keeping valid chapters & code fences
+	{
+		const std::string dirty_doc =
+		    "## Table of Contents\n"
+		    "Chapter 1 ........ 12\n"
+		    "Chapter 2 ........ 44\n"
+		    "## References and Borrowing\n"
+		    "Rust ownership guarantees memory safety without garbage collection across every pointer and borrow in systems code.\n\n"
+		    "Rust ownership guarantees memory safety without garbage collection across every pointer and borrow in systems code.\n\n"
+		    "```cpp\n"
+		    "## Bibliography\n"
+		    "int* p = &x; // keep code verbatim\n"
+		    "```\n\n"
+		    "## Bibliography\n"
+		    "Smith, J. (1999). Example Citation.\n"
+		    "## Chapter 2: Pointers\n"
+		    "A pointer stores a memory address.\n";
+		std::unordered_set<uint64_t> seen_hashes;
+		ScrubStats scrub_stats {};
+		const std::string clean_doc =
+		    CorpusScrubber::scrub_document(dirty_doc, seen_hashes, scrub_stats);
+		test_check(clean_doc.find("## Table of Contents") == std::string::npos &&
+		               clean_doc.find("Chapter 1 ........ 12") == std::string::npos &&
+		               clean_doc.find("Smith, J. (1999)") == std::string::npos,
+		           "CorpusScrubber strips TOC, dotted leaders, and Bibliography sections",
+		           s_pass,
+		           s_fail);
+		test_check(clean_doc.find("## References and Borrowing") != std::string::npos &&
+		               clean_doc.find("## Chapter 2: Pointers") != std::string::npos &&
+		               clean_doc.find("int* p = &x; // keep code verbatim") != std::string::npos,
+		           "CorpusScrubber preserves valid chapters ('References and Borrowing') and fenced code",
+		           s_pass,
+		           s_fail);
+		test_check(scrub_stats.duplicate_paragraphs_dropped == 1 &&
+		               scrub_stats.sections_stripped == 2,
+		           "CorpusScrubber deduplicates exact paragraphs and counts stripped sections",
 		           s_pass,
 		           s_fail);
 	}
