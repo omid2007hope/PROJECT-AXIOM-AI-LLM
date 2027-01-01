@@ -74,6 +74,28 @@ enum class AppMode
 	Exit
 };
 
+/*
+ * Training token-scale tiers (RTX 4080 Laptop, measured ~17.1K tok/s):
+ *   USLM (4.47M, v1.0)    : ~20 books (~18 MB)      | 1 ep ~4.4 min   | 4 ep ~16 min (measured)   | Syntax/formatting, mild loops, weak facts
+ *   SLM  (30M-50M)        : ~135-225 books (~120-200 MB) | 1 ep ~29-49 min | 4 ep ~2-3.3 hours    | Better fluency, fewer loops, stronger C++/systems recall
+ *   MLM  (100M)           : ~450 books (~400 MB)    | 1 ep ~1.6 hours | 4 ep ~6.5 hours           | Coherent multi-paragraph explanations, better grounding
+ *   LLM  (1B+, Chinchilla): ~4,500+ books (~4 GB+)  | 1 ep ~16 hours  | 4 ep ~2.7 days            | Diminishing returns without deeper layers (12L) & curated data
+ *
+ * Active v1.0.0 4-layer model: ~285.2M params (~218.1M transformer blocks + ~67.1M tied embeddings @ V=32,768 alloc / 16,384 budget, D=2048).
+ * Reserved 24-layer GQA mmap profile (AxiomModelConfig): ~1.47B params (tied LM head) / ~1.78B params (untied).
+ */
+enum class TrainingMode : uint64_t
+{
+	// Ultra Small: 4.47M tokens (~16 min @ 4 epochs)
+	USLM = 4'470'000ULL,
+	// Small: 50M tokens (~2-3.3 hours @ 4 epochs)
+	SLM = 50'000'000ULL,
+	// Medium: 100M tokens (~6.5 hours @ 4 epochs)
+	MLM = 100'000'000ULL,
+	// Large: 1B+ tokens (~2.7 days @ 4 epochs)
+	LLM = 1'000'000'000ULL
+};
+
 namespace config
 {
 
@@ -210,6 +232,13 @@ constexpr const char* llm_vocab_file = "axiom_vocab.axiom";
 
 namespace vocab
 {
+
+// Token-scale tiers synced with TrainingMode
+constexpr uint64_t parameter_4M = static_cast<uint64_t>(TrainingMode::USLM);
+constexpr uint64_t parameter_50M = static_cast<uint64_t>(TrainingMode::SLM);
+constexpr uint64_t parameter_100M = static_cast<uint64_t>(TrainingMode::MLM);
+constexpr uint64_t parameter_1B = static_cast<uint64_t>(TrainingMode::LLM);
+
 constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,936
 
 /*
