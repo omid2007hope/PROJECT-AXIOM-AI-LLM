@@ -178,6 +178,9 @@ class DiagSession {
     this.rawStream = fs.createWriteStream(this.rawPath, { flags: 'a', encoding: 'utf8' });
     this.txStream = fs.createWriteStream(this.txPath, { flags: 'a', encoding: 'utf8' });
     this.acksStream = fs.createWriteStream(this.acksPath, { flags: 'a', encoding: 'utf8' });
+    this.rawStream.on('error', () => {});
+    this.txStream.on('error', () => {});
+    this.acksStream.on('error', () => {});
 
     this.metrics = {
       mode,
