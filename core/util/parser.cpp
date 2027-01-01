@@ -556,16 +556,16 @@ static BulkModality classify_bulk_modality(const std::filesystem::path& file_pat
 
 	const bool is_text_ext =
 	    (lowercase_ext == ".txt" || lowercase_ext == ".text" || lowercase_ext == ".md" ||
-	     lowercase_ext == ".markdown" || lowercase_ext == ".json" || lowercase_ext == ".csv" ||
-	     lowercase_ext == ".log" || lowercase_ext == ".c" || lowercase_ext == ".cpp" ||
-	     lowercase_ext == ".h" || lowercase_ext == ".hpp" || lowercase_ext == ".cu" ||
-	     lowercase_ext == ".cuh" || lowercase_ext == ".py" || lowercase_ext == ".html" ||
-	     lowercase_ext == ".htm" || lowercase_ext == ".xml" || lowercase_ext == ".yaml" ||
-	     lowercase_ext == ".yml" || lowercase_ext == ".ini" || lowercase_ext == ".cfg" ||
-	     lowercase_ext == ".conf" || lowercase_ext == ".sql" || lowercase_ext == ".rs" ||
-	     lowercase_ext == ".go" || lowercase_ext == ".java" || lowercase_ext == ".ts" ||
-	     lowercase_ext == ".js" || lowercase_ext == ".sh" || lowercase_ext == ".bat" ||
-	     lowercase_ext == ".ps1");
+		 lowercase_ext == ".markdown" || lowercase_ext == ".json" || lowercase_ext == ".csv" ||
+		 lowercase_ext == ".log" || lowercase_ext == ".c" || lowercase_ext == ".cpp" ||
+		 lowercase_ext == ".h" || lowercase_ext == ".hpp" || lowercase_ext == ".cu" ||
+		 lowercase_ext == ".cuh" || lowercase_ext == ".py" || lowercase_ext == ".html" ||
+		 lowercase_ext == ".htm" || lowercase_ext == ".xml" || lowercase_ext == ".yaml" ||
+		 lowercase_ext == ".yml" || lowercase_ext == ".ini" || lowercase_ext == ".cfg" ||
+		 lowercase_ext == ".conf" || lowercase_ext == ".sql" || lowercase_ext == ".rs" ||
+		 lowercase_ext == ".go" || lowercase_ext == ".java" || lowercase_ext == ".ts" ||
+		 lowercase_ext == ".js" || lowercase_ext == ".sh" || lowercase_ext == ".bat" ||
+		 lowercase_ext == ".ps1");
 
 	if (id_file.modality == ModalityCategory::DOCUMENT || is_text_ext || lowercase_ext == ".pdf" ||
 	    lowercase_ext == ".docx")
@@ -703,20 +703,29 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 	{
 		std::unordered_map<std::string, uint64_t> word_counts;
 		size_t scan_count = 0;
+
 		for (const auto& fpath : files)
 		{
 			if (max_files > 0 && scan_count >= max_files)
 			{
+				std::cerr << "[!] Document scan reached max_files limit (" << max_files
+				          << "); skipping remaining " << (files.size() - scan_count)
+				          << " file(s).\n";
 				break;
 			}
+
 			++scan_count;
+
 			std::string ext;
 			IdentifiedFile id_file = Identifier::identify(fpath);
 			if (classify_bulk_modality(fpath, id_file, ext) == BulkModality::Document)
 			{
 				has_documents = true;
+
+				// ! here here here
 				std::string extracted_text = DecompressDocument::extract_text(fpath);
 				AxiomTokenizer::count_corpus_words(extracted_text, word_counts);
+
 				if (cached_text_bytes + extracted_text.size() <= max_cached_text_bytes)
 				{
 					cached_text_bytes += extracted_text.size();
@@ -729,10 +738,10 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 		{
 			const size_t words_added =
 			    AxiomTokenizer::build_vocabulary(input,
-			                                     word_counts,
-			                                     min_frequency,
-			                                     config::default_token_budget,
-			                                     preserve_vocabulary);
+				                                 word_counts,
+				                                 min_frequency,
+				                                 config::default_token_budget,
+				                                 preserve_vocabulary);
 			if (input.byte_pair_enabled && (developer_mode || words_added > 0))
 			{
 				std::cout << "  [+] AxiomTokenizer (Byte-Level BPE + ICU NFKC, min count >= "
@@ -909,8 +918,8 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 						{
 							return;
 						}
-						const std::string_view slice(
-						    extracted_text.data() + section_start, end_pos - section_start);
+						const std::string_view slice(extracted_text.data() + section_start,
+						                             end_pos - section_start);
 						AxiomTokenizer::encode_text_stream(
 						    input, active_byte_tokens, slice, encoded_document_tokens);
 						for (uint32_t token_id : encoded_document_tokens)
@@ -931,8 +940,8 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 					{
 						size_t nl = extracted_text.find('\n', cursor);
 						const size_t line_end = (nl == std::string::npos) ? text_len : (nl + 1);
-						const std::string_view line(
-						    extracted_text.data() + cursor, line_end - cursor);
+						const std::string_view line(extracted_text.data() + cursor,
+						                            line_end - cursor);
 						size_t first_non_ws = 0;
 						while (first_non_ws < line.size() &&
 						       (line[first_non_ws] == ' ' || line[first_non_ws] == '\t'))
@@ -969,7 +978,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 						    input,
 						    (it != input.main_dictionary.end() && it->second <= vocab::TEXT_MAX_ID)
 						        ? it->second
-						        : vocab::UNK);
+								: vocab::UNK);
 					}
 				}
 			}
