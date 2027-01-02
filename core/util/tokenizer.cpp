@@ -34,36 +34,43 @@
 namespace
 {
 
+// Returns true if c is an ASCII letter (A-Z or a-z).
 bool is_ascii_letter(unsigned char c)
 {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
+// Returns true if c is an ASCII digit (0-9).
 bool is_ascii_digit(unsigned char c)
 {
 	return c >= '0' && c <= '9';
 }
 
+// Returns true if c is a horizontal space or tab.
 bool is_ascii_space_or_tab(unsigned char c)
 {
 	return c == ' ' || c == '\t';
 }
 
+// Returns true if c is LF (\n) or CR (\r).
 bool is_ascii_newline(unsigned char c)
 {
 	return c == '\n' || c == '\r';
 }
 
+// Returns true if c is an ASCII letter or UTF-8 non-ASCII byte.
 bool is_word_byte(unsigned char c)
 {
 	return is_ascii_letter(c) || c >= 0x80U;
 }
 
+// Returns true if c is printable ASCII punctuation (non-alphanumeric, non-space).
 bool is_punctuation_byte(unsigned char c)
 {
 	return c > 0x20U && c < 0x7FU && !is_ascii_letter(c) && !is_ascii_digit(c);
 }
 
+// Returns true if (a, b) forms a recognized 2-character C/C++ operator.
 bool is_operator_pair(char a, char b)
 {
 	return (a == '+' && b == '+') || (a == '-' && b == '-') || (a == '-' && b == '>') ||
@@ -274,6 +281,7 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 	}
 }
 
+// Iteratively merges lowest-rank BPE symbol pairs in-place (deferring leading-space merge until final step).
 void apply_bpe_merges_to_symbols(const std::unordered_map<uint64_t, uint32_t>& merge_rank_table,
                                  const std::vector<BytePairMerge>& merges,
                                  uint32_t space_token_id,
@@ -329,6 +337,7 @@ void apply_bpe_merges_to_symbols(const std::unordered_map<uint64_t, uint32_t>& m
 
 } // namespace
 
+// Applies ICU NFKC Unicode normalization in 32 MB UTF-8-safe chunks.
 bool AxiomTokenizer::normalize_text_nfkc(std::string_view text, std::string& normalized_text)
 {
 	normalized_text.clear();
@@ -394,6 +403,7 @@ bool AxiomTokenizer::normalize_text_nfkc(std::string_view text, std::string& nor
 	return true;
 }
 
+// Registers all 256 base single-byte tokens (printable ASCII first, then raw bytes) and enables BPE.
 bool AxiomTokenizer::register_base_tokens(Input& input,
                                           bool preserve_vocabulary,
                                           std::array<uint32_t, 256>& byte_tokens)
@@ -477,6 +487,7 @@ bool AxiomTokenizer::register_base_tokens(Input& input,
 	return all_registered;
 }
 
+// Populates the 256-entry byte-to-token-ID lookup table from the active text dictionary.
 bool AxiomTokenizer::resolve_byte_tokens(const Input& input, std::array<uint32_t, 256>& byte_tokens)
 {
 	std::string single_byte(1, '\0');
@@ -494,6 +505,7 @@ bool AxiomTokenizer::resolve_byte_tokens(const Input& input, std::array<uint32_t
 	return true;
 }
 
+// NFKC-normalizes text, scans BPE pieces, and accumulates piece frequencies for vocabulary training.
 void AxiomTokenizer::count_corpus_words(std::string_view text,
                                         std::unordered_map<std::string, uint64_t>& word_counts)
 {
@@ -523,6 +535,7 @@ void AxiomTokenizer::count_corpus_words(std::string_view text,
 	    });
 }
 
+// Trains byte-level BPE merge rules from piece counts up to max_vocabulary and updates dictionaries.
 size_t AxiomTokenizer::build_vocabulary(
     Input& input,
     const std::unordered_map<std::string, uint64_t>& word_counts,
@@ -870,6 +883,7 @@ size_t AxiomTokenizer::build_vocabulary(
 	return merges_added;
 }
 
+// Encodes a text stream into token IDs using chat markers, direct dict hits, and cached BPE merges.
 void AxiomTokenizer::encode_text_stream(const Input& input,
                                         const std::array<uint32_t, 256>& byte_tokens,
                                         std::string_view text,
@@ -973,6 +987,7 @@ void AxiomTokenizer::encode_text_stream(const Input& input,
 	    });
 }
 
+// Convenience wrapper that resolves base byte tokens and encodes text into a new token ID vector.
 std::vector<uint32_t> AxiomTokenizer::encode_text(const Input& input, std::string_view text)
 {
 	std::vector<uint32_t> result;
@@ -989,6 +1004,7 @@ std::vector<uint32_t> AxiomTokenizer::encode_text(const Input& input, std::strin
 	return result;
 }
 
+// Decodes token IDs back into UTF-8 text via reverse_main_dictionary (skipping control IDs 0..7).
 std::string AxiomTokenizer::decode_tokens(const Input& input, const std::vector<uint32_t>& tokens)
 {
 	std::string decoded;
@@ -1010,6 +1026,7 @@ std::string AxiomTokenizer::decode_tokens(const Input& input, const std::vector<
 	return decoded;
 }
 
+// Formats any token ID (special, chat, text, visual, video, acoustic, expansion) into a display string.
 std::string AxiomTokenizer::token_to_string(const Input& input, uint32_t token_id)
 {
 	switch (token_id)
@@ -1070,6 +1087,7 @@ std::string AxiomTokenizer::token_to_string(const Input& input, uint32_t token_i
 	return "[Unknown #" + std::to_string(token_id) + "]";
 }
 
+// Legacy word normalizer: preserves <tag> markers, applies NFKC, strips edge punctuation, and lowercases ASCII.
 std::string AxiomTokenizer::normalize_legacy_word(std::string_view raw_word)
 {
 	if (raw_word.empty())
@@ -1114,6 +1132,7 @@ std::string AxiomTokenizer::normalize_legacy_word(std::string_view raw_word)
 	return clean;
 }
 
+// Tokenizes whitespace-separated words in legacy mode, registering unseen words or mapping them to <UNK>.
 std::vector<uint32_t> AxiomTokenizer::tokenize_legacy_words(Input& input,
                                                             std::string_view prompt,
                                                             bool read_only)
@@ -1152,6 +1171,7 @@ std::vector<uint32_t> AxiomTokenizer::tokenize_legacy_words(Input& input,
 	return tokens;
 }
 
+// Atomically serializes the sorted text dictionary and optional BPE1 merge table to binary AXVK format.
 bool AxiomTokenizer::save_vocabulary(const std::filesystem::path& filepath, const Input& input)
 {
 	if (input.main_dictionary.empty())
@@ -1257,6 +1277,7 @@ bool AxiomTokenizer::save_vocabulary(const std::filesystem::path& filepath, cons
 	return true;
 }
 
+// Atomically exports special, multimodal codebook, and active text tokens as a UTF-8 escaped JSON map.
 bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
                                           const std::filesystem::path& dir,
                                           const Input& input)
@@ -1471,6 +1492,7 @@ bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
 	return true;
 }
 
+// Loads a binary AXVK vocabulary (and optional BPE1 merge table) into Input and rebuilds merge ranks.
 bool AxiomTokenizer::load_vocabulary(const std::filesystem::path& filepath, Input& input)
 {
 	std::ifstream in_axiom(filepath, std::ios::binary);

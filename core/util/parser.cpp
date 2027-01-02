@@ -17,6 +17,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -33,6 +34,7 @@
 #include "../include/decompressor/decompress_document.hpp"
 #include "../include/decompressor/decompress_image.hpp"
 #include "../include/decompressor/decompress_video.hpp"
+#include "../include/global.hpp"
 #include "../include/Identifier.hpp"
 #include "../include/tokenizer.hpp"
 
@@ -713,17 +715,29 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 				          << " file(s).\n";
 				break;
 			}
-
 			++scan_count;
 
 			std::string ext;
 			IdentifiedFile id_file = Identifier::identify(fpath);
+
 			if (classify_bulk_modality(fpath, id_file, ext) == BulkModality::Document)
 			{
 				has_documents = true;
 
 				// ! here here here
 				std::string extracted_text = DecompressDocument::extract_text(fpath);
+
+				const uint64_t estimated_parameters = estimate_parameters(extracted_text);
+
+				if (estimated_parameters == 0ULL)
+				{
+					std::cerr << "[!] Parameter estimation failed for empty document: "
+					          << fpath.filename().string() << "\n";
+					continue;
+				}
+
+				Global::estimated_parameters = estimated_parameters;
+
 				AxiomTokenizer::count_corpus_words(extracted_text, word_counts);
 
 				if (cached_text_bytes + extracted_text.size() <= max_cached_text_bytes)
@@ -1486,4 +1500,43 @@ bool Parser::load_vocabulary(const std::filesystem::path& filepath, Input& input
 	}
 	build_embedding_table(input);
 	return true;
+}
+
+// Computes total transformer parameter count for the active training profile
+uint64_t Parser::estimate_parameters(std::string_view ingested_text)
+{
+	if (ingested_text.empty())
+	{
+		std::cerr << "[!] Cannot estimate parameters: ingested text buffer is empty.\n";
+		return 0ULL;
+	}
+
+	// P_total = (1 + t)*V*d + d + L*(2*d*(n_h*d_h + n_kv*d_h) + b*(n_h*d_h + 2*n_kv*d_h) + m*d*d_ff + 2*d)
+	constexpr uint64_t untied_head_flag = 0ULL;    // t: 0 = tied LM head, 1 = untied
+	constexpr uint64_t attention_bias_flag = 1ULL; // b: 1 = Q/K/V biases present
+	constexpr uint64_t ffn_matrix_count = 3ULL;    // m: 3 = SwiGLU (gate, up, down)
+
+	constexpr uint64_t vocabulary_size = static_cast<uint64_t>(config::default_vocabulary_size);
+
+	constexpr uint64_t model_dimension = static_cast<uint64_t>(config::token_dim);
+
+	constexpr uint64_t layer_count = static_cast<uint64_t>(config::training_layer_count);
+
+	constexpr uint64_t query_dimension =
+	    static_cast<uint64_t>(axiom::NUM_HEADS) * static_cast<uint64_t>(axiom::HEAD_DIM);
+
+	constexpr uint64_t kv_dimension =
+	    static_cast<uint64_t>(axiom::NUM_KV_HEADS) * static_cast<uint64_t>(axiom::HEAD_DIM);
+
+	constexpr uint64_t feedforward_dimension = static_cast<uint64_t>(axiom::FFN_DIM);
+
+	constexpr uint64_t embedding_parameters =
+	    (1ULL + untied_head_flag) * vocabulary_size * model_dimension + model_dimension;
+
+	constexpr uint64_t layer_parameters =
+	    2ULL * model_dimension * (query_dimension + kv_dimension) +
+	    attention_bias_flag * (query_dimension + 2ULL * kv_dimension) +
+	    ffn_matrix_count * model_dimension * feedforward_dimension + 2ULL * model_dimension;
+
+	return embedding_parameters + layer_count * layer_parameters;
 }
