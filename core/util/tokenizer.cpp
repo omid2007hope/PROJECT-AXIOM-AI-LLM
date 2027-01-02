@@ -1192,8 +1192,9 @@ bool AxiomTokenizer::save_vocabulary(const std::filesystem::path& filepath, cons
 	}
 
 	EstimatedModelTelemetry telemetry {};
+	CurrentHardwareSpec spec {};
 
-	if (!Modeling::live_telemetry_estimator(input.main_dictionary, telemetry))
+	if (!Modeling::live_telemetry_estimator(input.main_dictionary, telemetry, spec))
 	{
 		break;
 	}

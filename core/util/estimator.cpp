@@ -62,7 +62,8 @@ float Modeling::estimate_time(uint64_t parameter_count, uint64_t size_bytes)
 // Populates telemetry (e_vocab_size, e_parameter, e_time) from the active vocabulary
 bool Modeling::live_telemetry_estimator(
     const std::unordered_map<std::string, uint32_t>& main_dictionary,
-    EstimatedModelTelemetry& telemetry)
+    EstimatedModelTelemetry& telemetry,
+    CurrentHardwareSpec& spec)
 {
 	const uint64_t estimated_vocab_size_byte = estimate_size(main_dictionary);
 

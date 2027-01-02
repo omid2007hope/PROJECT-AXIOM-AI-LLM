@@ -19,6 +19,7 @@
 #include <unordered_map>
 
 #include "global.hpp"
+#include "hardware.hpp"
 
 class Modeling
 {
@@ -31,7 +32,8 @@ public:
 	// Populates telemetry (e_vocab_size, e_parameter, e_time) from the active vocabulary
 	static bool live_telemetry_estimator(
 	    const std::unordered_map<std::string, uint32_t>& main_dictionary,
-	    EstimatedModelTelemetry& telemetry);
+	    EstimatedModelTelemetry& telemetry,
+	    CurrentHardwareSpec& spec);
 };
 
 #endif // CORE_INCLUDE_ESTIMATOR_HPP
