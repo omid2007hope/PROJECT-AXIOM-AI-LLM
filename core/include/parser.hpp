@@ -591,9 +591,6 @@ public:
 	                          const Input& input);
 
 	bool load_vocabulary(const std::filesystem::path& filepath, Input& input);
-
-	// Computes total transformer parameter count for the active training profile
-	static uint64_t estimate_parameters(std::string_view ingested_text);
 };
 
 #endif
