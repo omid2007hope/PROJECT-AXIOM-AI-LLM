@@ -26,14 +26,16 @@ class Modeling
 private:
 	static uint64_t estimate_size(const std::unordered_map<std::string, uint32_t>& main_dictionary);
 	static uint64_t estimate_parameter(uint64_t vocabulary_size);
-	static float estimate_time(uint64_t parameter_count, uint64_t size_bytes);
+	static float estimate_time(uint64_t parameter_count,
+	                           uint64_t size_bytes,
+	                           const CurrentHardwareSpec& hardware_spec);
 
 public:
 	// Populates telemetry (e_vocab_size, e_parameter, e_time) from the active vocabulary
 	static bool live_telemetry_estimator(
 	    const std::unordered_map<std::string, uint32_t>& main_dictionary,
 	    EstimatedModelTelemetry& telemetry,
-	    CurrentHardwareSpec& spec);
+	    const CurrentHardwareSpec& hardware_spec);
 };
 
 #endif // CORE_INCLUDE_ESTIMATOR_HPP

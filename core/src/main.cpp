@@ -3647,8 +3647,9 @@ bool execute_training_session(AI& ai,
 	}
 
 	EstimatedModelTelemetry estimated_telemetry {};
-	CurrentHardwareSpec spec {};
-	Modeling::live_telemetry_estimator(input.main_dictionary, estimated_telemetry, spec);
+	CurrentHardwareSpec hardware_spec {};
+	Hardware::scan(hardware_spec);
+	Modeling::live_telemetry_estimator(input.main_dictionary, estimated_telemetry, hardware_spec);
 
 	if (json_logs)
 	{
@@ -4348,10 +4349,11 @@ int main(int argc, char* argv[])
 				status.active_vocab = compute_active_vocabulary(probe_input, axiom::VOCAB_SIZE);
 				
 				EstimatedModelTelemetry estimated_telemetry {};
-				CurrentHardwareSpec spec {};
+				CurrentHardwareSpec hardware_spec {};
+				Hardware::scan(hardware_spec);
 
 				if (Modeling::live_telemetry_estimator(
-				        probe_input.main_dictionary, estimated_telemetry, spec))
+				        probe_input.main_dictionary, estimated_telemetry, hardware_spec))
 				{
 					status.estimated_size_bytes = estimated_telemetry.e_vocab_size;
 					status.estimated_parameters = estimated_telemetry.e_parameter;

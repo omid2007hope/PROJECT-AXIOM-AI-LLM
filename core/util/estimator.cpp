@@ -13,6 +13,7 @@
 
 #include "../include/estimator.hpp"
 
+#include <algorithm>
 #include <cstdint>
 
 #include "../include/config.hpp"
@@ -51,25 +52,78 @@ uint64_t Modeling::estimate_parameter(uint64_t vocabulary_size)
 	           (attention_parameters + feedforward_parameters + norm_parameters);
 }
 
-float Modeling::estimate_time(uint64_t parameter_count, uint64_t size_bytes)
+float Modeling::estimate_time(uint64_t parameter_count,
+                              uint64_t size_bytes,
+                              const CurrentHardwareSpec& hardware_spec)
 {
-	(void)parameter_count;
-	(void)size_bytes;
+	if (parameter_count == 0ULL)
+	{
+		return 0.0f;
+	}
 
-	return 0.0f;
+	// Baseline token budget per pass: at least one full gradient-accumulated step
+	constexpr uint64_t tokens_per_step =
+	    static_cast<uint64_t>(config::context_window_size) * config::gradient_accumulation_default;
+	const uint64_t estimated_tokens = std::max<uint64_t>(tokens_per_step, size_bytes);
+
+	// Transformer training FLOPs ~= 6 * N * D (forward 2N + backward 4N)
+	const double total_flops =
+	    6.0 * static_cast<double>(parameter_count) * static_cast<double>(estimated_tokens);
+
+	// Effective compute throughput (35% MFU on GPU, or ~32 GFLOP/s per CPU thread fallback)
+	double effective_flops_per_second = 0.0;
+	if (hardware_spec.peak_dense_tflops > 0.0)
+	{
+		constexpr double assumed_mfu = 0.35;
+		effective_flops_per_second = hardware_spec.peak_dense_tflops * 1e12 * assumed_mfu;
+	}
+	else if (hardware_spec.cpu_thread_count > 0U)
+	{
+		constexpr double cpu_flops_per_thread = 32e9;
+		effective_flops_per_second =
+		    static_cast<double>(hardware_spec.cpu_thread_count) * cpu_flops_per_thread;
+	}
+	else
+	{
+		return 0.0f;
+	}
+
+	double estimated_seconds = total_flops / effective_flops_per_second;
+
+	// Memory-bandwidth Roofline floor (FP32 AdamW state ~16 bytes/param per optimizer step)
+	if (hardware_spec.peak_bandwidth_gbps > 0.0)
+	{
+		constexpr double assumed_bandwidth_efficiency = 0.60;
+		constexpr double bytes_per_parameter = 16.0;
+		const double optimizer_steps =
+		    std::max(1.0,
+		             static_cast<double>(estimated_tokens) / static_cast<double>(tokens_per_step));
+		const double total_memory_bytes =
+		    optimizer_steps * static_cast<double>(parameter_count) * bytes_per_parameter;
+		const double memory_seconds =
+		    total_memory_bytes /
+		    (hardware_spec.peak_bandwidth_gbps * 1e9 * assumed_bandwidth_efficiency);
+		estimated_seconds = std::max(estimated_seconds, memory_seconds);
+	}
+
+	return static_cast<float>(estimated_seconds);
 }
 
 // Populates telemetry (e_vocab_size, e_parameter, e_time) from the active vocabulary
 bool Modeling::live_telemetry_estimator(
     const std::unordered_map<std::string, uint32_t>& main_dictionary,
     EstimatedModelTelemetry& telemetry,
-    CurrentHardwareSpec& spec)
+    const CurrentHardwareSpec& hardware_spec)
 {
-	const uint64_t estimated_vocab_size_byte = estimate_size(main_dictionary);
+	telemetry = {};
+	if (main_dictionary.empty())
+	{
+		return false;
+	}
 
-	telemetry.e_vocab_size = estimated_vocab_size_byte;
-	telemetry.e_parameter = estimate_parameter(estimated_vocab_size_byte);
-	telemetry.e_time = estimate_time(telemetry.e_parameter, telemetry.e_vocab_size);
+	telemetry.e_vocab_size = estimate_size(main_dictionary);
+	telemetry.e_parameter = estimate_parameter(static_cast<uint64_t>(main_dictionary.size()));
+	telemetry.e_time = estimate_time(telemetry.e_parameter, telemetry.e_vocab_size, hardware_spec);
 
 	return true;
 }

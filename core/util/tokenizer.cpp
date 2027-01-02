@@ -1192,11 +1192,12 @@ bool AxiomTokenizer::save_vocabulary(const std::filesystem::path& filepath, cons
 	}
 
 	EstimatedModelTelemetry telemetry {};
-	CurrentHardwareSpec spec {};
+	CurrentHardwareSpec hardware_spec {};
+	Hardware::scan(hardware_spec);
 
-	if (!Modeling::live_telemetry_estimator(input.main_dictionary, telemetry, spec))
+	if (!Modeling::live_telemetry_estimator(input.main_dictionary, telemetry, hardware_spec))
 	{
-		break;
+		return false;
 	}
 
 	// Stage sorted active vocabulary entries so vocab.axiom is deterministic across runs
