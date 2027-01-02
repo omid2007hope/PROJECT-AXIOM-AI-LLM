@@ -44,14 +44,6 @@ private:
 	std::streamsize precision_;
 };
 
-struct LanguageModelSize
-{
-	uint64_t optimized_USLM = 0;
-	uint64_t optimized_SLM = 0;
-	uint64_t optimized_MLM = 0;
-	uint64_t optimized_LLM = 0;
-};
-
 struct Standard_LanguageModelSize
 {
 	static constexpr uint64_t Standard_USLM = 100'000'000ULL;   // 100M (Ultra-Small / embedded)
