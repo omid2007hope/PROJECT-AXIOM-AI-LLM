@@ -26,12 +26,13 @@ enum class AppMode
 	Exit
 };
 
-enum class TrainingMode
+enum class ModelClassification
 {
 	USLM,
 	SLM,
 	MLM,
-	LLM
+	LLM,
+	ULLM
 };
 
 namespace config

@@ -46,10 +46,18 @@ private:
 
 struct LanguageModelSize
 {
-	static constexpr uint64_t USLM = 4'470'000ULL;
-	static constexpr uint64_t SLM = 50'000'000ULL;
-	static constexpr uint64_t MLM = 100'000'000ULL;
-	static constexpr uint64_t LLM = 1'000'000'000ULL;
+	uint64_t optimized_USLM = 0;
+	uint64_t optimized_SLM = 0;
+	uint64_t optimized_MLM = 0;
+	uint64_t optimized_LLM = 0;
+};
+
+struct Standard_LanguageModelSize
+{
+	static constexpr uint64_t Standard_USLM = 100'000'000ULL;   // 100M (Ultra-Small / embedded)
+	static constexpr uint64_t Standard_SLM = 1'000'000'000ULL;  // 1B   (Small / on-device)
+	static constexpr uint64_t Standard_MLM = 7'000'000'000ULL;  // 7B   (Medium / workstation)
+	static constexpr uint64_t Standard_LLM = 70'000'000'000ULL; // 70B  (Large / datacenter)
 };
 
 struct EstimatedModelTelemetry

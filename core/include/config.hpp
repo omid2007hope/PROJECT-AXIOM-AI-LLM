@@ -119,11 +119,11 @@ constexpr uint32_t transformer_random_seed = axiom::TRANSFORMER_RANDOMIZER_SEED;
 namespace vocab
 {
 
-// Token-scale tiers synced with LanguageModelSize
-constexpr uint64_t parameter_4M = LanguageModelSize::USLM;
-constexpr uint64_t parameter_50M = LanguageModelSize::SLM;
-constexpr uint64_t parameter_100M = LanguageModelSize::MLM;
-constexpr uint64_t parameter_1B = LanguageModelSize::LLM;
+// Parameter-scale tiers synced with Standard_LanguageModelSize
+constexpr uint64_t parameter_4M = Standard_LanguageModelSize::Standard_USLM;
+constexpr uint64_t parameter_50M = Standard_LanguageModelSize::Standard_SLM;
+constexpr uint64_t parameter_100M = Standard_LanguageModelSize::Standard_MLM;
+constexpr uint64_t parameter_1B = Standard_LanguageModelSize::Standard_LLM;
 
 constexpr uint32_t VOCAB_SIZE = axiom::VOCAB_SIZE; // 151,936
 

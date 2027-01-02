@@ -35,18 +35,21 @@ uint64_t Modeling::estimate_size(const std::unordered_map<std::string, uint32_t>
 uint64_t Modeling::estimate_parameter(uint64_t vocabulary_size)
 {
 	constexpr uint64_t embedding_dimension = config::token_dim;
-	constexpr uint64_t kv_dimension = axiom::NUM_KV_HEADS * axiom::HEAD_DIM;
 
-	// Tied embeddings + final RMSNorm
+	// Match AI::resize_vocabulary GPU embedding table allocation (8-aligned, [default_vocabulary_size, VOCAB_SIZE])
+	const uint64_t aligned_vocabulary = ((vocabulary_size + 7ULL) / 8ULL) * 8ULL;
+	const uint64_t allocated_vocabulary = std::min<uint64_t>(
+	    axiom::VOCAB_SIZE,
+	    std::max<uint64_t>(config::default_vocabulary_size, aligned_vocabulary));
+
+	// Tied embeddings (d_table) + final RMSNorm (final_scale)
 	const uint64_t embedding_parameters =
-	    vocabulary_size * embedding_dimension + embedding_dimension;
+	    allocated_vocabulary * embedding_dimension + embedding_dimension;
 
-	// Per-layer: Q/K/V/O weights + Q/K/V biases, SwiGLU (gate/up/down), 2x RMSNorm
-	constexpr uint64_t attention_parameters =
-	    2 * embedding_dimension * (embedding_dimension + kv_dimension) +
-	    (embedding_dimension + 2 * kv_dimension);
-	constexpr uint64_t feedforward_parameters = 3 * embedding_dimension * axiom::FFN_DIM;
-	constexpr uint64_t norm_parameters = 2 * embedding_dimension;
+	// Match allocate_transformer_weights: full MHA Q/K/V/O (4 * D * D, no biases), SwiGLU (3 * D * FFN), 2x RMSNorm
+	constexpr uint64_t attention_parameters = 4ULL * embedding_dimension * embedding_dimension;
+	constexpr uint64_t feedforward_parameters = 3ULL * embedding_dimension * axiom::FFN_DIM;
+	constexpr uint64_t norm_parameters = 2ULL * embedding_dimension;
 
 	return embedding_parameters +
 	       config::training_layer_count *

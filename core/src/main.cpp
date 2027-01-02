@@ -4365,7 +4365,7 @@ int main(int argc, char* argv[])
 			{
 				status.vocab_size = probe_input.main_dictionary.size();
 				status.active_vocab = compute_active_vocabulary(probe_input, axiom::VOCAB_SIZE);
-				
+
 				EstimatedModelTelemetry estimated_telemetry {};
 				CurrentHardwareSpec hardware_spec {};
 				Hardware::scan(hardware_spec);
@@ -4660,6 +4660,70 @@ int main(int argc, char* argv[])
 
 		if (selected_mode == AppMode::BulkTrain)
 		{
+			EstimatedModelTelemetry telemetry {};
+			Standard_LanguageModelSize SLMS {};
+
+			// Identify current model size tier against standard parameter thresholds
+			int model_size = 0;
+			std::string suffix_size;
+
+			if (telemetry.e_parameter <= SLMS.Standard_USLM)
+			{
+				model_size = 1;
+			}
+			else if (telemetry.e_parameter > SLMS.Standard_USLM &&
+			         telemetry.e_parameter <= SLMS.Standard_SLM)
+			{
+				model_size = 2;
+			}
+			else if (telemetry.e_parameter > SLMS.Standard_SLM &&
+			         telemetry.e_parameter <= SLMS.Standard_MLM)
+			{
+				model_size = 3;
+			}
+			else if (telemetry.e_parameter > SLMS.Standard_MLM &&
+			         telemetry.e_parameter <= SLMS.Standard_LLM)
+			{
+				model_size = 4;
+			}
+			else if (telemetry.e_parameter > SLMS.Standard_LLM)
+			{
+				model_size = 5;
+			}
+
+			ModelClassification model_classification = ModelClassification::USLM;
+
+			switch (model_size)
+			{
+				case 1:
+					model_classification = ModelClassification::USLM;
+					suffix_size = "USLM";
+					break;
+				case 2:
+					model_classification = ModelClassification::SLM;
+					suffix_size = "SLM";
+					break;
+				case 3:
+					model_classification = ModelClassification::MLM;
+					suffix_size = "MLM";
+					break;
+				case 4:
+					model_classification = ModelClassification::LLM;
+					suffix_size = "LLM";
+					break;
+				case 5:
+					model_classification = ModelClassification::ULLM;
+					suffix_size = "ULLM";
+					break;
+				default:
+					model_classification = ModelClassification::USLM;
+					std::cout << "Default: Ultra Small Language Model (recommended for testing)\n";
+					suffix_size = "USLM";
+					break;
+			}
+
+			(void)model_classification;
+
 			execute_training_session(ai,
 			                         optimizer,
 			                         portion,
