@@ -19,6 +19,7 @@
 enum class AppMode
 {
 	Chat,
+	Use,
 	BulkTrain,
 	Test,
 	Benchmark,

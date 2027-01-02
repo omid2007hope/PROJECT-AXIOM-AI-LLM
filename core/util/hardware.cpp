@@ -17,11 +17,14 @@
 #include <thread>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <dxgi.h>
 #include <windows.h>
+#include <dxgi.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "dxgi.lib")
 #endif
@@ -161,11 +164,14 @@ bool Hardware::scan_ram(CurrentHardwareSpec& hardware_spec)
 #endif
 
 	std::error_code disk_ec;
-	const std::filesystem::space_info disk_space =
-	    std::filesystem::space(std::filesystem::current_path(), disk_ec);
+	const std::filesystem::path current_dir = std::filesystem::current_path(disk_ec);
 	if (!disk_ec)
 	{
-		hardware_spec.disk_free_bytes = static_cast<uint64_t>(disk_space.available);
+		const std::filesystem::space_info disk_space = std::filesystem::space(current_dir, disk_ec);
+		if (!disk_ec)
+		{
+			hardware_spec.disk_free_bytes = static_cast<uint64_t>(disk_space.available);
+		}
 	}
 
 	return ram_ok;

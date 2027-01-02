@@ -14,6 +14,7 @@
 #include "../include/estimator.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include "../include/config.hpp"
@@ -106,7 +107,9 @@ float Modeling::estimate_time(uint64_t parameter_count,
 		estimated_seconds = std::max(estimated_seconds, memory_seconds);
 	}
 
-	return static_cast<float>(estimated_seconds);
+	return (std::isfinite(estimated_seconds) && estimated_seconds > 0.0)
+	           ? static_cast<float>(estimated_seconds)
+	           : 0.0f;
 }
 
 // Populates telemetry (e_vocab_size, e_parameter, e_time) from the active vocabulary

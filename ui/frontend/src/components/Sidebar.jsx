@@ -39,6 +39,11 @@ export function Sidebar({
   const vramUsed = Math.max(0, vramTotal - vramFree);
   const vramPct = vramTotal > 0 ? Math.min(100, (vramUsed / vramTotal) * 100) : 0;
 
+  const ramTotal = status?.ram_total_mb || 0;
+  const ramFree = typeof status?.ram_free_mb === 'number' ? status.ram_free_mb : 0;
+  const ramUsed = Math.max(0, ramTotal - ramFree);
+  const ramPct = ramTotal > 0 ? Math.min(100, (ramUsed / ramTotal) * 100) : 0;
+
   const isMha =
     typeof status?.heads === 'number' &&
     typeof status?.kv_heads === 'number' &&
@@ -234,6 +239,32 @@ export function Sidebar({
             <span>Dense Peak</span>
             <span className="font-mono text-slate-200">
               {status?.peak_tflops ? `${Number(status.peak_tflops).toFixed(1)} TFLOPs` : '—'}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-400 pt-1 border-t border-slate-800/80">
+            <span>Host RAM</span>
+            <span className="font-mono text-emerald-300">
+              {ramTotal > 0
+                ? `${(ramUsed / 1024).toFixed(1)} / ${(ramTotal / 1024).toFixed(1)} GB`
+                : '—'}
+            </span>
+          </div>
+          <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-300"
+              style={{ width: `${ramPct.toFixed(1)}%` }}
+            />
+          </div>
+          <div className="flex justify-between text-slate-400 pt-1">
+            <span>CPU Threads</span>
+            <span className="font-mono text-slate-200">
+              {status?.cpu_threads ? `${status.cpu_threads} threads` : '—'}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-400">
+            <span>Disk Free</span>
+            <span className="font-mono text-slate-200">
+              {status?.disk_free_bytes > 0 ? formatBytes(status.disk_free_bytes) : '—'}
             </span>
           </div>
         </div>

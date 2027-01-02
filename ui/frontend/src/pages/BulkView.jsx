@@ -372,9 +372,12 @@ export function BulkView({
         </div>
 
         <div className="bg-[#0a101b] border border-sky-500/25 rounded-lg p-3 space-y-2 tabular-nums">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[10px] font-mono uppercase tracking-wider text-sky-300">
               Pre-Training Estimate
+              {status?.cpu_threads
+                ? ` • ${status.device || 'GPU'} (${status.cpu_threads}T)`
+                : ''}
             </span>
             <span className="text-[10px] font-mono text-amber-300/90">
               Approximate — review before starting training
@@ -402,7 +405,11 @@ export function BulkView({
                 Estimated Time
               </div>
               <div className="text-sm font-mono font-semibold text-emerald-300 mt-0.5">
-                {estimatedTimeSeconds > 0 ? formatDuration(estimatedTimeSeconds) : 'TBD'}
+                {estimatedTimeSeconds >= 1
+                  ? formatDuration(estimatedTimeSeconds)
+                  : estimatedTimeSeconds > 0
+                    ? '< 1s'
+                    : 'TBD'}
               </div>
             </div>
           </div>

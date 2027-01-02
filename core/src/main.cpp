@@ -625,6 +625,8 @@ void emit_json_status(const JsonStatusPayload& payload)
 {
 	AxiomTelemetry hw;
 	const HardwareSpecs& specs = hw.get_specs();
+	CurrentHardwareSpec host_spec {};
+	Hardware::scan(host_spec);
 	size_t gpu_free = 0;
 	size_t gpu_total = 0;
 	get_gpu_telemetry(&gpu_free, &gpu_total);
@@ -635,6 +637,8 @@ void emit_json_status(const JsonStatusPayload& payload)
 	}
 	const uint64_t vram_free_mb = static_cast<uint64_t>(gpu_free / (1024ULL * 1024ULL));
 	const uint64_t vram_total_mb = static_cast<uint64_t>(gpu_total / (1024ULL * 1024ULL));
+	const uint64_t ram_free_mb = host_spec.ram_free_bytes / (1024ULL * 1024ULL);
+	const uint64_t ram_total_mb = host_spec.ram_total_bytes / (1024ULL * 1024ULL);
 	const std::string arch =
 	    "sm_" + std::to_string(specs.sm_major) + std::to_string(specs.sm_minor);
 
@@ -643,6 +647,9 @@ void emit_json_status(const JsonStatusPayload& payload)
 	          << escape_json_string(payload.mode) << "\",\"device\":\""
 	          << escape_json_string(specs.gpu_name) << "\",\"arch\":\"" << escape_json_string(arch)
 	          << "\",\"vram_free_mb\":" << vram_free_mb << ",\"vram_total_mb\":" << vram_total_mb
+	          << ",\"ram_free_mb\":" << ram_free_mb << ",\"ram_total_mb\":" << ram_total_mb
+	          << ",\"disk_free_bytes\":" << host_spec.disk_free_bytes
+	          << ",\"cpu_threads\":" << host_spec.cpu_thread_count
 	          << ",\"bus_width_bits\":" << specs.bus_width_bits
 	          << ",\"peak_bw_gbs\":" << std::setprecision(1) << specs.peak_bandwidth_gb_s
 	          << ",\"peak_tflops\":" << std::setprecision(2) << specs.peak_dense_tflops
@@ -3692,9 +3699,20 @@ bool execute_training_session(AI& ai,
 		print_hardware_telemetry(portion, optimizer);
 		{
 			FormatGuard fmt(std::cout);
+			const double ram_free_gb =
+			    static_cast<double>(hardware_spec.ram_free_bytes) / (1024.0 * 1024.0 * 1024.0);
+			const double ram_total_gb =
+			    static_cast<double>(hardware_spec.ram_total_bytes) / (1024.0 * 1024.0 * 1024.0);
+			const double disk_free_gb =
+			    static_cast<double>(hardware_spec.disk_free_bytes) / (1024.0 * 1024.0 * 1024.0);
 			std::cout << "\n[Pre-Training Estimate (Approximate)]\n"
+			          << "  Hardware Profile     : "
+			          << (hardware_spec.gpu_name.empty() ? "CPU-Only" : hardware_spec.gpu_name)
+			          << " | " << hardware_spec.cpu_thread_count << " CPU threads | RAM "
+			          << std::fixed << std::setprecision(1) << ram_free_gb << "/" << ram_total_gb
+			          << " GB free | Disk " << disk_free_gb << " GB free\n"
 			          << "  Estimated Vocab Size : " << estimated_telemetry.e_vocab_size
-			          << " bytes (" << std::fixed << std::setprecision(2)
+			          << " bytes (" << std::setprecision(2)
 			          << (static_cast<double>(estimated_telemetry.e_vocab_size) / 1024.0)
 			          << " KB)\n"
 			          << "  Estimated Parameters : " << estimated_telemetry.e_parameter << " ("
