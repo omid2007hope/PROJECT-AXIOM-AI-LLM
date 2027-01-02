@@ -496,39 +496,40 @@ std::string escape_json_string(std::string_view text)
 	{
 		switch (c)
 		{
-		case '"':
-			escaped += "\\\"";
-			break;
-		case '\\':
-			escaped += "\\\\";
-			break;
-		case '\b':
-			escaped += "\\b";
-			break;
-		case '\f':
-			escaped += "\\f";
-			break;
-		case '\n':
-			escaped += "\\n";
-			break;
-		case '\r':
-			escaped += "\\r";
-			break;
-		case '\t':
-			escaped += "\\t";
-			break;
-		default:
-			if (c < 0x20U)
-			{
-				char hex_buf[8];
-				std::snprintf(hex_buf, sizeof(hex_buf), "\\u%04x", static_cast<unsigned int>(c));
-				escaped += hex_buf;
-			}
-			else
-			{
-				escaped.push_back(static_cast<char>(c));
-			}
-			break;
+			case '"':
+				escaped += "\\\"";
+				break;
+			case '\\':
+				escaped += "\\\\";
+				break;
+			case '\b':
+				escaped += "\\b";
+				break;
+			case '\f':
+				escaped += "\\f";
+				break;
+			case '\n':
+				escaped += "\\n";
+				break;
+			case '\r':
+				escaped += "\\r";
+				break;
+			case '\t':
+				escaped += "\\t";
+				break;
+			default:
+				if (c < 0x20U)
+				{
+					char hex_buf[8];
+					std::snprintf(
+					    hex_buf, sizeof(hex_buf), "\\u%04x", static_cast<unsigned int>(c));
+					escaped += hex_buf;
+				}
+				else
+				{
+					escaped.push_back(static_cast<char>(c));
+				}
+				break;
 		}
 	}
 	return escaped;
@@ -640,22 +641,23 @@ void emit_json_status(const JsonStatusPayload& payload)
 	FormatGuard fmt(std::cout);
 	std::cout << std::fixed << std::setprecision(6) << "{\"type\":\"status\",\"mode\":\""
 	          << escape_json_string(payload.mode) << "\",\"device\":\""
-	          << escape_json_string(specs.gpu_name) << "\",\"arch\":\""
-	          << escape_json_string(arch) << "\",\"vram_free_mb\":" << vram_free_mb
-	          << ",\"vram_total_mb\":" << vram_total_mb << ",\"bus_width_bits\":"
-	          << specs.bus_width_bits << ",\"peak_bw_gbs\":" << std::setprecision(1)
-	          << specs.peak_bandwidth_gb_s << ",\"peak_tflops\":" << std::setprecision(2)
-	          << specs.peak_dense_tflops << ",\"layers\":" << payload.layers
-	          << ",\"dim\":" << payload.dim << ",\"ffn_dim\":" << payload.ffn_dim
-	          << ",\"heads\":" << payload.heads << ",\"kv_heads\":" << payload.kv_heads
-	          << ",\"context_window\":" << payload.context_window
-	          << ",\"lr\":" << std::scientific << std::setprecision(4) << payload.learning_rate
-	          << std::fixed << ",\"grad_accum\":" << payload.grad_accum
+	          << escape_json_string(specs.gpu_name) << "\",\"arch\":\"" << escape_json_string(arch)
+	          << "\",\"vram_free_mb\":" << vram_free_mb << ",\"vram_total_mb\":" << vram_total_mb
+	          << ",\"bus_width_bits\":" << specs.bus_width_bits
+	          << ",\"peak_bw_gbs\":" << std::setprecision(1) << specs.peak_bandwidth_gb_s
+	          << ",\"peak_tflops\":" << std::setprecision(2) << specs.peak_dense_tflops
+	          << ",\"layers\":" << payload.layers << ",\"dim\":" << payload.dim
+	          << ",\"ffn_dim\":" << payload.ffn_dim << ",\"heads\":" << payload.heads
+	          << ",\"kv_heads\":" << payload.kv_heads
+	          << ",\"context_window\":" << payload.context_window << ",\"lr\":" << std::scientific
+	          << std::setprecision(4) << payload.learning_rate << std::fixed
+	          << ",\"grad_accum\":" << payload.grad_accum
 	          << ",\"stop_loss\":" << std::setprecision(2) << payload.stop_loss
 	          << ",\"vocab_size\":" << payload.vocab_size
 	          << ",\"active_vocab\":" << payload.active_vocab << ",\"asset_dir\":\""
-	          << escape_json_string(payload.asset_dir) << "\",\"asset_files\":"
-	          << payload.asset_files << ",\"asset_bytes\":" << payload.asset_bytes
+	          << escape_json_string(payload.asset_dir)
+	          << "\",\"asset_files\":" << payload.asset_files
+	          << ",\"asset_bytes\":" << payload.asset_bytes
 	          << ",\"ingested_tokens\":" << payload.ingested_tokens
 	          << ",\"ocean_bytes\":" << payload.ocean_bytes << ",\"weights_file\":\""
 	          << escape_json_string(payload.weights_file)
@@ -804,19 +806,19 @@ void emit_json_param_ack(int64_t seq,
 	FormatGuard fmt(std::cout);
 	std::cout << std::fixed << std::setprecision(4) << "{\"type\":\"param_ack\",\"seq\":" << seq
 	          << ",\"key\":\"" << escape_json_string(key) << "\",\"requested\":" << requested_json
-	          << ",\"applied\":" << applied_json
-	          << ",\"clamped\":" << (clamped ? "true" : "false") << ",\"mode\":\""
-	          << (chat_mode ? "chat" : "raw") << "\",\"temp\":" << std::setprecision(2) << temp
-	          << ",\"rep\":" << rep << ",\"topk\":" << top_k << ",\"topp\":" << top_p
-	          << ",\"max\":" << max_tokens << ",\"eos_id\":" << vocab::EOS << "}\n"
+	          << ",\"applied\":" << applied_json << ",\"clamped\":" << (clamped ? "true" : "false")
+	          << ",\"mode\":\"" << (chat_mode ? "chat" : "raw")
+	          << "\",\"temp\":" << std::setprecision(2) << temp << ",\"rep\":" << rep
+	          << ",\"topk\":" << top_k << ",\"topp\":" << top_p << ",\"max\":" << max_tokens
+	          << ",\"eos_id\":" << vocab::EOS << "}\n"
 	          << std::flush;
 }
 
 void emit_json_cmd_ack(int64_t seq, std::string_view op, bool ok, std::string_view mode)
 {
-	std::cout << "{\"type\":\"cmd_ack\",\"seq\":" << seq << ",\"op\":\""
-	          << escape_json_string(op) << "\",\"ok\":" << (ok ? "true" : "false")
-	          << ",\"mode\":\"" << escape_json_string(mode) << "\"}\n"
+	std::cout << "{\"type\":\"cmd_ack\",\"seq\":" << seq << ",\"op\":\"" << escape_json_string(op)
+	          << "\",\"ok\":" << (ok ? "true" : "false") << ",\"mode\":\""
+	          << escape_json_string(mode) << "\"}\n"
 	          << std::flush;
 }
 
@@ -826,11 +828,11 @@ void emit_json_cmd_ack(int64_t seq, std::string_view op, bool ok, std::string_vi
 // Direct Chat Engine (Native GQA Transformer & Multimodal Perceptron)
 // *****************************************************************************
 void start_chat_engine(AI& ai,
-                     Parser& parser,
-                     Input& input,
-                     const std::filesystem::path& weights_path,
-                     const std::filesystem::path& vocab_path,
-                     bool json_logs = false)
+                       Parser& parser,
+                       Input& input,
+                       const std::filesystem::path& weights_path,
+                       const std::filesystem::path& vocab_path,
+                       bool json_logs = false)
 {
 #ifdef _WIN32
 	HANDLE h_console = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -926,9 +928,9 @@ void start_chat_engine(AI& ai,
 		{
 			if (json_logs)
 			{
-				emit_json_log("info",
-				              "Restoring vocabulary from: " + target_vocab.filename().string() +
-				                  "...");
+				emit_json_log(
+				    "info",
+				    "Restoring vocabulary from: " + target_vocab.filename().string() + "...");
 			}
 			else
 			{
@@ -1004,20 +1006,18 @@ void start_chat_engine(AI& ai,
 			    is_trained_transformer ? active_layout.head_count : axiom::NUM_KV_HEADS;
 			status.context_window = config::context_window_size;
 			status.vocab_size = input.main_dictionary.size();
-			status.active_vocab =
-			    (ai.active_vocab_size > 0 ? ai.active_vocab_size : ai.vocab_size);
+			status.active_vocab = (ai.active_vocab_size > 0 ? ai.active_vocab_size : ai.vocab_size);
 			status.weights_file = target_weights.filename().string();
 			status.weights_exists = true;
 			status.vocab_exists = std::filesystem::exists(target_vocab);
 			status.cached_prefix = ai.cached_prefix_tokens.size();
-			status.cache_capacity =
-			    ai.trained_cache_capacity > 0 ? ai.trained_cache_capacity : config::context_window_size;
+			status.cache_capacity = ai.trained_cache_capacity > 0 ? ai.trained_cache_capacity
+			                                                      : config::context_window_size;
 			emit_json_status(status);
 			emit_json_log("ok",
 			              "Loaded " + target_weights.filename().string() + " (" +
-			                  std::to_string(status.layers) + "L, D=" +
-			                  std::to_string(status.dim) + ", active vocab=" +
-			                  std::to_string(status.active_vocab) + ")");
+			                  std::to_string(status.layers) + "L, D=" + std::to_string(status.dim) +
+			                  ", active vocab=" + std::to_string(status.active_vocab) + ")");
 		}
 		else
 		{
@@ -1025,15 +1025,15 @@ void start_chat_engine(AI& ai,
 			    << "\033[1;36m========================================================================\033[0m\n"
 			    << (is_trained_transformer
 			            ? "\033[1;37m       PROJECT AXIOM — Ada Lovelace sm_89 Trained Transformer Brain     \033[0m\n"
-			            : "\033[1;37m     PROJECT AXIOM — Ada Lovelace sm_89 Multimodal Perceptron Brain     \033[0m\n")
+						: "\033[1;37m     PROJECT AXIOM — Ada Lovelace sm_89 Multimodal Perceptron Brain     \033[0m\n")
 			    << "\033[1;36m========================================================================\033[0m\n";
 			if (is_trained_transformer)
 			{
 				const size_t layer_params =
 				    active_layout.transformer_layer_count *
 				    (4U * active_layout.model_dimension * active_layout.model_dimension +
-				     3U * active_layout.model_dimension * active_layout.feedforward_dimension +
-				     2U * active_layout.model_dimension);
+					 3U * active_layout.model_dimension * active_layout.feedforward_dimension +
+					 2U * active_layout.model_dimension);
 				const size_t embedding_params =
 				    ai.vocab_size * active_layout.model_dimension + active_layout.model_dimension;
 				std::cout << "  Model Architecture : \033[1;32mMulti-Layer Causal Transformer ("
@@ -1041,16 +1041,17 @@ void start_chat_engine(AI& ai,
 				          << " layers, D=" << active_layout.model_dimension
 				          << ", FFN=" << active_layout.feedforward_dimension
 				          << ", H=" << active_layout.head_count << ")\033[0m\n"
-				          << "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string()
-				          << " (" << layer_params << " transformer + " << embedding_params
+				          << "  Weights Checkpoint : \033[1;33m"
+				          << target_weights.filename().string() << " (" << layer_params
+				          << " transformer + " << embedding_params
 				          << " tied embedding params)\033[0m\n";
 			}
 			else
 			{
 				std::cout
 				    << "  Model Architecture : \033[1;32mSingle Dedicated Multimodal Perceptron\033[0m\n"
-				    << "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string() << " ("
-				    << ai.host_weights.size() << " weights | " << ai.host_bias.size()
+				    << "  Weights Checkpoint : \033[1;33m" << target_weights.filename().string()
+				    << " (" << ai.host_weights.size() << " weights | " << ai.host_bias.size()
 				    << " biases)\033[0m\n";
 			}
 			std::cout
@@ -1077,11 +1078,12 @@ void start_chat_engine(AI& ai,
 		}
 		else
 		{
-			std::cerr << "\033[31m[!] No valid model checkpoint found at: " << target_weights
-			          << "\033[0m\n"
-			          << "[!] Tip: Run Option [4] Bulk Training to train the brain first,\n"
-			          << "[!] or convert a GGUF model via 'python tools/convert_gguf_to_axiom.py'.\n"
-			          << std::flush;
+			std::cerr
+			    << "\033[31m[!] No valid model checkpoint found at: " << target_weights
+			    << "\033[0m\n"
+			    << "[!] Tip: Run Option [4] Bulk Training to train the brain first,\n"
+			    << "[!] or convert a GGUF model via 'python tools/convert_gguf_to_axiom.py'.\n"
+			    << std::flush;
 		}
 		return;
 	}
@@ -1130,10 +1132,12 @@ void start_chat_engine(AI& ai,
 		std::string prompt = system_prompt;
 		for (const ChatTurn& turn : turns)
 		{
-			prompt += "<|im_start|>user\n" + turn.user + "<|im_end|>\n<|im_start|><|assistance|>\n" +
-			          turn.assistant + "<|im_end|><|end_of_turn|>\n";
+			prompt += "<|im_start|>user\n" + turn.user +
+			          "<|im_end|>\n<|im_start|><|assistance|>\n" + turn.assistant +
+			          "<|im_end|><|end_of_turn|>\n";
 		}
-		prompt += "<|im_start|>user\n" + next_user_input + "<|im_end|>\n<|im_start|><|assistance|>\n";
+		prompt +=
+		    "<|im_start|>user\n" + next_user_input + "<|im_end|>\n<|im_start|><|assistance|>\n";
 		return prompt;
 	};
 
@@ -1224,8 +1228,7 @@ void start_chat_engine(AI& ai,
 								}
 								else if (key == "topk")
 								{
-									applied_num =
-									    std::clamp(std::round(req_num), 0.0, 50000.0);
+									applied_num = std::clamp(std::round(req_num), 0.0, 50000.0);
 									clamped = (std::fabs(applied_num - req_num) > 1e-4);
 									current_top_k = static_cast<int>(applied_num);
 								}
@@ -1237,10 +1240,10 @@ void start_chat_engine(AI& ai,
 								}
 								else if (key == "max")
 								{
-									applied_num = std::clamp(
-									    std::round(req_num),
-									    1.0,
-									    static_cast<double>(trained_max_context));
+									applied_num =
+									    std::clamp(std::round(req_num),
+										           1.0,
+										           static_cast<double>(trained_max_context));
 									clamped = (std::fabs(applied_num - req_num) > 1e-4);
 									current_max_tokens = static_cast<size_t>(applied_num);
 								}
@@ -1433,7 +1436,8 @@ void start_chat_engine(AI& ai,
 			}
 			else
 			{
-				std::cout << "\033[31m[!] Invalid repetition penalty (expected 1.0 to 3.0).\033[0m\n";
+				std::cout
+				    << "\033[31m[!] Invalid repetition penalty (expected 1.0 to 3.0).\033[0m\n";
 			}
 			continue;
 		}
@@ -1613,8 +1617,8 @@ void start_chat_engine(AI& ai,
 			}
 			else
 			{
-				std::cout << "\033[33m[Axiom] Prompt mode set to: "
-				          << (chat_mode ? "chat" : "raw") << "\033[0m\n";
+				std::cout << "\033[33m[Axiom] Prompt mode set to: " << (chat_mode ? "chat" : "raw")
+				          << "\033[0m\n";
 			}
 			continue;
 		}
@@ -1674,66 +1678,66 @@ void start_chat_engine(AI& ai,
 		const size_t active_cache_cap =
 		    ai.trained_cache_capacity > 0 ? ai.trained_cache_capacity : trained_max_context;
 
-		ai.generate(prompt,
-		            parser,
-		            input,
-		            current_max_tokens,
-		            sampling,
-		            [&](const std::string& tok)
-		            {
-			            const auto t_now = std::chrono::steady_clock::now();
-			            if (first_token)
-			            {
-				            t_first = t_now;
-				            first_token = false;
-			            }
-			            ++token_count;
-			            const std::string piece = input.byte_pair_enabled ? tok : (tok + " ");
-			            assistant_reply += piece;
-			            const size_t piece_ffd = count_utf8_replacement(piece);
-			            if (piece_ffd > 0)
-			            {
-				            turn_ffd_count += piece_ffd;
-				            if (json_logs)
-				            {
-					            emit_json_diag_alert(
-					                "utf8_replacement",
-					                "warn",
-					                "UTF-8 replacement character (U+FFFD) decoded in token stream",
-					                "{\"count\":" + std::to_string(piece_ffd) +
-					                    ",\"turn_total\":" + std::to_string(turn_ffd_count) + "}");
-				            }
-			            }
-			            if (json_logs)
-			            {
-				            const double cur_ttft =
-				                std::chrono::duration<double, std::milli>(t_first - t_start)
-				                    .count();
-				            const double cur_gen_sec =
-				                std::chrono::duration<double>(t_now - t_first).count();
-				            const double cur_tps =
-				                (cur_gen_sec > 0.001 && token_count > 1)
-				                    ? (static_cast<double>(token_count - 1) / cur_gen_sec)
-				                    : 0.0;
-				            const size_t live_cap = ai.trained_cache_capacity > 0
-				                                        ? ai.trained_cache_capacity
-				                                        : active_cache_cap;
-				            const size_t live_prefix =
-				                std::min(live_cap, ai.cached_prefix_tokens.size() + 1U);
-				            FormatGuard fmt(std::cout);
-				            std::cout << std::fixed << std::setprecision(1)
-				                      << "{\"type\":\"chat_token\",\"text\":\""
-				                      << escape_json_string(piece) << "\",\"ttft_ms\":" << cur_ttft
-				                      << ",\"tok_s\":" << cur_tps << ",\"tokens\":" << token_count
-				                      << ",\"cached_prefix\":" << live_prefix
-				                      << ",\"cache_capacity\":" << live_cap << "}\n"
-				                      << std::flush;
-			            }
-			            else
-			            {
-				            std::cout << piece << std::flush;
-			            }
-		            });
+		ai.generate(
+		    prompt,
+		    parser,
+		    input,
+		    current_max_tokens,
+		    sampling,
+		    [&](const std::string& tok)
+		    {
+			    const auto t_now = std::chrono::steady_clock::now();
+			    if (first_token)
+			    {
+				    t_first = t_now;
+				    first_token = false;
+			    }
+			    ++token_count;
+			    const std::string piece = input.byte_pair_enabled ? tok : (tok + " ");
+			    assistant_reply += piece;
+			    const size_t piece_ffd = count_utf8_replacement(piece);
+			    if (piece_ffd > 0)
+			    {
+				    turn_ffd_count += piece_ffd;
+				    if (json_logs)
+				    {
+					    emit_json_diag_alert(
+					        "utf8_replacement",
+					        "warn",
+					        "UTF-8 replacement character (U+FFFD) decoded in token stream",
+					        "{\"count\":" + std::to_string(piece_ffd) +
+					            ",\"turn_total\":" + std::to_string(turn_ffd_count) + "}");
+				    }
+			    }
+			    if (json_logs)
+			    {
+				    const double cur_ttft =
+				        std::chrono::duration<double, std::milli>(t_first - t_start).count();
+				    const double cur_gen_sec =
+				        std::chrono::duration<double>(t_now - t_first).count();
+				    const double cur_tps =
+				        (cur_gen_sec > 0.001 && token_count > 1)
+					        ? (static_cast<double>(token_count - 1) / cur_gen_sec)
+					        : 0.0;
+				    const size_t live_cap = ai.trained_cache_capacity > 0
+					                            ? ai.trained_cache_capacity
+					                            : active_cache_cap;
+				    const size_t live_prefix =
+				        std::min(live_cap, ai.cached_prefix_tokens.size() + 1U);
+				    FormatGuard fmt(std::cout);
+				    std::cout << std::fixed << std::setprecision(1)
+				              << "{\"type\":\"chat_token\",\"text\":\"" << escape_json_string(piece)
+				              << "\",\"ttft_ms\":" << cur_ttft << ",\"tok_s\":" << cur_tps
+				              << ",\"tokens\":" << token_count
+				              << ",\"cached_prefix\":" << live_prefix
+				              << ",\"cache_capacity\":" << live_cap << "}\n"
+				              << std::flush;
+			    }
+			    else
+			    {
+				    std::cout << piece << std::flush;
+			    }
+		    });
 		if (!json_logs)
 		{
 			std::cout << "\n";
@@ -1772,20 +1776,19 @@ void start_chat_engine(AI& ai,
 			          << std::flush;
 			if (token_count >= current_max_tokens && !eos_hit)
 			{
-				emit_json_diag_alert(
-				    "eos_missing_at_cap",
-				    "warn",
-				    "Generation hit max_tokens without emitting EOS/stop token",
-				    "{\"tokens\":" + std::to_string(token_count) +
-				        ",\"max_tokens\":" + std::to_string(current_max_tokens) + "}");
+				emit_json_diag_alert("eos_missing_at_cap",
+				                     "warn",
+				                     "Generation hit max_tokens without emitting EOS/stop token",
+				                     "{\"tokens\":" + std::to_string(token_count) +
+				                         ",\"max_tokens\":" + std::to_string(current_max_tokens) +
+				                         "}");
 			}
 			if (token_count > 0 && ai.cached_prefix_tokens.empty() && ai.enable_transformer)
 			{
-				emit_json_diag_alert(
-				    "kv_cache_zero_after_gen",
-				    "error",
-				    "KV cache prefix count remained 0 after non-empty generation",
-				    "{\"tokens\":" + std::to_string(token_count) + "}");
+				emit_json_diag_alert("kv_cache_zero_after_gen",
+				                     "error",
+				                     "KV cache prefix count remained 0 after non-empty generation",
+				                     "{\"tokens\":" + std::to_string(token_count) + "}");
 			}
 		}
 		else
@@ -1802,10 +1805,10 @@ void start_chat_engine(AI& ai,
 }
 
 void start_inference_engine(AI& ai,
-                          Parser& parser,
-                          Input& input,
-                          const std::filesystem::path& weights_path,
-                          const std::filesystem::path& vocab_path)
+                            Parser& parser,
+                            Input& input,
+                            const std::filesystem::path& weights_path,
+                            const std::filesystem::path& vocab_path)
 {
 	std::cout << "\n========================================================\n"
 	          << "             AXIOM INFERENCE ENGINE ('Use it')          \n"
@@ -2059,7 +2062,8 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 		JsonStatusPayload status {};
 		status.mode = "benchmark";
 		emit_json_status(status);
-		emit_json_log("info", "Starting 3-stage hardware saturation benchmark on " + specs.gpu_name);
+		emit_json_log("info",
+		              "Starting 3-stage hardware saturation benchmark on " + specs.gpu_name);
 	}
 	else
 	{
@@ -2113,8 +2117,11 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 				telemetry.record_token();
 			}
 		}
-		telemetry.end_inference(
-		    ai.host_weights.size(), "INFERENCE DISPATCH LATENCY", nullptr, &stage1_metrics, !json_logs);
+		telemetry.end_inference(ai.host_weights.size(),
+		                        "INFERENCE DISPATCH LATENCY",
+		                        nullptr,
+		                        &stage1_metrics,
+		                        !json_logs);
 		stage1_ok = true;
 	}
 	else
@@ -2128,26 +2135,27 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 		const size_t benchmark_layer_count =
 		    created_bench_layers ? config::training_layer_count : ai.layer_weights.size();
 
-		bool bench_ready =
-		    (!created_bench_layers ||
-		     ai.build_transformer_block(bench_dim,
-		                                bench_heads,
-		                                bench_ffn,
-		                                benchmark_layer_count,
-		                                config::transformer_random_seed,
-		                                false /* allocate_optimizer_states */)) &&
-		    ai.ensure_training_embeddings(false /* populate_host */,
-		                                  false /* allocate_optimizer_states */) &&
-		    ai.ensure_trained_cache(static_cast<size_t>(bench_passes + 16));
+		bool bench_ready = (!created_bench_layers ||
+		                    ai.build_transformer_block(bench_dim,
+		                                               bench_heads,
+		                                               bench_ffn,
+		                                               benchmark_layer_count,
+		                                               config::transformer_random_seed,
+		                                               false /* allocate_optimizer_states */)) &&
+		                   ai.ensure_training_embeddings(false /* populate_host */,
+		                                                 false /* allocate_optimizer_states */) &&
+		                   ai.ensure_trained_cache(static_cast<size_t>(bench_passes + 16));
 		if (!bench_ready)
 		{
 			if (json_logs)
 			{
-				emit_json_log("error", "Failed to allocate benchmark transformer stack & KV cache in VRAM.");
+				emit_json_log("error",
+				              "Failed to allocate benchmark transformer stack & KV cache in VRAM.");
 			}
 			else
 			{
-				std::cerr << "[!] Failed to allocate benchmark transformer stack & KV cache in VRAM.\n";
+				std::cerr
+				    << "[!] Failed to allocate benchmark transformer stack & KV cache in VRAM.\n";
 			}
 		}
 		else
@@ -2221,11 +2229,11 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 		          << ",\"ttft_ms\":" << stage1_metrics.ttft_ms
 		          << ",\"tok_s\":" << std::setprecision(1) << stage1_metrics.tokens_per_second
 		          << ",\"latency_ms\":" << std::setprecision(2)
-		          << stage1_metrics.milliseconds_per_token
-		          << ",\"tflops\":" << std::setprecision(2) << stage1_metrics.achieved_tflops
-		          << ",\"bw_gbs\":" << std::setprecision(1) << stage1_metrics.bandwidth_gb_s
-		          << ",\"bw_pct\":" << std::setprecision(1) << stage1_metrics.bandwidth_pct
-		          << ",\"mfu\":" << std::setprecision(1) << stage1_metrics.mfu_pct
+		          << stage1_metrics.milliseconds_per_token << ",\"tflops\":" << std::setprecision(2)
+		          << stage1_metrics.achieved_tflops << ",\"bw_gbs\":" << std::setprecision(1)
+		          << stage1_metrics.bandwidth_gb_s << ",\"bw_pct\":" << std::setprecision(1)
+		          << stage1_metrics.bandwidth_pct << ",\"mfu\":" << std::setprecision(1)
+		          << stage1_metrics.mfu_pct
 		          << ",\"vram_free_mb\":" << (vram_free / (1024ULL * 1024ULL))
 		          << ",\"vram_total_mb\":" << (vram_total / (1024ULL * 1024ULL)) << "}\n"
 		          << std::flush;
@@ -2246,10 +2254,10 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 	float vram_elapsed_ms = 0.0f;
 
 	if (benchmark_vram_saturation(SAFETY_HEADROOM_BYTES,
-	                                  &vram_alloc_bytes,
-	                                  &vram_bw_gb_s,
-	                                  &vram_elapsed_ms,
-	                                  &vram_remaining_bytes))
+	                              &vram_alloc_bytes,
+	                              &vram_bw_gb_s,
+	                              &vram_elapsed_ms,
+	                              &vram_remaining_bytes))
 	{
 		double alloc_gb = static_cast<double>(vram_alloc_bytes) / (1024.0 * 1024.0 * 1024.0);
 		double remain_gb = static_cast<double>(vram_remaining_bytes) / (1024.0 * 1024.0 * 1024.0);
@@ -2264,9 +2272,8 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 			FormatGuard fmt(std::cout);
 			std::cout << std::fixed << std::setprecision(2)
 			          << "{\"type\":\"bench\",\"stage\":2,\"alloc_gb\":" << alloc_gb
-			          << ",\"headroom_gb\":" << remain_gb
-			          << ",\"bw_gbs\":" << std::setprecision(1) << vram_bw_gb_s
-			          << ",\"bw_pct\":" << std::setprecision(1) << bw_pct
+			          << ",\"headroom_gb\":" << remain_gb << ",\"bw_gbs\":" << std::setprecision(1)
+			          << vram_bw_gb_s << ",\"bw_pct\":" << std::setprecision(1) << bw_pct
 			          << ",\"elapsed_ms\":" << std::setprecision(2) << vram_elapsed_ms
 			          << ",\"vram_free_mb\":" << (vram_free / (1024ULL * 1024ULL))
 			          << ",\"vram_total_mb\":" << (vram_total / (1024ULL * 1024ULL)) << "}\n"
@@ -2275,13 +2282,14 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 		else
 		{
 			FormatGuard fmt(std::cout);
-			std::cout << "[OK] Dynamically allocated " << std::fixed << std::setprecision(2) << alloc_gb
-			          << " GB synthetic tensors in VRAM (leaving " << remain_gb
-			          << " GB free VRAM headroom)\n"
-			          << "[OK] Vectorized GDDR6 memory streaming bandwidth: " << std::setprecision(1)
-			          << vram_bw_gb_s << " GB/s (" << std::setprecision(1) << bw_pct
-			          << "% of physical bus)\n"
-			          << "[OK] 100% GPU memory copy integrity verified; VRAM cleanly deallocated.\n";
+			std::cout
+			    << "[OK] Dynamically allocated " << std::fixed << std::setprecision(2) << alloc_gb
+			    << " GB synthetic tensors in VRAM (leaving " << remain_gb
+			    << " GB free VRAM headroom)\n"
+			    << "[OK] Vectorized GDDR6 memory streaming bandwidth: " << std::setprecision(1)
+			    << vram_bw_gb_s << " GB/s (" << std::setprecision(1) << bw_pct
+			    << "% of physical bus)\n"
+			    << "[OK] 100% GPU memory copy integrity verified; VRAM cleanly deallocated.\n";
 		}
 	}
 	else
@@ -2292,18 +2300,20 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 		}
 		else
 		{
-			std::cout << "[!] VRAM saturation test failed or insufficient free VRAM for allocation.\n";
+			std::cout
+			    << "[!] VRAM saturation test failed or insufficient free VRAM for allocation.\n";
 		}
 	}
 
 	// Stage 3: Tensor Core Saturation Sweep
 	if (!json_logs)
 	{
-		std::cout << "--------------------------------------------------------\n"
-		          << "[STAGE 3/3] Tensor Core Saturation Sweep (" << specs.gpu_name << ")\n"
-		          << "            Configuration: M=2048, N=4096, K=4096 (68.7 GFLOPs/sweep)\n"
-		          << "[..] Locking GPU into P0 Boost Clock and executing 1,000 sustained sweeps...\n"
-		          << std::flush;
+		std::cout
+		    << "--------------------------------------------------------\n"
+		    << "[STAGE 3/3] Tensor Core Saturation Sweep (" << specs.gpu_name << ")\n"
+		    << "            Configuration: M=2048, N=4096, K=4096 (68.7 GFLOPs/sweep)\n"
+		    << "[..] Locking GPU into P0 Boost Clock and executing 1,000 sustained sweeps...\n"
+		    << std::flush;
 	}
 
 	constexpr int sat_M = 2048;
@@ -2335,11 +2345,10 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 			std::cout << std::fixed << std::setprecision(1)
 			          << "{\"type\":\"bench\",\"stage\":3,\"tflops\":" << sat_tflops
 			          << ",\"mfu\":" << sat_mfu_pct << ",\"bw_gbs\":" << best_bw
-			          << ",\"bw_pct\":" << best_bw_pct
-			          << ",\"sweep_ms\":" << std::setprecision(2) << sat_avg_ms
-			          << ",\"stability_pct\":" << std::setprecision(1) << sat_stability_pct
-			          << ",\"m\":" << sat_M << ",\"n\":" << sat_N << ",\"k\":" << sat_K
-			          << ",\"iters\":" << sat_iters
+			          << ",\"bw_pct\":" << best_bw_pct << ",\"sweep_ms\":" << std::setprecision(2)
+			          << sat_avg_ms << ",\"stability_pct\":" << std::setprecision(1)
+			          << sat_stability_pct << ",\"m\":" << sat_M << ",\"n\":" << sat_N
+			          << ",\"k\":" << sat_K << ",\"iters\":" << sat_iters
 			          << ",\"vram_free_mb\":" << (vram_free / (1024ULL * 1024ULL))
 			          << ",\"vram_total_mb\":" << (vram_total / (1024ULL * 1024ULL)) << "}\n"
 			          << std::flush;
@@ -2378,17 +2387,17 @@ void benchmark_hardware_throughput(AI& ai, Parser& parser, Input& input, bool js
 // Training loop
 // *****************************************************************************
 bool execute_training_loop(AI& ai,
-                       Optimizer& optimizer,
-                       Portion& portion,
-                       Elements& elements,
-                       Parser& parser,
-                       const Input& input,
-                       const std::filesystem::path& weights_path,
-                       const std::filesystem::path& vocab_path,
-                       size_t max_steps = 0,
-                       double target_stop_loss = config::default_target_stop_loss,
-                       size_t epochs = config::default_training_epochs,
-                       bool json_logs = false)
+                           Optimizer& optimizer,
+                           Portion& portion,
+                           Elements& elements,
+                           Parser& parser,
+                           const Input& input,
+                           const std::filesystem::path& weights_path,
+                           const std::filesystem::path& vocab_path,
+                           size_t max_steps = 0,
+                           double target_stop_loss = config::default_target_stop_loss,
+                           size_t epochs = config::default_training_epochs,
+                           bool json_logs = false)
 {
 	size_t total_dataset_tokens = 0;
 	std::error_code ec;
@@ -2411,7 +2420,7 @@ bool execute_training_loop(AI& ai,
 	                                  : 0;
 	const size_t window_stride =
 	    ((optimizer.is_token_mode() || !portion.ram_buffer_token_ids.empty()) &&
-	     portion.context_window_size > 0)
+		 portion.context_window_size > 0)
 	        ? std::min<size_t>(portion.context_window_size, 2048)
 	        : 1;
 	const size_t steps_per_epoch =
@@ -2626,11 +2635,13 @@ bool execute_training_loop(AI& ai,
 			{
 				if (json_logs)
 				{
-					emit_json_log("warn", "Manual Reset Triggered! Wiping Brain & Rewinding Ocean...");
+					emit_json_log("warn",
+					              "Manual Reset Triggered! Wiping Brain & Rewinding Ocean...");
 				}
 				else
 				{
-					std::cout << "\n[!] Manual Reset Triggered! Wiping Brain & Rewinding Ocean...\n";
+					std::cout
+					    << "\n[!] Manual Reset Triggered! Wiping Brain & Rewinding Ocean...\n";
 				}
 				const bool ok = rewind_and_reset_brain();
 				if (is_json_cmd && json_logs)
@@ -2641,11 +2652,13 @@ bool execute_training_loop(AI& ai,
 				{ // push new chaotic weights to VRAM & rewind stream
 					if (json_logs)
 					{
-						emit_json_log("ok", "Brain wipe and ocean rewind complete. Resuming training.");
+						emit_json_log("ok",
+						              "Brain wipe and ocean rewind complete. Resuming training.");
 					}
 					else
 					{
-						std::cout << "[!] Brain wipe and ocean rewind complete. Resuming training.\n\n";
+						std::cout
+						    << "[!] Brain wipe and ocean rewind complete. Resuming training.\n\n";
 					}
 				}
 				else
@@ -2679,9 +2692,8 @@ bool execute_training_loop(AI& ai,
 				{
 					if (json_logs)
 					{
-						emit_json_log("ok",
-						              "Model checkpoint saved to " +
-						                  weights_path.filename().string());
+						emit_json_log(
+						    "ok", "Model checkpoint saved to " + weights_path.filename().string());
 					}
 					else
 					{
@@ -2726,7 +2738,7 @@ bool execute_training_loop(AI& ai,
 		{
 			const float progress =
 			    (warmup_steps > 0) ? (static_cast<float>(step) / static_cast<float>(warmup_steps))
-			                       : 1.0f;
+				                   : 1.0f;
 			dynamic_learning_rate =
 			    initial_learning_rate + (peak_learning_rate - initial_learning_rate) * progress;
 		}
@@ -2914,10 +2926,9 @@ bool execute_training_loop(AI& ai,
 
 					const bool is_tty = _isatty(_fileno(stdout)) != 0;
 					const size_t current_epoch_index =
-					    (steps_per_epoch > 0)
-					        ? std::min<size_t>(total_epochs_planned,
-					                           ((step - 1) / steps_per_epoch) + 1)
-					        : 1;
+					    (steps_per_epoch > 0) ? std::min<size_t>(total_epochs_planned,
+						                                         ((step - 1) / steps_per_epoch) + 1)
+						                      : 1;
 					if (json_logs)
 					{
 						size_t vram_free_bytes = 0;
@@ -2925,37 +2936,32 @@ bool execute_training_loop(AI& ai,
 						get_gpu_telemetry(&vram_free_bytes, &vram_total_bytes);
 						const double proc_ram_mb = query_process_ram_mb();
 						FormatGuard fmt(std::cout);
-						std::cout << std::fixed << std::setprecision(4)
-						          << "{\"type\":\"step\",\"step\":" << step
-						          << ",\"max_steps\":" << target_steps
-						          << ",\"epoch\":" << current_epoch_index
-						          << ",\"total_epochs\":" << total_epochs_planned
-						          << ",\"loss\":" << current_loss
-						          << ",\"rolling_loss\":" << rolling_loss
-						          << ",\"first_loss\":" << (first_loss ? *first_loss : current_loss)
-						          << ",\"val_loss\":"
-						          << (val_measured_this_step ? validation_loss : 0.0)
-						          << ",\"has_val\":"
-						          << (val_measured_this_step ? "true" : "false")
-						          << ",\"best_val_loss\":"
-						          << (has_last_validation ? best_validation_loss : 0.0)
-						          << ",\"has_best_val\":"
-						          << (has_last_validation ? "true" : "false")
-						          << ",\"grad_norm\":" << std::setprecision(3)
-						          << telemetry.gradient_norm
-						          << ",\"dead_pct\":" << std::setprecision(2)
-						          << (telemetry.dead_fraction * 100.0)
-						          << ",\"steps_s\":" << std::setprecision(2) << steps_per_second
-						          << ",\"tok_s\":" << std::setprecision(1) << tokens_per_second
-						          << ",\"lr\":" << std::scientific << std::setprecision(4)
-						          << dynamic_learning_rate << std::fixed
-						          << ",\"elapsed_s\":" << std::setprecision(1) << elapsed_seconds
-						          << ",\"eta_s\":" << eta_seconds
-						          << ",\"vram_free_mb\":" << (vram_free_bytes / (1024ULL * 1024ULL))
-						          << ",\"vram_total_mb\":"
-						          << (vram_total_bytes / (1024ULL * 1024ULL))
-						          << ",\"ram_mb\":" << std::setprecision(1) << proc_ram_mb << "}\n"
-						          << std::flush;
+						std::cout
+						    << std::fixed << std::setprecision(4)
+						    << "{\"type\":\"step\",\"step\":" << step
+						    << ",\"max_steps\":" << target_steps
+						    << ",\"epoch\":" << current_epoch_index
+						    << ",\"total_epochs\":" << total_epochs_planned
+						    << ",\"loss\":" << current_loss << ",\"rolling_loss\":" << rolling_loss
+						    << ",\"first_loss\":" << (first_loss ? *first_loss : current_loss)
+						    << ",\"val_loss\":" << (val_measured_this_step ? validation_loss : 0.0)
+						    << ",\"has_val\":" << (val_measured_this_step ? "true" : "false")
+						    << ",\"best_val_loss\":"
+						    << (has_last_validation ? best_validation_loss : 0.0)
+						    << ",\"has_best_val\":" << (has_last_validation ? "true" : "false")
+						    << ",\"grad_norm\":" << std::setprecision(3) << telemetry.gradient_norm
+						    << ",\"dead_pct\":" << std::setprecision(2)
+						    << (telemetry.dead_fraction * 100.0)
+						    << ",\"steps_s\":" << std::setprecision(2) << steps_per_second
+						    << ",\"tok_s\":" << std::setprecision(1) << tokens_per_second
+						    << ",\"lr\":" << std::scientific << std::setprecision(4)
+						    << dynamic_learning_rate << std::fixed
+						    << ",\"elapsed_s\":" << std::setprecision(1) << elapsed_seconds
+						    << ",\"eta_s\":" << eta_seconds
+						    << ",\"vram_free_mb\":" << (vram_free_bytes / (1024ULL * 1024ULL))
+						    << ",\"vram_total_mb\":" << (vram_total_bytes / (1024ULL * 1024ULL))
+						    << ",\"ram_mb\":" << std::setprecision(1) << proc_ram_mb << "}\n"
+						    << std::flush;
 					}
 					else
 					{
@@ -3253,9 +3259,9 @@ bool execute_test_suite(const std::filesystem::path& embedded_path, bool json_lo
 
 	if (json_logs)
 	{
-		emit_json_log(all_ok ? "ok" : "error",
-		              all_ok ? "ALL TEST SUITES PASSED (100% GREEN)"
-		                     : "ONE OR MORE TEST SUITES FAILED");
+		emit_json_log(
+		    all_ok ? "ok" : "error",
+		    all_ok ? "ALL TEST SUITES PASSED (100% GREEN)" : "ONE OR MORE TEST SUITES FAILED");
 	}
 	else
 	{
@@ -3608,9 +3614,10 @@ bool execute_training_session(AI& ai,
 		}
 	}
 
-	ai.gradient_accumulation_steps = (max_steps > 0 && max_steps < config::gradient_accumulation_default)
-	                                     ? std::max<size_t>(1, max_steps)
-	                                     : config::gradient_accumulation_default;
+	ai.gradient_accumulation_steps =
+	    (max_steps > 0 && max_steps < config::gradient_accumulation_default)
+	        ? std::max<size_t>(1, max_steps)
+	        : config::gradient_accumulation_default;
 	ai.accumulation_micro_step = 0;
 
 	ai.vocabulary_checksum = compute_vocabulary_checksum(input);
@@ -3664,15 +3671,16 @@ bool execute_training_session(AI& ai,
 		status.vocab_size = input.main_dictionary.size();
 		status.active_vocab = ai.active_vocab_size;
 		status.asset_dir = asset_dir.filename().string() + "/";
-		status.asset_files = parser.get_last_bulk_files().empty() ? asset_file_count
-		                                                         : parser.get_last_bulk_files().size();
+		status.asset_files = parser.get_last_bulk_files().empty()
+		                         ? asset_file_count
+		                         : parser.get_last_bulk_files().size();
 		status.asset_bytes = asset_total_bytes;
 		status.ingested_tokens = ingested_tokens;
 		status.ocean_bytes = ocean_ec ? 0ULL : ocean_file_bytes;
 		status.weights_file = weights_path.filename().string();
 		status.weights_exists = std::filesystem::exists(weights_path);
 		status.vocab_exists = std::filesystem::exists(vocab_path);
-		status.estimated_size_bytes = estimated_telemetry.e_size;
+		status.estimated_size_bytes = estimated_telemetry.e_vocab_size;
 		status.estimated_parameters = estimated_telemetry.e_parameter;
 		status.estimated_time_seconds = estimated_telemetry.e_time;
 		emit_json_status(status);
@@ -3683,9 +3691,10 @@ bool execute_training_session(AI& ai,
 		{
 			FormatGuard fmt(std::cout);
 			std::cout << "\n[Pre-Training Estimate (Approximate)]\n"
-			          << "  Estimated Vocab Size : " << estimated_telemetry.e_size << " bytes ("
-			          << std::fixed << std::setprecision(2)
-			          << (static_cast<double>(estimated_telemetry.e_size) / 1024.0) << " KB)\n"
+			          << "  Estimated Vocab Size : " << estimated_telemetry.e_vocab_size
+			          << " bytes (" << std::fixed << std::setprecision(2)
+			          << (static_cast<double>(estimated_telemetry.e_vocab_size) / 1024.0)
+			          << " KB)\n"
 			          << "  Estimated Parameters : " << estimated_telemetry.e_parameter << " ("
 			          << std::setprecision(2)
 			          << (static_cast<double>(estimated_telemetry.e_parameter) / 1e6) << "M)\n"
@@ -3704,8 +3713,7 @@ bool execute_training_session(AI& ai,
 			std::cout << "Start training with these estimates? [Y/n]: " << std::flush;
 			std::string confirm_line;
 			std::getline(std::cin, confirm_line);
-			if (!confirm_line.empty() &&
-			    (confirm_line[0] == 'n' || confirm_line[0] == 'N'))
+			if (!confirm_line.empty() && (confirm_line[0] == 'n' || confirm_line[0] == 'N'))
 			{
 				std::cout << "[i] Training cancelled by user before start.\n";
 				optimizer.stop_prefetch();
@@ -3716,17 +3724,17 @@ bool execute_training_session(AI& ai,
 	}
 
 	const bool training_ok = execute_training_loop(ai,
-	                                           optimizer,
-	                                           portion,
-	                                           ai_elements,
-	                                           parser,
-	                                           input,
-	                                           weights_path,
-	                                           vocab_path,
-	                                           max_steps,
-	                                           target_stop_loss,
-	                                           epochs,
-	                                           json_logs);
+	                                               optimizer,
+	                                               portion,
+	                                               ai_elements,
+	                                               parser,
+	                                               input,
+	                                               weights_path,
+	                                               vocab_path,
+	                                               max_steps,
+	                                               target_stop_loss,
+	                                               epochs,
+	                                               json_logs);
 
 	optimizer.stop_prefetch();
 	portion.free_pinned();
@@ -3765,9 +3773,9 @@ bool execute_training_session(AI& ai,
 							dest =
 							    archive_dir /
 							    (stem + "_" +
-							     std::to_string(
+								 std::to_string(
 							         std::chrono::system_clock::now().time_since_epoch().count()) +
-							     ext);
+								 ext);
 						}
 						std::filesystem::rename(fpath, dest, ec);
 						if (ec)
@@ -3839,9 +3847,9 @@ bool execute_training_session(AI& ai,
 							dest =
 							    archive_dir /
 							    (stem + "_" +
-							     std::to_string(
+								 std::to_string(
 							         std::chrono::system_clock::now().time_since_epoch().count()) +
-							     ext);
+								 ext);
 						}
 						std::filesystem::rename(fpath, dest, ec);
 						if (ec)
@@ -4275,7 +4283,7 @@ int main(int argc, char* argv[])
 		return execute_test_suite(core_dir / config::database_folder / config::embedded_file,
 		                          json_logs)
 		           ? 0
-		           : 1;
+				   : 1;
 	}
 
 	if (status_only)
@@ -4341,7 +4349,7 @@ int main(int argc, char* argv[])
 				if (Modeling::live_telemetry_estimator(probe_input.main_dictionary,
 				                                       estimated_telemetry))
 				{
-					status.estimated_size_bytes = estimated_telemetry.e_size;
+					status.estimated_size_bytes = estimated_telemetry.e_vocab_size;
 					status.estimated_parameters = estimated_telemetry.e_parameter;
 					status.estimated_time_seconds = estimated_telemetry.e_time;
 				}
@@ -4395,7 +4403,8 @@ int main(int argc, char* argv[])
 			ui_ec.clear();
 		}
 
-		const std::filesystem::path launcher_js = repo_root / "ui" / "backend" / "launch_desktop.js";
+		const std::filesystem::path launcher_js =
+		    repo_root / "ui" / "backend" / "launch_desktop.js";
 		const std::filesystem::path electron_exe =
 		    repo_root / "ui" / "node_modules" / "electron" / "dist" / "electron.exe";
 		if (std::filesystem::exists(launcher_js, ui_ec) &&

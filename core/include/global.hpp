@@ -70,7 +70,7 @@ struct LanguageModelSize
 struct EstimatedModelTelemetry
 {
 	uint64_t e_parameter = 0;
-	uint64_t e_size = 0;
+	uint64_t e_vocab_size = 0;
 	float e_time = 0.0f;
 };
 

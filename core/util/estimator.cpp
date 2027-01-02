@@ -13,16 +13,20 @@
 
 #include "../include/estimator.hpp"
 
+#include <cstdint>
+
 #include "../include/config.hpp"
 
 uint64_t Modeling::estimate_size(const std::unordered_map<std::string, uint32_t>& main_dictionary)
 {
 	// Matches AXVK serialization layout: 4-byte magic + uint64_t count + per-entry (len + bytes + id)
 	uint64_t total_bytes = 4ULL + sizeof(uint64_t);
+
 	for (const auto& [word, token_id] : main_dictionary)
 	{
 		total_bytes += sizeof(uint32_t) + word.size() + sizeof(token_id);
 	}
+
 	return total_bytes;
 }
 
@@ -54,20 +58,16 @@ float Modeling::estimate_time(uint64_t parameter_count, uint64_t size_bytes)
 	return 0.0f;
 }
 
-// Populates telemetry (e_size, e_parameter, e_time) from the active vocabulary
+// Populates telemetry (e_vocab_size, e_parameter, e_time) from the active vocabulary
 bool Modeling::live_telemetry_estimator(
     const std::unordered_map<std::string, uint32_t>& main_dictionary,
     EstimatedModelTelemetry& telemetry)
 {
-	telemetry = {};
-	if (main_dictionary.empty())
-	{
-		return false;
-	}
+	const uint64_t estimated_vocab_size_byte = estimate_size(main_dictionary);
 
-	telemetry.e_size = estimate_size(main_dictionary);
-	telemetry.e_parameter = estimate_parameter(static_cast<uint64_t>(main_dictionary.size()));
-	telemetry.e_time = estimate_time(telemetry.e_parameter, telemetry.e_size);
+	telemetry.e_vocab_size = estimated_vocab_size_byte;
+	telemetry.e_parameter = estimate_parameter(estimated_vocab_size_byte);
+	telemetry.e_time = estimate_time(telemetry.e_parameter, telemetry.e_vocab_size);
 
 	return true;
 }

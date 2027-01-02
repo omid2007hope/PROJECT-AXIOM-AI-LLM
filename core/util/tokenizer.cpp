@@ -1192,13 +1192,10 @@ bool AxiomTokenizer::save_vocabulary(const std::filesystem::path& filepath, cons
 	}
 
 	EstimatedModelTelemetry telemetry {};
-	if (!Modeling::live_telemetry_estimator(input.main_dictionary, telemetry) ||
-	    telemetry.e_parameter > LanguageModelSize::LLM)
+
+	if (!Modeling::live_telemetry_estimator(input.main_dictionary, telemetry))
 	{
-		std::cerr << "[!] Skipping vocabulary creation: estimated parameter count ("
-		          << telemetry.e_parameter << ") exceeds limit (" << LanguageModelSize::LLM
-		          << ").\n";
-		return false;
+		break;
 	}
 
 	// Stage sorted active vocabulary entries so vocab.axiom is deterministic across runs
