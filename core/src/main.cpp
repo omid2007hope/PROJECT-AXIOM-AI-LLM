@@ -4665,7 +4665,6 @@ int main(int argc, char* argv[])
 
 			// Identify current model size tier against standard parameter thresholds
 			int model_size = 0;
-			std::string suffix_size;
 
 			if (telemetry.e_parameter <= SLMS.Standard_USLM)
 			{
@@ -4691,38 +4690,42 @@ int main(int argc, char* argv[])
 				model_size = 5;
 			}
 
-			ModelClassification model_classification = ModelClassification::USLM;
+			ModelClassification raw_classification = ModelClassification::USLM;
+			std::string_view raw_suffix = "USLM";
 
 			switch (model_size)
 			{
 				case 1:
-					model_classification = ModelClassification::USLM;
-					suffix_size = "USLM";
+					raw_classification = ModelClassification::USLM;
+					raw_suffix = "USLM";
 					break;
 				case 2:
-					model_classification = ModelClassification::SLM;
-					suffix_size = "SLM";
+					raw_classification = ModelClassification::SLM;
+					raw_suffix = "SLM";
 					break;
 				case 3:
-					model_classification = ModelClassification::MLM;
-					suffix_size = "MLM";
+					raw_classification = ModelClassification::MLM;
+					raw_suffix = "MLM";
 					break;
 				case 4:
-					model_classification = ModelClassification::LLM;
-					suffix_size = "LLM";
+					raw_classification = ModelClassification::LLM;
+					raw_suffix = "LLM";
 					break;
 				case 5:
-					model_classification = ModelClassification::ULLM;
-					suffix_size = "ULLM";
+					raw_classification = ModelClassification::ULLM;
+					raw_suffix = "ULLM";
 					break;
 				default:
-					model_classification = ModelClassification::USLM;
+					raw_classification = ModelClassification::USLM;
+					raw_suffix = "USLM";
 					std::cout << "Default: Ultra Small Language Model (recommended for testing)\n";
-					suffix_size = "USLM";
 					break;
 			}
 
+			const ModelClassification model_classification = raw_classification;
+			const std::string_view suffix_size = raw_suffix;
 			(void)model_classification;
+			(void)suffix_size;
 
 			execute_training_session(ai,
 			                         optimizer,
