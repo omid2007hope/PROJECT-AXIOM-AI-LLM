@@ -55,6 +55,7 @@ float Modeling::estimate_time(uint64_t parameter_count, uint64_t size_bytes)
 {
 	(void)parameter_count;
 	(void)size_bytes;
+
 	return 0.0f;
 }
 

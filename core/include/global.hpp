@@ -44,21 +44,6 @@ private:
 	std::streamsize precision_;
 };
 
-struct CurrentHardwareSpec
-{
-	std::string gpu_name;
-	uint64_t vram_total_bytes = 0;
-	uint64_t vram_free_bytes = 0;
-	int compute_major = 0;
-	int compute_minor = 0;
-	double peak_bandwidth_gbps = 0.0;
-	double peak_dense_tflops = 0.0;
-	uint64_t ram_total_bytes = 0;
-	uint64_t ram_free_bytes = 0;
-	uint64_t disk_free_bytes = 0;
-	uint32_t cpu_thread_count = 0;
-};
-
 struct LanguageModelSize
 {
 	static constexpr uint64_t USLM = 4'470'000ULL;
