@@ -75,6 +75,7 @@ inline int _fileno(FILE* stream)
 #include "../include/ai.hpp"
 #include "../include/config.hpp"
 #include "../include/corpus_scrubber.hpp"
+#include "../include/main.hpp"
 #include "../include/optimizer.hpp"
 #include "../include/telemetry.hpp"
 #include "../src/CUDA/kernel/forward_pass.cuh"

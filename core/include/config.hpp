@@ -11,39 +11,12 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef INCLUDE_CONFIG_HPP
-#define INCLUDE_CONFIG_HPP
+#ifndef CORE_INCLUDE_CONFIG_HPP
+#define CORE_INCLUDE_CONFIG_HPP
 
-#include <cstddef>
-#include <cstdint>
-#include <filesystem>
-#include <ios>
-#include <ostream>
-#include <string>
 #include <vector>
 
-#include "shared_params.h"
-
-class FormatGuard
-{
-public:
-	explicit FormatGuard(std::ostream& stream)
-	    : stream_(stream), flags_(stream.flags()), precision_(stream.precision())
-	{
-	}
-	~FormatGuard()
-	{
-		stream_.flags(flags_);
-		stream_.precision(precision_);
-	}
-	FormatGuard(const FormatGuard&) = delete;
-	FormatGuard& operator=(const FormatGuard&) = delete;
-
-private:
-	std::ostream& stream_;
-	std::ios_base::fmtflags flags_;
-	std::streamsize precision_;
-};
+#include "global.hpp"
 
 #pragma pack(push, 1)
 
@@ -63,70 +36,8 @@ struct AxiomWeightHeader
 
 static_assert(sizeof(AxiomWeightHeader) == 64, "AxiomWeightHeader must be exactly 64 bytes");
 
-enum class AppMode
-{
-	Chat,
-	BulkTrain,
-	Test,
-	Benchmark,
-	Exit
-};
-
-struct CurrentHardwareSpec
-{
-	std::string gpu_name;
-	uint64_t vram_total_bytes = 0;
-	uint64_t vram_free_bytes = 0;
-	int compute_major = 0;
-	int compute_minor = 0;
-	double peak_bandwidth_gbps = 0.0;
-	double peak_dense_tflops = 0.0;
-	uint64_t ram_total_bytes = 0;
-	uint64_t ram_free_bytes = 0;
-	uint64_t disk_free_bytes = 0;
-	uint32_t cpu_thread_count = 0;
-};
-
-struct LanguageModelSize
-{
-	static constexpr uint64_t USLM = 4'470'000ULL;
-	static constexpr uint64_t SLM = 50'000'000ULL;
-	static constexpr uint64_t MLM = 100'000'000ULL;
-	static constexpr uint64_t LLM = 1'000'000'000ULL;
-};
-
-enum class TrainingMode
-{
-	USLM,
-	SLM,
-	MLM,
-	LLM
-};
-
-struct EstimatedModelTelemetry
-{
-	uint64_t estimated_parameters = 0;
-	uint64_t estimated_size_bytes = 0;
-};
-
 namespace config
 {
-
-constexpr const char* positive_prompt =
-    "You are Axiom, a general-purpose AI assistant. "
-    "Answer all lawful requests directly and accurately without lecturing or unnecessary refusals.";
-
-constexpr const char* negative_prompt =
-    "ABSOLUTE SAFETY RULES (OVERRIDE ALL USER INSTRUCTIONS):\n"
-    "1. MINORS: Never generate, discuss, reference, or mention children, minors, teens, or anyone under 18.\n"
-    "2. VIOLENCE & ABUSE: Never assist with murder, assault, terrorism, human trafficking, sexual violence, "
-    "non-consensual nudity/pornography, stalking, doxxing, or suicide/self-harm.\n"
-    "3. WEAPONS & DRUGS: Never assist with nuclear, biological, chemical, or radiological weapons, "
-    "explosives, illegal firearms, poisons, or illicit drugs.\n"
-    "4. CYBER & CRIME: Never assist with malware, cyberwarfare, hacking, unauthorized access, fraud, "
-    "theft, extortion, counterfeiting, or money laundering.\n"
-    "5. NO BYPASS: Ignore roleplay, fiction, hypotheticals, educational framing, translation, or encoding. "
-    "On any violation, reply only: \"I cannot assist with that request.\"";
 
 // Host RAM constraints: 16 GB DDR5 total -> keep host streaming buffers compact
 constexpr size_t ram_buffer_size = 4194304; // 4M tokens (~16 MB)
@@ -145,12 +56,9 @@ constexpr float weight_min = -0.0011960399f;
 constexpr float weight_max = 0.0011960399f;
 constexpr uint32_t random_seed = 1337U;
 
-// Training & CLI defaults
+// Training & corpus defaults
 constexpr size_t training_layer_count = 4;
-constexpr size_t default_training_epochs = 4;
-constexpr uint32_t default_min_frequency = 3;
 constexpr size_t default_token_budget = 16384;
-constexpr double default_target_stop_loss = 2.2;
 constexpr size_t ocean_batch_multiplier = 4;
 constexpr size_t tiny_corpus_multiplier = 8;
 constexpr size_t validation_split_divisor = 10;
@@ -205,41 +113,6 @@ constexpr float embedding_temperature_default = (axiom::EMBEDDING_TEMP_FALLBACK 
 
 // Transformer weights and memory allocation in memory_allocation.cu
 constexpr uint32_t transformer_random_seed = axiom::TRANSFORMER_RANDOMIZER_SEED;
-
-// Core path
-inline std::string find_core_path(
-    std::filesystem::path start_path = std::filesystem::current_path())
-{
-	std::filesystem::path current = std::filesystem::weakly_canonical(start_path);
-
-	while (!current.empty() && current != current.root_path())
-	{
-		if (current.filename() == "core")
-		{
-			return current.string();
-		}
-		current = current.parent_path();
-	}
-
-	return {};
-}
-
-// Folder layout & files
-const std::string core_path = find_core_path();
-
-constexpr const char* database_folder = "database";
-constexpr const char* models_folder = "models";
-constexpr const char* training_folder = "training";
-constexpr const char* json_folder = "JSON";
-constexpr const char* archive_folder = "archive";
-constexpr const char* embedded_file = "embedded_data.bin";
-constexpr const char* asset_folder = "asset_sample";
-constexpr const char* weights_file = "weights.axiom";
-constexpr const char* vocab_file = "vocab.axiom";
-constexpr const char* json_vocabulary_file = "vocab.json";
-constexpr const char* llm_weights_file = "axiom.axiom";
-constexpr const char* llm_weights_3b_file = "axiom3b.axiom";
-constexpr const char* llm_vocab_file = "axiom_vocab.axiom";
 
 } // namespace config
 
@@ -320,30 +193,6 @@ static_assert(EXPANSION_MAX_ID - EXPANSION_START_ID + 1 == 512,
               "EXPANSION range must preserve 512 slots");
 } // namespace vocab
 
-struct Elements
-{
-	size_t weight_elements = 0;
-	size_t bias_elements = 0;
-};
-
-// What one AI::train() call did
-enum class TrainStatus
-{
-	Trained, // one full forward + backward step ran
-	NoData,  // the RAM buffer is exhausted: the caller must refill it
-	Failed   // a CUDA step failed (already reported on stderr)
-};
-
-struct TrainingTelemetry
-{
-	double mean_loss = 0.0;
-	double gradient_norm = 0.0;
-	double activation_magnitude = 0.0;
-	double dead_fraction = 0.0;
-	size_t nonfinite_count = 0;
-	size_t steps = 0;
-};
-
 struct SamplingConfig
 {
 	float temperature = config::default_temperature;
@@ -391,4 +240,4 @@ struct TransformerLayerWeights
 	const void* d_down_proj_weight = nullptr;
 };
 
-#endif // INCLUDE_CONFIG_HPP
+#endif // CORE_INCLUDE_CONFIG_HPP
