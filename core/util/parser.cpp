@@ -36,7 +36,6 @@
 #include "../include/decompressor/decompress_video.hpp"
 #include "../include/global.hpp"
 #include "../include/Identifier.hpp"
-#include "../include/modeling.hpp"
 #include "../include/tokenizer.hpp"
 
 // Data Streaming (or Batching).
@@ -725,14 +724,7 @@ size_t Parser::bulk_tokenize_directory(const std::filesystem::path& dir_path,
 			{
 				has_documents = true;
 
-				// ! here here here
 				std::string extracted_text = DecompressDocument::extract_text(fpath);
-				if (!Modeling::estimate(extracted_text))
-				{
-					std::cerr << "";
-					return false;
-				}
-
 				AxiomTokenizer::count_corpus_words(extracted_text, word_counts);
 
 				if (cached_text_bytes + extracted_text.size() <= max_cached_text_bytes)

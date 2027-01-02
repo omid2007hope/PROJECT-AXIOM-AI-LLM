@@ -11,17 +11,28 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#ifndef CORE_INCLUDE_MODELING_HPP
-#define CORE_INCLUDE_MODELING_HPP
+#ifndef CORE_INCLUDE_ESTIMATOR_HPP
+#define CORE_INCLUDE_ESTIMATOR_HPP
 
 #include <cstdint>
-#include <string_view>
+#include <string>
+#include <unordered_map>
+
+#include "global.hpp"
 
 class Modeling
 {
+private:
+	static uint64_t estimate_size(
+	    const std::unordered_map<std::string, uint32_t>& main_dictionary);
+	static uint64_t estimate_parameter(uint64_t vocabulary_size);
+	static float estimate_time(uint64_t parameter_count, uint64_t size_bytes);
+
 public:
-	// Computes total transformer parameter count for the active training profile
-	static uint64_t estimate(std::string_view ingested_text);
+	// Populates telemetry (e_size, e_parameter, e_time) from the active vocabulary
+	static bool live_telemetry_estimator(
+	    const std::unordered_map<std::string, uint32_t>& main_dictionary,
+	    EstimatedModelTelemetry& telemetry);
 };
 
-#endif // CORE_INCLUDE_MODELING_HPP
+#endif // CORE_INCLUDE_ESTIMATOR_HPP

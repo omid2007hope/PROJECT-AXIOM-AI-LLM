@@ -11,27 +11,29 @@
  * Removal or alteration of this notice violates 17 U.S.C. § 1202 and § 90d UrhG.
  */
 
-#include "../include/modeling.hpp"
-
-#include <iostream>
+#include "../include/estimator.hpp"
 
 #include "../include/config.hpp"
 
-// Computes total transformer parameter count for the active training profile
-uint64_t Modeling::estimate(std::string_view ingested_text)
+uint64_t Modeling::estimate_size(const std::unordered_map<std::string, uint32_t>& main_dictionary)
 {
-	if (ingested_text.empty())
+	// Matches AXVK serialization layout: 4-byte magic + uint64_t count + per-entry (len + bytes + id)
+	uint64_t total_bytes = 4ULL + sizeof(uint64_t);
+	for (const auto& [word, token_id] : main_dictionary)
 	{
-		std::cerr << "[!] Cannot estimate parameters: ingested text buffer is empty.\n";
-		return 0ULL;
+		total_bytes += sizeof(uint32_t) + word.size() + sizeof(token_id);
 	}
+	return total_bytes;
+}
 
+uint64_t Modeling::estimate_parameter(uint64_t vocabulary_size)
+{
 	constexpr uint64_t embedding_dimension = config::token_dim;
 	constexpr uint64_t kv_dimension = axiom::NUM_KV_HEADS * axiom::HEAD_DIM;
 
 	// Tied embeddings + final RMSNorm
-	constexpr uint64_t embedding_parameters =
-	    config::default_vocabulary_size * embedding_dimension + embedding_dimension;
+	const uint64_t embedding_parameters =
+	    vocabulary_size * embedding_dimension + embedding_dimension;
 
 	// Per-layer: Q/K/V/O weights + Q/K/V biases, SwiGLU (gate/up/down), 2x RMSNorm
 	constexpr uint64_t attention_parameters =
@@ -40,13 +42,32 @@ uint64_t Modeling::estimate(std::string_view ingested_text)
 	constexpr uint64_t feedforward_parameters = 3 * embedding_dimension * axiom::FFN_DIM;
 	constexpr uint64_t norm_parameters = 2 * embedding_dimension;
 
-	constexpr uint64_t total_parameters =
-	    embedding_parameters +
-	    config::training_layer_count *
-	        (attention_parameters + feedforward_parameters + norm_parameters);
+	return embedding_parameters +
+	       config::training_layer_count *
+	           (attention_parameters + feedforward_parameters + norm_parameters);
+}
 
-	EstimatedModelTelemetry EMT {};
-	EMT.e_parameter = total_parameters;
+float Modeling::estimate_time(uint64_t parameter_count, uint64_t size_bytes)
+{
+	(void)parameter_count;
+	(void)size_bytes;
+	return 0.0f;
+}
 
-	return EMT.e_parameter;
+// Populates telemetry (e_size, e_parameter, e_time) from the active vocabulary
+bool Modeling::live_telemetry_estimator(
+    const std::unordered_map<std::string, uint32_t>& main_dictionary,
+    EstimatedModelTelemetry& telemetry)
+{
+	telemetry = {};
+	if (main_dictionary.empty())
+	{
+		return false;
+	}
+
+	telemetry.e_size = estimate_size(main_dictionary);
+	telemetry.e_parameter = estimate_parameter(static_cast<uint64_t>(main_dictionary.size()));
+	telemetry.e_time = estimate_time(telemetry.e_parameter, telemetry.e_size);
+
+	return true;
 }

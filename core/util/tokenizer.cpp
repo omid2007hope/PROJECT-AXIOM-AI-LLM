@@ -22,13 +22,14 @@
 #include <queue>
 #include <sstream>
 #include <system_error>
-#include <unordered_set>
 #include <unicode/normalizer2.h>
 #include <unicode/uchar.h>
 #include <unicode/unistr.h>
 #include <unicode/utf8.h>
+#include <unordered_set>
 #include <utility>
 
+#include "../include/estimator.hpp"
 #include "../include/parser.hpp"
 
 namespace
@@ -137,10 +138,10 @@ bool has_triple_ascii_letter(std::string_view text)
 template <typename OnControl, typename OnPiece>
 void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on_piece)
 {
-	const size_t total = text.size();
+	const size_t text_total_size = text.size();
 	size_t index = 0;
 
-	while (index < total)
+	while (index < text_total_size)
 	{
 		uint32_t control_id = 0;
 		const size_t control_len = match_chat_control(text, index, control_id);
@@ -158,7 +159,8 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 		if (is_ascii_newline(current))
 		{
 			size_t end = index + 1;
-			while (end < total && is_ascii_newline(static_cast<unsigned char>(text[end])) &&
+			while (end < text_total_size &&
+			       is_ascii_newline(static_cast<unsigned char>(text[end])) &&
 			       (end - piece_start) < 4U)
 			{
 				++end;
@@ -170,7 +172,7 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 
 		// 2. Fold a single leading ' ' onto the following non-whitespace token (GPT-style space folding)
 		bool has_leading_space = false;
-		if (current == ' ' && index + 1 < total)
+		if (current == ' ' && index + 1 < text_total_size)
 		{
 			const unsigned char next = static_cast<unsigned char>(text[index + 1]);
 			uint32_t next_ctrl = 0;
@@ -187,11 +189,12 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 		if (!has_leading_space && is_ascii_space_or_tab(current))
 		{
 			size_t end = index + 1;
-			while (end < total && is_ascii_space_or_tab(static_cast<unsigned char>(text[end])) &&
+			while (end < text_total_size &&
+			       is_ascii_space_or_tab(static_cast<unsigned char>(text[end])) &&
 			       (end - piece_start) < 8U)
 			{
 				// Keep the final space before a non-whitespace token available to fold onto that token
-				if (text[end] == ' ' && end + 1 < total)
+				if (text[end] == ' ' && end + 1 < text_total_size)
 				{
 					const unsigned char after = static_cast<unsigned char>(text[end + 1]);
 					if (!is_ascii_space_or_tab(after) && !is_ascii_newline(after))
@@ -210,7 +213,7 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 		if (is_word_byte(current))
 		{
 			size_t end = index + 1;
-			while (end < total && (end - piece_start) < AxiomTokenizer::max_word_bytes)
+			while (end < text_total_size && (end - piece_start) < AxiomTokenizer::max_word_bytes)
 			{
 				const unsigned char c = static_cast<unsigned char>(text[end]);
 				if (is_word_byte(c))
@@ -219,11 +222,11 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 					continue;
 				}
 				// Keep contractions attached (e.g. doesn't, can't, it's, we're) so stems like "doesn" don't fragment
-				if (c == '\'' && end + 1 < total &&
+				if (c == '\'' && end + 1 < text_total_size &&
 				    is_ascii_letter(static_cast<unsigned char>(text[end + 1])))
 				{
 					size_t suffix_end = end + 1;
-					while (suffix_end < total && (suffix_end - end) <= 3U &&
+					while (suffix_end < text_total_size && (suffix_end - end) <= 3U &&
 					       is_ascii_letter(static_cast<unsigned char>(text[suffix_end])))
 					{
 						++suffix_end;
@@ -244,7 +247,7 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 		if (is_ascii_digit(current))
 		{
 			size_t end = index + 1;
-			while (end < total && is_ascii_digit(static_cast<unsigned char>(text[end])) &&
+			while (end < text_total_size && is_ascii_digit(static_cast<unsigned char>(text[end])) &&
 			       (end - index) < 3U)
 			{
 				++end;
@@ -258,15 +261,16 @@ void scan_bpe_pieces(std::string_view text, OnControl&& on_control, OnPiece&& on
 		if (is_punctuation_byte(current))
 		{
 			size_t end = index + 1;
-			if (end < total && text[end] == static_cast<char>(current))
+			if (end < text_total_size && text[end] == static_cast<char>(current))
 			{
-				while (end < total && text[end] == static_cast<char>(current) &&
+				while (end < text_total_size && text[end] == static_cast<char>(current) &&
 				       (end - index) < 4U)
 				{
 					++end;
 				}
 			}
-			else if (end < total && is_operator_pair(static_cast<char>(current), text[end]))
+			else if (end < text_total_size &&
+			         is_operator_pair(static_cast<char>(current), text[end]))
 			{
 				++end;
 			}
@@ -294,8 +298,7 @@ void apply_bpe_merges_to_symbols(const std::unordered_map<uint64_t, uint32_t>& m
 
 	while (symbols.size() >= 2)
 	{
-		const bool protect_leading_space =
-		    (symbols[0] == space_token_id && symbols.size() > 2U);
+		const bool protect_leading_space = (symbols[0] == space_token_id && symbols.size() > 2U);
 		uint32_t best_rank = std::numeric_limits<uint32_t>::max();
 		uint64_t best_pair = 0;
 
@@ -319,8 +322,7 @@ void apply_bpe_merges_to_symbols(const std::unordered_map<uint64_t, uint32_t>& m
 		size_t write_idx = 0;
 		for (size_t read_idx = 0; read_idx < symbols.size();)
 		{
-			if (read_idx + 1 < symbols.size() &&
-			    !(protect_leading_space && read_idx == 0) &&
+			if (read_idx + 1 < symbols.size() && !(protect_leading_space && read_idx == 0) &&
 			    pack_token_pair(symbols[read_idx], symbols[read_idx + 1]) == best_pair)
 			{
 				symbols[write_idx++] = merged_id;
@@ -744,10 +746,14 @@ size_t AxiomTokenizer::build_vocabulary(
 			{
 				++input.next_text_id;
 			}
+
 			if (input.next_text_id > max_allowed_id)
 			{
+				std::cerr << "[!] Vocabulary limit reached (max ID: " << max_allowed_id
+				          << "); stopping BPE merges.\n";
 				break;
 			}
+
 			merged_id = input.next_text_id++;
 			input.main_dictionary[merged_text] = merged_id;
 			input.reverse_main_dictionary[merged_id] = std::move(merged_text);
@@ -829,8 +835,7 @@ size_t AxiomTokenizer::build_vocabulary(
 			size_t write_idx = 0;
 			for (size_t read_idx = 0; read_idx < syms.size();)
 			{
-				if (read_idx + 1 < syms.size() &&
-				    !(protect_leading_space && read_idx == 0) &&
+				if (read_idx + 1 < syms.size() && !(protect_leading_space && read_idx == 0) &&
 				    syms[read_idx] == left_id && syms[read_idx + 1] == right_id)
 				{
 					syms[write_idx++] = merged_id;
@@ -926,7 +931,7 @@ void AxiomTokenizer::encode_text_stream(const Input& input,
 		    // Fast path: direct vocabulary match for whole piece (works for both BPE and legacy AXVK dicts)
 		    auto exact_it = input.main_dictionary.find(lookup_key);
 		    if (exact_it != input.main_dictionary.end() &&
-		        exact_it->second >= vocab::TEXT_START_ID && exact_it->second <= vocab::TEXT_MAX_ID)
+			    exact_it->second >= vocab::TEXT_START_ID && exact_it->second <= vocab::TEXT_MAX_ID)
 		    {
 			    output_tokens.push_back(exact_it->second);
 			    return;
@@ -941,8 +946,8 @@ void AxiomTokenizer::encode_text_stream(const Input& input,
 				    lookup_key.assign(piece.data() + 1, piece.size() - 1);
 				    auto word_it = input.main_dictionary.find(lookup_key);
 				    if (word_it != input.main_dictionary.end() &&
-				        word_it->second >= vocab::TEXT_START_ID &&
-				        word_it->second <= vocab::TEXT_MAX_ID)
+					    word_it->second >= vocab::TEXT_START_ID &&
+					    word_it->second <= vocab::TEXT_MAX_ID)
 				    {
 					    output_tokens.push_back(word_it->second);
 					    return;
@@ -974,9 +979,9 @@ void AxiomTokenizer::encode_text_stream(const Input& input,
 			    scratch_symbols.push_back(byte_tokens[byte_value]);
 		    }
 		    apply_bpe_merges_to_symbols(input.merge_rank_table,
-		                                input.byte_pair_merges,
-		                                byte_tokens[static_cast<unsigned char>(' ')],
-		                                scratch_symbols);
+			                            input.byte_pair_merges,
+			                            byte_tokens[static_cast<unsigned char>(' ')],
+			                            scratch_symbols);
 		    output_tokens.insert(
 		        output_tokens.end(), scratch_symbols.begin(), scratch_symbols.end());
 
@@ -1186,6 +1191,16 @@ bool AxiomTokenizer::save_vocabulary(const std::filesystem::path& filepath, cons
 		return true;
 	}
 
+	EstimatedModelTelemetry telemetry {};
+	if (!Modeling::live_telemetry_estimator(input.main_dictionary, telemetry) ||
+	    telemetry.e_parameter > LanguageModelSize::LLM)
+	{
+		std::cerr << "[!] Skipping vocabulary creation: estimated parameter count ("
+		          << telemetry.e_parameter << ") exceeds limit (" << LanguageModelSize::LLM
+		          << ").\n";
+		return false;
+	}
+
 	// Stage sorted active vocabulary entries so vocab.axiom is deterministic across runs
 	std::vector<std::pair<uint32_t, const std::string*>> sorted_entries;
 	sorted_entries.reserve(input.main_dictionary.size());
@@ -1379,7 +1394,8 @@ bool AxiomTokenizer::save_vocabulary_json(const std::filesystem::path& filepath,
 			U8_NEXT(bytes, idx, length, codepoint);
 			if (codepoint >= 0)
 			{
-				escaped_key.append(raw_key.data() + seq_start, static_cast<size_t>(idx - seq_start));
+				escaped_key.append(raw_key.data() + seq_start,
+				                   static_cast<size_t>(idx - seq_start));
 			}
 			else
 			{

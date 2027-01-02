@@ -1,0 +1,1 @@
+Remove L1156-L1163 (tokenize_legacy_words) — Legacy fallback only: used only for non-BPE/synthetic word-level inputs where input.byte_pair_enabled is false. fallback only BPE allowed 
