@@ -13,7 +13,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { DiagStrip } from '../components/DiagStrip';
-import { formatCompactNumber } from '../lib/axiomBridge';
+import { formatBytes, formatCompactNumber, formatDuration } from '../lib/axiomBridge';
 
 function LossCurveSvg({ trainPoints, valPoints, maxSteps, targetLoss }) {
   const [hoveredIdx, setHoveredIdx] = useState(null);
@@ -307,6 +307,10 @@ export function BulkView({
         )
       : 0;
 
+  const estimatedSizeBytes = status?.estimated_size_bytes ?? 0;
+  const estimatedParameters = status?.estimated_parameters ?? 0;
+  const estimatedTimeSeconds = status?.estimated_time_seconds ?? 0;
+
   return (
     <section className="space-y-4">
       <DiagStrip
@@ -364,6 +368,43 @@ export function BulkView({
                 </button>
               </>
             )}
+          </div>
+        </div>
+
+        <div className="bg-[#0a101b] border border-sky-500/25 rounded-lg p-3 space-y-2 tabular-nums">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-sky-300">
+              Pre-Training Estimate
+            </span>
+            <span className="text-[10px] font-mono text-amber-300/90">
+              Approximate — review before starting training
+            </span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="bg-[#070b12] border border-slate-800/80 rounded px-3 py-2">
+              <div className="text-[10px] font-mono uppercase text-slate-400">
+                Estimated Vocab Size
+              </div>
+              <div className="text-sm font-mono font-semibold text-slate-100 mt-0.5">
+                {estimatedSizeBytes > 0 ? formatBytes(estimatedSizeBytes) : '—'}
+              </div>
+            </div>
+            <div className="bg-[#070b12] border border-slate-800/80 rounded px-3 py-2">
+              <div className="text-[10px] font-mono uppercase text-slate-400">
+                Estimated Parameters
+              </div>
+              <div className="text-sm font-mono font-semibold text-sky-300 mt-0.5">
+                {estimatedParameters > 0 ? formatCompactNumber(estimatedParameters) : '—'}
+              </div>
+            </div>
+            <div className="bg-[#070b12] border border-slate-800/80 rounded px-3 py-2">
+              <div className="text-[10px] font-mono uppercase text-slate-400">
+                Estimated Time
+              </div>
+              <div className="text-sm font-mono font-semibold text-emerald-300 mt-0.5">
+                {estimatedTimeSeconds > 0 ? formatDuration(estimatedTimeSeconds) : 'TBD'}
+              </div>
+            </div>
           </div>
         </div>
 

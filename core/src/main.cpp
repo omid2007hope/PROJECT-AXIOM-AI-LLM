@@ -75,6 +75,7 @@ inline int _fileno(FILE* stream)
 #include "../include/ai.hpp"
 #include "../include/config.hpp"
 #include "../include/corpus_scrubber.hpp"
+#include "../include/estimator.hpp"
 #include "../include/main.hpp"
 #include "../include/optimizer.hpp"
 #include "../include/telemetry.hpp"
@@ -614,6 +615,9 @@ struct JsonStatusPayload
 	bool vocab_exists = false;
 	size_t cached_prefix = 0;
 	size_t cache_capacity = config::context_window_size;
+	uint64_t estimated_size_bytes = 0;
+	uint64_t estimated_parameters = 0;
+	float estimated_time_seconds = 0.0f;
 };
 
 void emit_json_status(const JsonStatusPayload& payload)
@@ -658,7 +662,11 @@ void emit_json_status(const JsonStatusPayload& payload)
 	          << "\",\"weights_exists\":" << (payload.weights_exists ? "true" : "false")
 	          << ",\"vocab_exists\":" << (payload.vocab_exists ? "true" : "false")
 	          << ",\"cached_prefix\":" << payload.cached_prefix
-	          << ",\"cache_capacity\":" << payload.cache_capacity << "}\n"
+	          << ",\"cache_capacity\":" << payload.cache_capacity
+	          << ",\"estimated_size_bytes\":" << payload.estimated_size_bytes
+	          << ",\"estimated_parameters\":" << payload.estimated_parameters
+	          << ",\"estimated_time_seconds\":" << std::setprecision(2)
+	          << payload.estimated_time_seconds << "}\n"
 	          << std::flush;
 }
 
@@ -3631,6 +3639,9 @@ bool execute_training_session(AI& ai,
 		optimizer.start_prefetch(portion);
 	}
 
+	EstimatedModelTelemetry estimated_telemetry {};
+	Modeling::live_telemetry_estimator(input.main_dictionary, estimated_telemetry);
+
 	if (json_logs)
 	{
 		size_t asset_file_count = 0;
@@ -3661,11 +3672,47 @@ bool execute_training_session(AI& ai,
 		status.weights_file = weights_path.filename().string();
 		status.weights_exists = std::filesystem::exists(weights_path);
 		status.vocab_exists = std::filesystem::exists(vocab_path);
+		status.estimated_size_bytes = estimated_telemetry.e_size;
+		status.estimated_parameters = estimated_telemetry.e_parameter;
+		status.estimated_time_seconds = estimated_telemetry.e_time;
 		emit_json_status(status);
 	}
 	else
 	{
 		print_hardware_telemetry(portion, optimizer);
+		{
+			FormatGuard fmt(std::cout);
+			std::cout << "\n[Pre-Training Estimate (Approximate)]\n"
+			          << "  Estimated Vocab Size : " << estimated_telemetry.e_size << " bytes ("
+			          << std::fixed << std::setprecision(2)
+			          << (static_cast<double>(estimated_telemetry.e_size) / 1024.0) << " KB)\n"
+			          << "  Estimated Parameters : " << estimated_telemetry.e_parameter << " ("
+			          << std::setprecision(2)
+			          << (static_cast<double>(estimated_telemetry.e_parameter) / 1e6) << "M)\n"
+			          << "  Estimated Time       : ";
+			if (estimated_telemetry.e_time > 0.0f)
+			{
+				std::cout << std::setprecision(1) << estimated_telemetry.e_time << " s\n";
+			}
+			else
+			{
+				std::cout << "TBD\n";
+			}
+		}
+		if (is_interactive)
+		{
+			std::cout << "Start training with these estimates? [Y/n]: " << std::flush;
+			std::string confirm_line;
+			std::getline(std::cin, confirm_line);
+			if (!confirm_line.empty() &&
+			    (confirm_line[0] == 'n' || confirm_line[0] == 'N'))
+			{
+				std::cout << "[i] Training cancelled by user before start.\n";
+				optimizer.stop_prefetch();
+				portion.free_pinned();
+				return false;
+			}
+		}
 	}
 
 	const bool training_ok = execute_training_loop(ai,
@@ -4290,6 +4337,14 @@ int main(int argc, char* argv[])
 			{
 				status.vocab_size = probe_input.main_dictionary.size();
 				status.active_vocab = compute_active_vocabulary(probe_input, axiom::VOCAB_SIZE);
+				EstimatedModelTelemetry estimated_telemetry {};
+				if (Modeling::live_telemetry_estimator(probe_input.main_dictionary,
+				                                       estimated_telemetry))
+				{
+					status.estimated_size_bytes = estimated_telemetry.e_size;
+					status.estimated_parameters = estimated_telemetry.e_parameter;
+					status.estimated_time_seconds = estimated_telemetry.e_time;
+				}
 			}
 		}
 		emit_json_status(status);

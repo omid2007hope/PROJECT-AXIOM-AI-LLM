@@ -180,6 +180,9 @@ export default function App() {
             merged.weights_file = prev.weights_file;
             merged.weights_exists = prev.weights_exists;
             merged.vocab_exists = prev.vocab_exists;
+            merged.estimated_size_bytes = prev.estimated_size_bytes;
+            merged.estimated_parameters = prev.estimated_parameters;
+            merged.estimated_time_seconds = prev.estimated_time_seconds;
           }
           return merged;
         });
