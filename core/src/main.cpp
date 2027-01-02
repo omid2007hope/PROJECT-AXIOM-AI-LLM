@@ -4725,7 +4725,11 @@ int main(int argc, char* argv[])
 			const ModelClassification model_classification = raw_classification;
 			const std::string_view suffix_size = raw_suffix;
 			(void)model_classification;
-			(void)suffix_size;
+
+			const std::filesystem::path suffixed_weights_path =
+			    training_weights_path.parent_path() /
+			    (training_weights_path.stem().string() + "_" + std::string(suffix_size) +
+			     training_weights_path.extension().string());
 
 			execute_training_session(ai,
 			                         optimizer,
@@ -4733,7 +4737,7 @@ int main(int argc, char* argv[])
 			                         ai_elements,
 			                         parser,
 			                         session_input,
-			                         training_weights_path,
+			                         suffixed_weights_path,
 			                         training_vocab_path,
 			                         embedded_path,
 			                         asset_dir,
